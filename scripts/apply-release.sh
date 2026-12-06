@@ -51,11 +51,26 @@ case "$operation" in
         [[ "$requested_version" =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]] ||
             fail "Некорректная версия релиза."
         [[ -f "$verification_key" ]] || fail "Администратор должен задать публичный ключ проверки релизов."
+        bundle_dir="$DLP_STATE_DIR/release-bundles"
+        local_bundle="$bundle_dir/v$requested_version"
+        asset_args=()
+        if [[ -e "$local_bundle" || -L "$local_bundle" ]]; then
+            [[ ! -L "$bundle_dir" && ! -L "$local_bundle" && ! -L "$local_bundle/.release" &&
+                -d "$local_bundle/.release" ]] || fail "Локальный комплект релиза недоступен."
+            asset_args=(--assets-dir "$local_bundle/.release")
+        fi
         base="https://github.com/calleograph/DLPsimple/releases/download/v$requested_version"
         for asset in server-release.json server-release.json.sig; do
-            curl --fail --silent --show-error --location --max-redirs 3 \
-                --proto '=https' --proto-redir '=https' --max-filesize 16384 --max-time 60 \
-                --output "$stage/$asset" "$base/$asset"
+            if (( ${#asset_args[@]} )); then
+                source_asset="$local_bundle/.release/$asset"
+                [[ -f "$source_asset" && ! -L "$source_asset" ]] || fail "В комплекте отсутствует файл $asset."
+                (( $(stat -c '%s' -- "$source_asset") <= 16384 )) || fail "Превышен размер файла релиза."
+                cp -- "$source_asset" "$stage/$asset"
+            else
+                curl --fail --silent --show-error --location --max-redirs 3 \
+                    --proto '=https' --proto-redir '=https' --max-filesize 16384 --max-time 60 \
+                    --output "$stage/$asset" "$base/$asset"
+            fi
             (( $(wc -c <"$stage/$asset") <= 16384 )) || fail "Превышен размер файла релиза."
         done
         openssl dgst -sha256 -verify "$verification_key" -signature "$stage/server-release.json.sig" \
@@ -86,12 +101,12 @@ print(data["image"], data["schema"], data["version"])
 PY
         )
         read -r target_image target_schema target_version <<<"$target"
-        if ! docker pull "$target_image"; then
-            bundle_dir="$DLP_STATE_DIR/release-bundles"
-            "$repo_root/scripts/install-release.sh" "v$target_version" --verify-key "$verification_key" \
-                --install-dir "$bundle_dir" --stage-only
+        if (( ${#asset_args[@]} )) || ! docker pull "$target_image"; then
+            target_image=$("$repo_root/scripts/install-release.sh" "v$target_version" \
+                --verify-key "$verification_key" --install-dir "$bundle_dir" --stage-only "${asset_args[@]}")
+            [[ "$target_image" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+                fail "Проверка комплекта не вернула неизменяемый идентификатор образа."
             cmp -- "$stage/server-release.json" "$bundle_dir/v$target_version/.release/server-release.json"
-            target_image="ghcr.io/calleograph/dlpsimple-server:$target_version"
         fi ;;
     rollback)
         [[ -n "${DLP_PREVIOUS_IMAGE:-}" && "$original_schema" == "${DLP_PREVIOUS_SCHEMA:-}" ]] ||

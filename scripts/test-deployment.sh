@@ -10,6 +10,7 @@ export GNUPGHOME="$root/nonexistent-gpg-home"
 label="dlpsimple-test-$(openssl rand -hex 5)"
 before="$root/before"
 after="$root/after"
+fixture_image=''
 cleanup() {
     local status=$?
     trap - EXIT
@@ -33,6 +34,9 @@ cleanup() {
             ) || status=1
         fi
     done
+    if [[ -n "$fixture_image" ]] && docker image inspect "$fixture_image" >/dev/null 2>&1; then
+        docker image rm "$fixture_image" || status=1
+    fi
     rm -rf -- "$root"
     exit "$status"
 }
@@ -113,7 +117,8 @@ fi
     [[ $(compose exec -T web cat /var/lib/dlpsimple/releases/fixture) == 'synthetic release fixture' ]]
 )
 
-python3 - "$root/setup-result.json" >"$root/login.json" <<'PY'
+write_login() {
+    python3 - "$root/setup-result.json" "$1" >"$root/login.json" <<'PY'
 import base64
 import hmac
 import json
@@ -123,7 +128,8 @@ import time
 
 seed = json.loads(pathlib.Path(sys.argv[1]).read_text())["totpSecret"]
 key = base64.b32decode(seed + "=" * (-len(seed) % 8))
-digest = hmac.digest(key, (int(time.time()) // 30).to_bytes(8, "big"), "sha1")
+step = int(time.time()) // 30 + int(sys.argv[2])
+digest = hmac.digest(key, step.to_bytes(8, "big"), "sha1")
 offset = digest[-1] & 15
 code = (int.from_bytes(digest[offset:offset+4], "big") & 0x7fffffff) % 1_000_000
 print(json.dumps({
@@ -132,8 +138,13 @@ print(json.dumps({
     "code": f"{code:06d}",
 }))
 PY
-request "$after" "$after_port" -c "$root/cookies" -H 'X-DLP-Request: 1' \
-    -H 'Content-Type: application/json' --data-binary "@$root/login.json" "$origin/api/v1/login" >/dev/null
+}
+login() {
+    write_login "$1"
+    request "$after" "$after_port" -c "$root/cookies" -H 'X-DLP-Request: 1' \
+        -H 'Content-Type: application/json' --data-binary "@$root/login.json" "$origin/api/v1/login" >/dev/null
+}
+login 0
 request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/session" |
     python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["authenticated"] and data["organization"] == "Synthetic backup trial"'
 
@@ -146,28 +157,108 @@ scripts/operations.sh "$after" "$root/operation-archives" "$root/passphrase"
 request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/operations" |
     python3 -c 'import json, sys; assert any(job["id"] == sys.argv[1] and job["status"] == "succeeded" for job in json.load(sys.stdin)["items"])' "$job_id"
 
-# Use the built image as a compatible previous release to exercise the generation switch without a registry.
-(
+installed=$(
     load_instance "$after"
     schema=$(postgres_command psql -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -U dlpsimple -d dlpsimple \
         -c 'SELECT count(*) FROM schema_versions')
-    {
-        printf 'DLP_PREVIOUS_IMAGE=%s\n' "$DLP_SERVER_IMAGE"
-        printf 'DLP_PREVIOUS_SCHEMA=%s\n' "$schema"
-        printf 'DLP_PREVIOUS_VERSION=%s\n' "$DLP_APP_VERSION"
-    } >"$after/release.env"
+    printf '%s %s %s %s\n' "$DLP_SERVER_IMAGE" "$DLP_APP_VERSION" "$schema" "$(compose ps -q web)"
 )
-change_id=$(request "$after" "$after_port" -b "$root/cookies" -H 'X-DLP-Request: 1' \
-    -H 'Content-Type: application/json' --data '{"operation":"rollback"}' "$origin/api/v1/operations" |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+read -r base_image base_version schema original_web <<<"$installed"
+IFS=. read -r major minor patch <<<"$base_version"
+next_version="$major.$minor.$((10#$patch + 1))"
+release_image="ghcr.io/calleograph/dlpsimple-server:$next_version"
+if docker image inspect "$release_image" >/dev/null 2>&1; then
+    fail "Тег синтетического образа уже существует: $release_image"
+fi
+
+mkdir -- "$root/update-image" "$root/update-version" "$root/update-assets"
+dotnet publish server/DlpSimple.Server.csproj --artifacts-path "$root/version-build" \
+    -c Release -p:RestoreLockedMode=true -p:Version="$next_version" -o "$root/update-image/app"
+cat >"$root/update-image/Dockerfile" <<'DOCKERFILE'
+ARG BASE
+FROM ${BASE}
+COPY --chown=app:app app/ /app/
+DOCKERFILE
+fixture_image=$release_image
+docker build --network none --build-arg "BASE=$base_image" --tag "$fixture_image" "$root/update-image"
+test_digest=$(docker image inspect --format '{{.Id}}' "$fixture_image")
+docker image save --platform linux/amd64 "$fixture_image" | gzip -1n >"$root/update-assets/server-image.tar.gz"
+docker image rm "$fixture_image"
+printf '%s\n' "$next_version" >"$root/update-version/VERSION"
+server_bundle="dlpsimple-server-linux-v$next_version.tar.gz"
+tar --exclude='server/bin' --exclude='server/obj' --exclude='scripts/**/__pycache__' \
+    -czf "$root/update-assets/$server_bundle" \
+    -C "$root/update-version" VERSION \
+    -C "$repo_root" install.sh deploy scripts server DEPLOYMENT.md LICENSE .dockerignore
+printf '{"version":"%s","image":"ghcr.io/calleograph/dlpsimple-server@%s","schema":%s,"minimumServer":"%s"}\n' \
+    "$next_version" "$test_digest" "$schema" "$base_version" >"$root/update-assets/server-release.json"
+for key in release other-release; do
+    openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -out "$root/$key.key"
+    openssl pkey -in "$root/$key.key" -pubout -out "$root/$key.pem"
+done
+(
+    cd -- "$root/update-assets"
+    openssl dgst -sha256 -sign "$root/release.key" -out server-release.json.sig server-release.json
+    sha256sum "$server_bundle" server-image.tar.gz server-release.json server-release.json.sig >SHA256SUMS
+    openssl dgst -sha256 -sign "$root/release.key" -out SHA256SUMS.sig SHA256SUMS
+)
+verified_image=$(scripts/install-release.sh "v$next_version" --verify-key "$root/release.pem" \
+    --install-dir "$after/release-bundles" --assets-dir "$root/update-assets" --stage-only)
+[[ "$verified_image" =~ ^sha256:[0-9a-f]{64}$ ]]
+docker image rm "$fixture_image"
+
+queue_job() {
+    request "$after" "$after_port" -b "$root/cookies" -H 'X-DLP-Request: 1' \
+        -H 'Content-Type: application/json' --data "$1" "$origin/api/v1/operations" |
+        python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'
+}
+check_job() {
+    request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/operations" |
+        python3 -c 'import json, sys; assert any(job["id"] == sys.argv[1] and job["status"] == sys.argv[2] for job in json.load(sys.stdin)["items"])' "$1" "$2"
+}
+update_job=$(printf '{"operation":"update","releaseId":"v%s"}' "$next_version")
+wrong_id=$(queue_job "$update_job")
+if scripts/operations.sh "$after" "$root/operation-archives" "$root/passphrase" "$root/other-release.pem"; then
+    fail "Обновление с чужим ключом неожиданно принято."
+fi
+check_job "$wrong_id" failed
+[[ ! -e "$root/operation-archives/dlpsimple-$wrong_id.gpg" ]]
+if docker image inspect "$fixture_image" >/dev/null 2>&1; then
+    fail "Неверная подпись привела к загрузке образа."
+fi
+(
+    load_instance "$after"
+    [[ -z "$DLP_DATA_SUFFIX" && "$DLP_APP_VERSION" == "$base_version" && $(compose ps -q web) == "$original_web" ]]
+)
+
+update_id=$(queue_job "$update_job")
+scripts/operations.sh "$after" "$root/operation-archives" "$root/passphrase" "$root/release.pem"
+check_job "$update_id" succeeded
+[[ -s "$root/operation-archives/dlpsimple-$update_id.gpg" ]]
+(
+    load_instance "$after"
+    [[ "$DLP_APP_VERSION" == "$next_version" && "$DLP_SERVER_IMAGE" == "$verified_image" &&
+        "$DLP_DATA_SUFFIX" == "_${update_id//-/}" ]]
+    docker volume inspect "${DLP_PROJECT}_app" "${DLP_PROJECT}_postgres" >/dev/null
+    [[ $(compose exec -T web cat /var/lib/dlpsimple/releases/fixture) == 'synthetic release fixture' ]]
+    DLP_DATA_SUFFIX='' compose run --rm --no-deps -T archive -cf - -C /data releases/fixture |
+        tar -xOf - releases/fixture | cmp - <(printf '%s' 'synthetic release fixture')
+)
+login 1
+request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/session" |
+    python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["authenticated"] and data["organization"] == "Synthetic backup trial"'
+request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/overview" |
+    python3 -c 'import json, sys; assert json.load(sys.stdin)["version"] == sys.argv[1]' "$next_version"
+
+change_id=$(queue_job '{"operation":"rollback"}')
 scripts/operations.sh "$after" "$root/operation-archives" "$root/passphrase"
 (
     load_instance "$after"
-    [[ "$DLP_DATA_SUFFIX" == "_${change_id//-/}" ]]
+    [[ "$DLP_DATA_SUFFIX" == "_${change_id//-/}" && "$DLP_APP_VERSION" == "$base_version" ]]
     [[ $(compose exec -T web cat /var/lib/dlpsimple/releases/fixture) == 'synthetic release fixture' ]]
 )
 request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/session" |
     python3 -c 'import json, sys; assert json.load(sys.stdin)["authenticated"]'
-request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/operations" |
-    python3 -c 'import json, sys; assert any(job["id"] == sys.argv[1] and job["status"] == "succeeded" for job in json.load(sys.stdin)["items"])' "$change_id"
-printf '%s\n' 'Проверены HTTPS, зашифрованная копия, файлы, вход с TOTP после восстановления и задания backup и rollback из веб-интерфейса.'
+check_job "$change_id" succeeded
+printf 'Проверены HTTPS, зашифрованная копия, данные и TOTP после восстановления, а также подписанное обновление %s → %s и откат.\n' \
+    "$base_version" "$next_version"

@@ -15,6 +15,7 @@ if [[ ${1:-} == --help ]]; then
 
 Каталог комплектов по умолчанию /opt/dlpsimple. --assets-dir использует
 локальные файлы релиза и уже загруженные образы PostgreSQL и Caddy.
+--stage-only сохраняет комплект и выводит проверенный идентификатор образа.
 HELP
     exit 0
 fi
@@ -74,7 +75,7 @@ get_asset() {
     if [[ -n "$assets_dir" ]]; then
         [[ -f "$assets_dir/$name" ]] || fail "Файл релиза отсутствует: $name"
         (( $(stat -Lc '%s' -- "$assets_dir/$name") <= maximum )) || fail "Файл релиза слишком велик: $name"
-        cp -- "$assets_dir/$name" "$stage/$name"
+        cp --reflink=auto -- "$assets_dir/$name" "$stage/$name"
     else
         curl --fail --silent --show-error --location --max-redirs 3 \
             --proto '=https' --proto-redir '=https' --max-filesize "$maximum" --max-time 900 \
@@ -116,7 +117,7 @@ get_asset server-release.json 16384
 get_asset server-release.json.sig 16384
 (
     cd -- "$stage" || exit
-    sha256sum --strict -c expected
+    sha256sum --strict -c expected >&2
 )
 verify server-release.json
 registry_digest=$(python3 - "$stage/server-release.json" "$version" <<'PY'
@@ -183,21 +184,23 @@ check_local_image() {
         metadata=$(docker image inspect --platform linux/amd64 --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image") || return
         read -r id platform <<<"$metadata"
     fi
-    [[ "$platform" == linux/amd64 && " $archive_ids $registry_digest " == *" $id "* ]]
+    [[ "$platform" == linux/amd64 && "$id" =~ ^sha256:[0-9a-f]{64}$ &&
+        " $archive_ids $registry_digest " == *" $id "* ]] || return 1
+    printf '%s\n' "$id"
 }
 
 for prerequisite in postgres:17 caddy:2-alpine; do
     if ! docker image inspect "$prerequisite" >/dev/null 2>&1; then
         [[ -z "$assets_dir" ]] || fail "Перед установкой из локальных файлов загрузите образ $prerequisite."
-        docker pull "$prerequisite"
+        docker pull "$prerequisite" >&2
     fi
 done
 if docker image inspect "$image" >/dev/null 2>&1; then
-    check_local_image || fail "Тег $image уже занят другим образом."
+    check_local_image >/dev/null || fail "Тег $image уже занят другим образом."
 else
-    docker image load --input "$stage/server-image.tar.gz"
+    docker image load --input "$stage/server-image.tar.gz" >&2
 fi
-check_local_image ||
+verified_image=$(check_local_image) ||
     fail "Загруженный образ не соответствует подписанному комплекту."
 
 staged_bundle="$stage/bundle"
@@ -210,6 +213,7 @@ mkdir -- "$staged_bundle"
     fail "Установочный архив не содержит комплект версии $version."
 mkdir -m 700 -- "$staged_bundle/.release"
 cp -- "$stage/"{SHA256SUMS,SHA256SUMS.sig,server-release.json,server-release.json.sig} "$staged_bundle/.release/"
+mv -- "$stage/$bundle" "$stage/server-image.tar.gz" "$staged_bundle/.release/"
 
 destination="$install_dir/$tag"
 if [[ -e "$destination" || -L "$destination" ]]; then
@@ -222,7 +226,9 @@ else
     [[ ! -e "$staged_bundle" ]] || fail "Каталог $destination уже создан другим процессом."
 fi
 
-printf 'Проверенный комплект Linux-релиза сохранён: %s\n' "$destination"
-if ! "$stage_only"; then
-    bash "$destination/install.sh" "$@" --server-image "$image"
+printf 'Проверенный комплект Linux-релиза сохранён: %s\n' "$destination" >&2
+if "$stage_only"; then
+    printf '%s\n' "$verified_image"
+else
+    bash "$destination/install.sh" "$@" --server-image "$verified_image"
 fi
