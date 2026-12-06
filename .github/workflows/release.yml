@@ -79,6 +79,7 @@ jobs:
         run: ./scripts/release/windows-tooling.ps1
       - name: Sign, package and verify Windows files
         shell: pwsh
+        timeout-minutes: ${{ inputs.windows_signing == 'test-authenticode' && 7 || 30 }}
         env:
           DLP_WINDOWS_PFX_BASE64: ${{ secrets.DLP_WINDOWS_PFX_BASE64 }}
           DLP_WINDOWS_PFX_PASSWORD: ${{ secrets.DLP_WINDOWS_PFX_PASSWORD }}

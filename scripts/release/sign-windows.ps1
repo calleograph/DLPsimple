@@ -31,7 +31,9 @@ if (!$signtool) {
 $pfx = Join-Path $env:RUNNER_TEMP 'dlpsimple-release.pfx'
 $certificates = @()
 $addedTrust = @()
+$publicTestLeaf = $null
 try {
+    if ($TestOnly) { Write-Output 'Test Authenticode: importing the signing key.' }
     [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:DLP_WINDOWS_PFX_BASE64))
     $password = ConvertTo-SecureString $env:DLP_WINDOWS_PFX_PASSWORD -AsPlainText -Force
     Remove-Item Env:DLP_WINDOWS_PFX_BASE64, Env:DLP_WINDOWS_PFX_PASSWORD
@@ -59,18 +61,29 @@ try {
         New-Item -ItemType Directory -Force -Path $directory | Out-Null
         $publicCertificate = Join-Path $directory 'dlpsimple-test-signer.cer'
         Export-Certificate -Cert $certificate -FilePath $publicCertificate | Out-Null
-        foreach ($store in 'Root', 'TrustedPublisher') {
-            $location = "Cert:\CurrentUser\$store"
-            $trusted = Join-Path $location $thumbprint
-            if (Test-Path -LiteralPath $trusted) {
-                throw 'Доверие к этому тестовому сертификату уже настроено на runner.'
+        $publicTestLeaf = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new($certificate.RawData)
+        foreach ($storeName in 'Root', 'TrustedPublisher') {
+            Write-Output "Test Authenticode: adding the test certificate to LocalMachine/$storeName."
+            $store = [System.Security.Cryptography.X509Certificates.X509Store]::new($storeName, 'LocalMachine')
+            try {
+                $store.Open('ReadWrite')
+                if ($store.Certificates.Find('FindByThumbprint', $thumbprint, $false).Count -ne 0) {
+                    throw 'Доверие к этому тестовому сертификату уже настроено на runner.'
+                }
+                $addedTrust += $storeName
+                $store.Add($publicTestLeaf)
+                if ($store.Certificates.Find('FindByThumbprint', $thumbprint, $false).Count -ne 1) {
+                    throw 'Точный отпечаток тестового сертификата не найден после импорта.'
+                }
             }
-            Import-Certificate -FilePath $publicCertificate -CertStoreLocation $location | Out-Null
-            $addedTrust += $trusted
+            finally {
+                $store.Dispose()
+            }
         }
     }
 
     function Sign-PackageFile([string]$Path) {
+        if ($TestOnly) { Write-Output "Test Authenticode: signing and verifying $([IO.Path]::GetFileName($Path))." }
         $arguments = @('sign', '/sha1', $thumbprint, '/fd', 'SHA256')
         if (!$TestOnly) { $arguments += @('/tr', $timestamp.AbsoluteUri, '/td', 'SHA256') }
         & $signtool @arguments $Path
@@ -82,19 +95,38 @@ try {
     foreach ($name in 'DLPsimple.Client.exe', 'DLPsimple.Client.dll', 'DLPsimple.Client.Core.dll') {
         Sign-PackageFile (Join-Path 'client/artifacts/win-x64' $name)
     }
+    if ($TestOnly) { Write-Output 'Test Authenticode: building the installer.' }
     $version = (Get-Content VERSION -Raw).Trim()
     & $env:DLP_ISCC "/DAppBuildVersion=$version" client/installer/DLPsimple.iss
     if ($LASTEXITCODE -ne 0) { throw 'Сборка подписанного пакета завершилась ошибкой.' }
     $installer = 'client/artifacts/installer/DLPsimple-Setup-win-x64.exe'
     Sign-PackageFile $installer
+    if ($TestOnly) { Write-Output 'Test Authenticode: running signed install, update and uninstall.' }
     ./scripts/release/test-installer.ps1 $installer -ExpectedSigner $thumbprint
 }
 finally {
-    foreach ($trusted in $addedTrust) {
-        Remove-Item -LiteralPath $trusted -Force -ErrorAction SilentlyContinue
+    $cleanupFailed = $false
+    foreach ($storeName in $addedTrust) {
+        Write-Output "Test Authenticode: removing the test certificate from LocalMachine/$storeName."
+        $store = [System.Security.Cryptography.X509Certificates.X509Store]::new($storeName, 'LocalMachine')
+        try {
+            $store.Open('ReadWrite')
+            $store.Remove($publicTestLeaf)
+            if ($store.Certificates.Find('FindByThumbprint', $publicTestLeaf.Thumbprint, $false).Count -ne 0) {
+                $cleanupFailed = $true
+            }
+        }
+        catch {
+            $cleanupFailed = $true
+        }
+        finally {
+            $store.Dispose()
+        }
     }
+    if ($publicTestLeaf) { $publicTestLeaf.Dispose() }
     foreach ($certificate in $certificates) {
         Remove-Item -LiteralPath "Cert:\CurrentUser\My\$($certificate.Thumbprint)" -DeleteKey -ErrorAction SilentlyContinue
     }
     Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+    if ($cleanupFailed) { throw 'Точный тестовый сертификат не удалось удалить из хранилища runner.' }
 }
