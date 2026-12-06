@@ -166,8 +166,13 @@ jobs:
           digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest.Digest}}' | jq -er .)
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           image_config=$(docker buildx imagetools inspect "$image" --raw | jq -er .config.digest)
-          [[ "$(docker image inspect "$image" --format '{{.Id}}')" == "$image_config" ]]
           docker image save --platform linux/amd64 "$image" | gzip -1n > artifacts/release/server-image.tar.gz
+          archive=artifacts/release/server-image.tar.gz
+          config_path=$(tar -xOf "$archive" manifest.json | jq -er --arg image "$image" \
+            '[.[] | select(.RepoTags | index($image)) | .Config] | if length == 1 then .[0] else error("image tag mismatch") end')
+          [[ "$config_path" =~ ^(blobs/sha256/)?[0-9a-f]{64}(\.json)?$ ]]
+          saved_config="sha256:$(tar -xOf "$archive" "$config_path" | sha256sum | cut -d' ' -f1)"
+          [[ "$saved_config" == "$image_config" ]]
           printf 'reference=ghcr.io/calleograph/dlpsimple-server@%s\n' "$digest" >>"$GITHUB_OUTPUT"
       - name: Sign manifest and checksums
         env:
