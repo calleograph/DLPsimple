@@ -50,8 +50,11 @@ internal static class TransportSmoke
         request.CertificateExtensions.Add(names.Build());
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
         using var issued = request.Create(rootCertificate, now.AddMinutes(-1), now.AddMinutes(5), RandomNumberGenerator.GetBytes(16));
-        using var certificate = issued.CopyWithPrivateKey(key);
+        using var ephemeral = issued.CopyWithPrivateKey(key);
+        using var certificate = ImportServerCertificate(ephemeral);
         using var publicRootCertificate = X509CertificateLoader.LoadCertificate(rootCertificate.RawData);
         using var root = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
         root.Open(OpenFlags.ReadWrite);
@@ -63,6 +66,9 @@ internal static class TransportSmoke
         var enrollmentRequests = 0;
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
+        builder.Logging.AddSimpleConsole(options => options.SingleLine = true);
+        builder.Logging.SetMinimumLevel(LogLevel.None);
+        builder.Logging.AddFilter("Microsoft.AspNetCore.Server.Kestrel", LogLevel.Debug);
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate)));
         await using var api = builder.Build();
         api.Use(async (http, next) =>
@@ -167,6 +173,20 @@ internal static class TransportSmoke
             $"queue={Directory.Exists(Path.Combine(directory, "queue"))}, token={File.Exists(Path.Combine(directory, "enroll.token"))}, " +
             $"pending={File.Exists(Path.Combine(directory, "enroll.pending"))}, persisted={File.Exists(Path.Combine(directory, "registration"))}, " +
             $"processRunning={!process.HasExited}.";
+    }
+
+    private static X509Certificate2 ImportServerCertificate(X509Certificate2 certificate)
+    {
+        // Schannel needs a key container for the server certificate. The import ties it to the certificate lifetime.
+        var pkcs12 = certificate.Export(X509ContentType.Pkcs12, "");
+        try
+        {
+            return X509CertificateLoader.LoadPkcs12(pkcs12, "", X509KeyStorageFlags.DefaultKeySet);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(pkcs12);
+        }
     }
 
     private static void WriteToken(string profile, string token)
