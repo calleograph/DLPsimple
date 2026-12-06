@@ -1,8 +1,7 @@
 name: Verify centralized Windows update v0.1.0
 
 on:
-  push:
-    branches: [verify/windows-update-v010]
+  workflow_dispatch:
 
 permissions:
   contents: read

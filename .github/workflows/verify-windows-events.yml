@@ -1,8 +1,7 @@
 name: Verify installed Windows client audit events v0.1.0
 
 on:
-  push:
-    branches: [verify/windows-events-v010]
+  workflow_dispatch:
 
 permissions:
   contents: read
