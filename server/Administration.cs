@@ -135,7 +135,7 @@ internal static class Administration
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
             "(SELECT DISTINCT ON (group_name) group_name," + PolicyJson +
-            " AS item FROM policies ORDER BY group_name,version DESC LIMIT 100) current");
+            " AS item FROM policies ORDER BY group_name,version DESC LIMIT 101) current");
 
     private static async Task<IResult> RollbackPolicy(int version, HttpContext http, Store store)
     {

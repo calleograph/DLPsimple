@@ -73,10 +73,13 @@ async function caseDetail(main, key, refresh, currentUser) {
     await api(`${endpoint}/comments`, { method: 'POST', body: Object.fromEntries(data) });
     await refresh();
   });
-  const materialForm = form([field('Изображение', 'file', { type: 'file', required: true, accept: '.png,image/png', hint: 'Один PNG размером до 8 МиБ.' }),
+  const materialForm = form([field('Файл материала', 'file', { type: 'file', required: true, accept: '.png,.pdf,.txt,image/png,application/pdf,text/plain',
+    hint: 'Один PNG или PDF до 8 МиБ, либо TXT в кодировке UTF-8 до 128 КиБ.' }),
     field('Связанное событие', 'eventId', { choices: { '': 'Без привязки', ...Object.fromEntries(caseEvents.map((e) => [e.id,
       `${date(e.occurredAt)} · ${e.action || e.id}`])) } })], 'Загрузить материал', async (data) => {
-    if (data.get('file').size > 8 * 1024 * 1024) throw new Error('Выберите PNG размером до 8 МиБ.');
+    const file = data.get('file');
+    if (/\.txt$/i.test(file.name) && file.size > 128 * 1024) throw new Error('Выберите TXT размером до 128 КиБ.');
+    if (!file.size || file.size > 8 * 1024 * 1024) throw new Error('Выберите один PNG, PDF или TXT размером до 8 МиБ.');
     if (!data.get('eventId')) data.delete('eventId');
     await api(`${endpoint}/materials`, { method: 'POST', body: data });
     await refresh();
@@ -100,12 +103,13 @@ async function caseDetail(main, key, refresh, currentUser) {
         material.contentType === 'image/png' && disclosure('Просмотр изображения', h('img', {
           class: 'material-preview', src: apiPath(`${endpoint}/materials/${id(material.id)}`), loading: 'lazy', alt: material.name,
         })),
-        material.ocrText && disclosure('Распознанный текст', h('p', { class: 'text-block' }, material.ocrText))),
+          material.ocrText && disclosure(material.contentType === 'image/png' ? 'Распознанный текст' : 'Извлечённый текст',
+            h('p', { class: 'text-block' }, material.ocrText))),
     ]), query ? 'В материалах дела совпадений нет. Измените запрос или очистите поиск.' : 'Подтверждающие материалы пока не загружены.'));
   };
   renderMaterials('');
   const materialSearch = h('div', { class: 'panel-body limited', oninput: (event) => renderMaterials(event.target.value) },
-    field('Поиск в материалах дела', 'materialSearch', { type: 'search', placeholder: 'Имя файла или распознанный текст' }));
+    field('Поиск в материалах дела', 'materialSearch', { type: 'search', placeholder: 'Имя файла или текст материала' }));
   const comments = list(item.comments);
   const feedback = h('div', { role: 'status' });
   const revokeMember = (member) => member.username !== currentUser && button('Отозвать', { tone: 'danger-text', onclick: async () => {

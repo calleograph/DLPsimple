@@ -8,6 +8,7 @@ import hashlib
 import hmac
 import io
 import json
+import mimetypes
 import pathlib
 import struct
 import subprocess
@@ -64,7 +65,8 @@ class Api:
             command += ["--header", "Content-Type: application/json", "--data-binary", "@-"]
         if upload:
             file, linked = upload
-            command += ["--form", f"file=@{file};type=image/png", "--form", f"eventId={linked}"]
+            media = mimetypes.guess_type(file)[0] or "application/octet-stream"
+            command += ["--form", f"file=@{file};type={media}", "--form", f"eventId={linked}"]
         target = cfg.origin.rstrip("/") + (path if path == "/healthz" else "/api/v1" + path)
         command.append(target)
         request = json.dumps(data).encode() if data is not None else None
@@ -141,7 +143,8 @@ def smoke(config):
         expect(call("GET", "/device/policy", key=source["deviceToken"])["version"] == group_policy["version"],
                "scoped policy delivered")
         rule = call("POST", "/rules", actor="admin", data=dict(label="Synthetic rule", category="corporate",
-            field="searchQuery", mode="contains", pattern="support", severity="medium"))
+            field="searchQuery", mode="dictionary", pattern="different word\nsupport", severity="medium",
+            conditions=[{"field": "result", "mode": "equals", "pattern": "ok"}]))
         portal_event = dict(item, id=str(uuid.uuid4()), category="corporate", source="synthetic-corporate",
                             action="search-executed", result="ok",
                             context={"searchQuery": "support portal", "commandText": "excluded by policy"})
@@ -170,10 +173,15 @@ def smoke(config):
         expect(material["sha256"] == hashlib.sha256(image).hexdigest(), "material digest")
         material_path = path + "/materials/" + material["id"]
         expect(call("GET", material_path, actor="owner", binary=True) == image, "material integrity")
+        document = pathlib.Path(directory) / "evidence.txt"
+        text = "Синтетический текст для поиска".encode()
+        document.write_bytes(text)
+        added = call("POST", path + "/materials", actor="owner", status=201, upload=(document, event_id))
+        expect(added["ocrText"] == text.decode(), "UTF-8 document extraction")
         call("GET", material_path, actor="analyst", status=404)
         call("POST", path + "/members", actor="owner", status=204, data={"username": analyst["username"]})
         accessible = call("GET", path, actor="analyst")
-        expect(len(accessible["events"]) == 1 and len(accessible["materials"]) == 1, "case links")
+        expect(len(accessible["events"]) == 1 and len(accessible["materials"]) == 2, "case links")
         report = path + "/report?format="
         comma = call("GET", report + "csv", actor="analyst", binary=True).decode("utf-8-sig")
         expect(len(list(csv.reader(io.StringIO(comma)))) == 2, "CSV includes event")
@@ -183,7 +191,12 @@ def smoke(config):
             manifest = json.loads(bundle.read("manifest.json"))
             for entry in manifest["entries"]:
                 expect(hashlib.sha256(bundle.read(entry["path"])).hexdigest() == entry["sha256"], "manifest integrity")
-        expect(call("GET", report + "pdf", actor="analyst", binary=True).startswith(b"%PDF-"), "PDF structure")
+        pdf = call("GET", report + "pdf", actor="analyst", binary=True)
+        expect(pdf.startswith(b"%PDF-"), "PDF structure")
+        generated = pathlib.Path(directory) / "report.pdf"
+        generated.write_bytes(pdf)
+        parsed = call("POST", path + "/materials", actor="owner", status=201, upload=(generated, event_id))
+        expect("DLPsimple" in parsed["ocrText"], "local PDF text extraction")
         call("DELETE", path + "/members/" + analyst["username"], actor="owner", status=204)
         call("GET", path, actor="analyst", status=404)
         call("POST", "/devices/" + device["deviceId"] + "/revoke", actor="admin", status=204)

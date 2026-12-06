@@ -161,13 +161,16 @@ if not config:
 ids = ["sha256:" + config[1]]
 if "index.json" in metadata:
     descriptors = metadata["index.json"].get("manifests", [])
-    if len(descriptors) != 1:
-        raise SystemExit("OCI-индекс описывает несколько образов.")
-    descriptor = descriptors[0]
-    if (descriptor.get("annotations", {}).get("io.containerd.image.name") != sys.argv[2]
-            or not re.fullmatch(r"sha256:[0-9a-f]{64}", descriptor.get("digest", ""))):
+    images = [item for item in descriptors if item.get("annotations", {}).get("io.containerd.image.name")]
+    if len(images) != 1 or images[0]["annotations"]["io.containerd.image.name"] != sys.argv[2]:
         raise SystemExit("OCI-индекс не соответствует тегу релиза.")
-    ids.append(descriptor["digest"])
+    digest = images[0].get("digest", "")
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        raise SystemExit("Некорректный digest OCI-образа.")
+    for item in descriptors:
+        if item is not images[0] and item.get("annotations", {}).get("io.containerd.manifest.subject") != digest:
+            raise SystemExit("OCI-индекс содержит отдельный образ.")
+    ids.append(digest)
 print(" ".join(ids))
 PY
 )
@@ -176,6 +179,10 @@ check_local_image() {
     local metadata id platform
     metadata=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image") || return
     read -r id platform <<<"$metadata"
+    if [[ " $archive_ids $registry_digest " != *" $id "* ]]; then
+        metadata=$(docker image inspect --platform linux/amd64 --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image") || return
+        read -r id platform <<<"$metadata"
+    fi
     [[ "$platform" == linux/amd64 && " $archive_ids $registry_digest " == *" $id "* ]]
 }
 

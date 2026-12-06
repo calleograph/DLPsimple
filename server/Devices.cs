@@ -276,6 +276,8 @@ internal static partial class Devices
     {
         (var start, var end) = Period(from, to);
         var search = Store.Require(q, "Поиск", 120, 0);
+        if (search.Length > 0)
+            search = "%" + search.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
         var categoryFilter = string.IsNullOrEmpty(category) ? "" : Store.EnumValue(category, "Категория", Categories);
         var accountFilter = Store.Require(account, "Учётная запись", 160, 0);
         var count = Math.Clamp(limit ?? 200, 1, 1000);
@@ -284,7 +286,7 @@ internal static partial class Devices
         return Results.Ok(await ReadEvents(db, secrets, """
             WHERE e.occurred_at >= $1 AND e.occurred_at <= $2 AND ($3='' OR e.category=$3)
               AND ($4='00000000-0000-0000-0000-000000000000'::uuid OR e.device_id=$4)
-              AND ($5='' OR strpos(lower(e.action || ' ' || coalesce(e.result,'')),lower($5))>0)
+              AND ($5='' OR (e.action || ' ' || coalesce(e.result,'')) ILIKE $5)
               AND ($6='' OR lower(e.account)=lower($6))
             ORDER BY e.occurred_at DESC,e.id LIMIT $7
             """, start, end, categoryFilter, deviceId ?? Guid.Empty, search, accountFilter, count));

@@ -1,5 +1,6 @@
 import { api, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, icon,
-  id, isoTime, link, list, listDetails, metadata, mfaKey, mono, panel, pill, roleNames, safeDownload, table, title, val } from './ui.js';
+  id, link, list, listDetails, metadata, mfaKey, mono, panel, pill, roleNames, safeDownload, table, title, val } from './ui.js';
+import { calendarView, dayBounds, monthStart, timelineView } from './chronology.js';
 
 export const commonCategories = {
   session: 'Сессии Windows', application: 'Приложения', process: 'Процессы', powershell: 'PowerShell',
@@ -112,7 +113,19 @@ export async function devices(main, { canManage, refresh }) {
 export async function events(main, { key, canManage }) {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
   const head = title('Хронология', 'События рабочих станций и подключённых источников аудита.');
+  const limit = 200;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const result = h('div', { class: 'event-results' });
+  const count = h('span', { class: 'count', role: 'status' });
+  const rendered = h('div');
+  let state;
+  let selected;
+  let mode = 'table';
+  let generation = 0;
+  const modes = h('fieldset', { class: 'chronology-modes', onchange: (event) => { mode = event.target.value; render(); } },
+    h('legend', { class: 'sr-only' }, 'Представление хронологии'),
+    Object.entries({ table: 'Таблица', timeline: 'Временная шкала', calendar: 'Календарь' }).map(([value, name]) =>
+      h('label', {}, h('input', { type: 'radio', name: 'chronology-view', value, checked: value === mode }), h('span', {}, name))));
   const devicesResult = canManage ? await Promise.all([api('/devices'), api('/sources')]) : [];
   const deviceItems = devicesResult.flatMap(list);
   const requestedDevice = params.get('deviceId');
@@ -124,7 +137,7 @@ export async function events(main, { key, canManage }) {
     canManage ? field('Устройство или источник', 'deviceId', { choices: deviceChoices, value: requestedDevice })
       : field('Идентификатор устройства', 'deviceId', { value: params.get('deviceId'), maxlength: 36, placeholder: 'Все устройства' }),
     field('Учётная запись', 'account', { value: params.get('account'), maxlength: 160, placeholder: 'Точное имя' }),
-    field('С', 'from', { type: 'datetime-local', hint: 'Локальное время браузера.' }), field('По', 'to', { type: 'datetime-local' }))],
+    field('С', 'from', { type: 'datetime-local', hint: `Время браузера (${zone}).` }), field('По', 'to', { type: 'datetime-local' }))],
   'Применить фильтры', async (data) => {
     await loadEvents(Object.fromEntries(data));
   }, { compact: true });
@@ -133,35 +146,94 @@ export async function events(main, { key, canManage }) {
     for (const control of controls.elements) {
       if (['q', 'category', 'deviceId', 'account', 'from', 'to'].includes(control.name)) control.value = '';
     }
-    try { await loadEvents(); } catch (error) { result.replaceChildren(errorMessage(error)); }
+    try { await loadEvents(); } catch (error) { rendered.replaceChildren(errorMessage(error)); }
   } });
   controls.querySelector('.form-actions').append(reset);
   const activity = h('div', { class: 'activity-table' });
   const activityPanel = disclosure('Активность по дням', activity);
   activityPanel.addEventListener('toggle', async () => {
-    if (!activityPanel.open || activity.hasChildNodes()) return;
-    try { await loadActivity(Object.fromEntries(new FormData(controls))); }
-    catch (error) { activity.replaceChildren(errorMessage(error)); }
+    if (activityPanel.open && !activity.hasChildNodes()) await loadActivity(state);
   });
+  result.replaceChildren(panel('События', [h('div', { class: 'chronology-toolbar' }, modes), rendered], count));
   main.replaceChildren(head, h('section', { class: 'surface filters', 'aria-label': 'Фильтры событий' }, controls), result, activityPanel);
 
-  async function loadEvents(values = {}) {
-    if (values.from && values.to && values.from > values.to) throw new Error('Дата начала должна быть раньше даты окончания.');
-    const query = new URLSearchParams(Object.entries({ ...values, from: isoTime(values.from), to: isoTime(values.to) }).filter(([, value]) => value));
-    result.setAttribute('aria-busy', 'true');
-    try {
-      const items = list(await api(`/events?${query}`));
-      result.replaceChildren(panel('События', eventsTable(items), h('span', { class: 'count', role: 'status' }, `Получено ${number(items.length)}`)));
-      if (activityPanel.open) await loadActivity(values);
-    } finally { result.removeAttribute('aria-busy'); }
+  function fetchEvents(values, from, to) {
+    const query = new URLSearchParams({ from, to, limit });
+    for (const key of ['category', 'deviceId', 'account', 'q']) if (values[key]) query.set(key, values[key]);
+    return api(`/events?${query}`).then(list);
   }
-  async function loadActivity(values) {
-    const query = new URLSearchParams(Object.entries({ from: isoTime(values.from), to: isoTime(values.to),
-      account: values.account, deviceId: values.deviceId }).filter(([, value]) => value));
-    const items = list(await api(`/events/activity?${query}`));
-    activity.replaceChildren(h('p', {}, 'Агрегация использует период, устройство и учётную запись. Дни указаны по UTC.'),
-      table('Активность по дням', ['День (UTC)', 'Категория', 'События'], items.map((record) =>
-        [val(record.day), categoryName(record.category), number(record.count)]), 'За выбранный период данных нет.'));
+
+  function render() {
+    if (!state) return;
+    const items = selected?.items ?? state.items;
+    const selection = selected && h('section', { class: 'chronology-day' }, h('h3', { tabindex: '-1' }, `Выбран день ${selected.day} (UTC)`),
+      button('Снять фильтр дня', { tone: 'quiet', onclick: () => { ++generation; selected = null; render(); modes.querySelector('input:checked').focus(); } }));
+    count.textContent = selected && !selected.items ? 'Выбран день UTC'
+      : `Получено ${number(items.length)}${items.length === limit ? ` · предел ${limit}` : ''}`;
+    const note = h('p', { class: 'chronology-note' }, `Время событий отображается по часам браузера (${zone}).`,
+      items.length === limit && ` Достигнут предел выборки. Чтобы увидеть более ранние записи, сузьте период или выберите день.`);
+    const display = selected?.error ? errorMessage(selected.error)
+      : selected && !selected.items ? h('p', { class: 'loading', role: 'status' }, 'Загрузка событий выбранного дня…')
+      : mode === 'timeline' ? timelineView(items, categoryName, eventDescription) : eventsTable(items);
+    if (mode === 'calendar') {
+      const calendar = calendarView({ month: state.month, range: state.range, events: state.items, limited: state.items.length === limit,
+        activeDay: selected?.day, chooseDay, changeMonth: (month) => {
+          state.month = month;
+          render();
+          rendered.querySelector('.calendar-month').focus();
+        } });
+      rendered.replaceChildren(calendar, selection || h('p', { class: 'chronology-note' }, 'Выберите день для просмотра событий.'),
+        selected && note, selected && display);
+    } else rendered.replaceChildren(selection, note, display);
+  }
+
+  async function chooseDay(day) {
+    const request = ++generation;
+    const { start, end } = dayBounds(day, state.range);
+    selected = { day };
+    render();
+    rendered.querySelector('.chronology-day h3').focus();
+    try {
+      const items = await fetchEvents(state.values, start, end);
+      if (request === generation) selected = { day, items };
+    } catch (error) {
+      if (request === generation) selected = { day, error };
+    }
+    if (request !== generation) return;
+    const keepFocus = rendered.contains(document.activeElement);
+    render();
+    if (keepFocus) rendered.querySelector('.chronology-day h3').focus();
+  }
+
+  async function loadEvents(values = {}) {
+    const end = values.to ? new Date(values.to) : new Date();
+    const start = values.from ? new Date(values.from) : new Date(end.valueOf() - 7 * 86_400_000);
+    if (!Number.isFinite(start.valueOf()) || !Number.isFinite(end.valueOf()) || start > end)
+      throw new Error('Введите корректный период: начало должно предшествовать окончанию.');
+    const request = ++generation;
+    rendered.setAttribute('aria-busy', 'true');
+    try {
+      const items = await fetchEvents(values, start.toISOString(), end.toISOString());
+      if (request !== generation) return;
+      state = { items, values, range: { start, end }, month: monthStart(end) };
+      selected = null;
+      render();
+      activity.replaceChildren();
+      if (activityPanel.open) await loadActivity(state);
+    } finally { rendered.removeAttribute('aria-busy'); }
+  }
+  async function loadActivity(snapshot) {
+    if (!snapshot) return;
+    const { range, values } = snapshot;
+    const query = new URLSearchParams({ from: range.start.toISOString(), to: range.end.toISOString() });
+    for (const key of ['account', 'deviceId']) if (values[key]) query.set(key, values[key]);
+    try {
+      const items = list(await api(`/events/activity?${query}`));
+      if (snapshot !== state) return;
+      activity.replaceChildren(h('p', {}, 'Агрегация использует исходный период, устройство и учётную запись. Дни указаны по UTC.'),
+        table('Активность по дням', ['День (UTC)', 'Категория', 'События'], items.map((record) =>
+          [val(record.day), categoryName(record.category), number(record.count)]), 'За выбранный период данных нет.'));
+    } catch (error) { if (snapshot === state) activity.replaceChildren(errorMessage(error)); }
   }
   const initial = Object.fromEntries(new FormData(controls));
   await loadEvents(initial);

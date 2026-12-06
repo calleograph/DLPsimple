@@ -93,8 +93,10 @@ internal static class ContentRules
         var field = Store.Require(input.Field, "Поле правила", 64);
         if (field is not ("action" or "result" or "source" or "account") && !Devices.IsMetadata(field))
             throw new RequestError("Укажите поддерживаемое поле правила.");
-        var mode = Store.EnumValue(input.Mode, "Сравнение", "equals", "contains", "regex");
-        var pattern = Store.Require(input.Pattern, "Условие", 256);
+        var mode = Store.EnumValue(input.Mode, "Сравнение", "equals", "contains", "regex", "dictionary");
+        var pattern = mode == "dictionary"
+            ? Store.Paragraph(input.Pattern, "Словарь", 8192, 1)
+            : Store.Require(input.Pattern, "Условие", 256);
         _ = Compile(new Condition(field, mode, pattern));
         return new Condition(field, mode, pattern);
     }
@@ -114,7 +116,15 @@ internal static class ContentRules
                 throw new RequestError("Регулярное выражение недействительно или содержит неподдерживаемые конструкции.");
             }
         }
-        return new CompiledCondition(input.Field!, input.Mode!, input.Pattern!, regex);
+        string[] words = [];
+        if (input.Mode == "dictionary")
+        {
+            words = input.Pattern!.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if (words.Length is < 1 or > 64 || words.Any(word => word.Length > 128))
+                throw new RequestError("Словарь должен содержать от 1 до 64 строк по 128 символов.");
+        }
+        return new CompiledCondition(input.Field!, input.Mode!, input.Pattern!, regex, words);
     }
 
     internal static async Task<IReadOnlyList<Rule>> Active(NpgsqlConnection db)
@@ -162,7 +172,7 @@ internal static class ContentRules
     internal sealed record IncidentInput(string? Status);
     internal sealed record Condition(string? Field, string? Mode, string? Pattern);
     internal sealed record Rule(Guid Id, string Label, string Category, string Severity, CompiledCondition[] Conditions);
-    internal sealed record CompiledCondition(string Field, string Mode, string Pattern, Regex? Regex)
+    internal sealed record CompiledCondition(string Field, string Mode, string Pattern, Regex? Regex, string[] Words)
     {
         internal bool Matches(string? raw)
         {
@@ -174,6 +184,7 @@ internal static class ContentRules
                     "equals" => raw.Equals(Pattern, StringComparison.OrdinalIgnoreCase),
                     "contains" => raw.Contains(Pattern, StringComparison.OrdinalIgnoreCase),
                     "regex" => Regex!.IsMatch(raw),
+                    "dictionary" => Words.Any(word => raw.Contains(word, StringComparison.OrdinalIgnoreCase)),
                     _ => false
                 };
             }

@@ -13,7 +13,7 @@ const supportedFields = {
   messageText: 'Текст корпоративного сообщения', searchQuery: 'Поисковый запрос корпоративного источника',
   commandText: 'Текст команды корпоративного источника',
 };
-const modes = { equals: 'Точное совпадение', contains: 'Содержит', regex: 'Регулярное выражение' };
+const modes = { equals: 'Точное совпадение', contains: 'Содержит', regex: 'Регулярное выражение', dictionary: 'Словарь' };
 const statuses = { new: 'Новый', review: 'На рассмотрении', resolved: 'Решён' };
 const severity = { low: 'neutral', medium: 'info', high: 'warn', critical: 'bad' };
 const severityPill = (value) => pill(severityNames[value] || val(value), severity[value]);
@@ -54,7 +54,8 @@ export async function sources(main, { refresh }) {
 function ruleCondition() {
   return h('div', { class: 'rule-condition' }, field('Поле', 'field', { choices: supportedFields, required: true }),
     field('Сравнение', 'mode', { choices: modes, value: 'contains' }),
-    field('Значение или шаблон', 'pattern', { required: true, maxlength: 256 }));
+    field('Значение или шаблон', 'pattern', { type: 'textarea', rows: 2, required: true, maxlength: 8192,
+      hint: 'Для словаря укажите по одному слову или выражению в строке.' }));
 }
 
 export async function rules(main, { refresh }) {

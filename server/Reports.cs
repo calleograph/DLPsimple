@@ -38,9 +38,10 @@ internal static class Reports
                 try
                 {
                     var previews = new Dictionary<Guid, string>();
-                    if (report.Materials.Sum(x => (long)x.Size) <= 16 * 1024 * 1024)
+                    var images = report.Materials.Where(item => item.ContentType == "image/png").ToArray();
+                    if (images.Sum(x => (long)x.Size) <= 16 * 1024 * 1024)
                     {
-                        foreach (var item in report.Materials)
+                        foreach (var item in images)
                         {
                             var bytes = await Investigations.MaterialBytes(db, secrets, id, item.Id);
                             previews[item.Id] = "data:image/png;base64," + Convert.ToBase64String(bytes);
@@ -75,7 +76,7 @@ internal static class Reports
                     foreach (var item in report.Materials)
                     {
                         var image = await Investigations.MaterialBytes(db, secrets, id, item.Id);
-                        PutWithHash(zip, manifest, $"materials/{item.Id}.png", image);
+                        PutWithHash(zip, manifest, $"materials/{item.Id}{Investigations.MaterialExtension(item.ContentType)}", image);
                     }
                     Put(zip, "manifest.json", JsonSerializer.SerializeToUtf8Bytes(new { caseId = id, entries = manifest },
                         JsonSerializerOptions.Web));
@@ -166,7 +167,7 @@ internal static class Reports
             if (previews?.TryGetValue(item.Id, out var src) == true)
                 html.Append("<img alt=\"").Append(E(item.Name)).Append("\" src=\"").Append(src).Append("\">");
             if (localFiles)
-                html.Append("<a href=\"materials/").Append(item.Id).Append(".png\">Оригинал</a>");
+                html.Append("<a href=\"materials/").Append(item.Id).Append(Investigations.MaterialExtension(item.ContentType)).Append("\">Оригинал</a>");
         }
         html.Append("<h2>Выводы</h2><p>").Append(E(report.Findings))
             .Append("</p><h2>Ограничения</h2><p>Хронология содержит события, добавленные к делу. ")

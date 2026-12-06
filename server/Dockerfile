@@ -6,7 +6,7 @@ COPY server/ server/
 RUN dotnet publish server/DlpSimple.Server.csproj --no-restore -c Release -o /out
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble
-RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng libldap2 weasyprint fonts-dejavu-core && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng libldap2 poppler-utils weasyprint fonts-dejavu-core && rm -rf /var/lib/apt/lists/* \
     && install -d -o app -g app -m 0750 /var/lib/dlpsimple /var/lib/dlpsimple/releases /var/lib/dlpsimple/operations/requests /var/lib/dlpsimple/operations/reports
 WORKDIR /app
 COPY --from=build /out/ .

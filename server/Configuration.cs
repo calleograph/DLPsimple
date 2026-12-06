@@ -19,6 +19,8 @@ internal static class Configuration
         await using var db = await store.Open();
         var settings = await Administration.GetSettings(db);
         var policies = await Administration.CurrentPolicies(db);
+        if (policies.GetArrayLength() > 100)
+            throw new RequestError("Установка содержит более 100 областей политик. Используйте полную резервную копию.", 413);
         var plain = JsonSerializer.SerializeToUtf8Bytes(new { settings, policies }, JsonSerializerOptions.Web);
         if (plain.Length > Maximum - HeaderSize)
             throw new RequestError("Объём переносимой конфигурации превышает предел.", 413);

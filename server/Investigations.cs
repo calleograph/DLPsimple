@@ -131,6 +131,12 @@ internal static class Investigations
             WHERE e.id=$2 FOR KEY SHARE OF e
             """, id, input.EventId) == Guid.Empty)
             throw new RequestError("Событие отсутствует или находится вне периода расследования.", 404);
+        var existing = await Store.Scalar<bool>(db,
+            "SELECT EXISTS(SELECT 1 FROM case_events WHERE case_id=$1 AND event_id=$2)", id, input.EventId);
+        if (existing)
+            return Results.NoContent();
+        if (await Store.Scalar<long>(db, "SELECT count(*) FROM case_events WHERE case_id=$1", id) >= 5000)
+            throw new RequestError("Достигнут предел в 5000 событий на одно расследование.", 413);
         if (await Store.Execute(db, "INSERT INTO case_events VALUES($1,$2) ON CONFLICT DO NOTHING", id, input.EventId) == 1)
             await Store.Audit(db, Accounts.Actor(http), "link_event", $"{id}:{input.EventId}");
         await tx.CommitAsync();
@@ -161,10 +167,10 @@ internal static class Investigations
             await limits.Check(access, http.RequestAborted);
         }
         if (!http.Request.HasFormContentType || http.Request.ContentLength > MaxImage + 64 * 1024)
-            throw new RequestError("Требуется загрузка PNG размером до 8 МиБ.");
+            throw new RequestError("Требуется загрузка PNG, PDF или TXT размером до 8 МиБ.");
         var form = await http.Request.ReadFormAsync(http.RequestAborted);
-        if (form.Files.Count != 1 || form.Files.GetFile("file") is not { Length: > 32 and <= MaxImage } file)
-            throw new RequestError("Выберите один PNG-файл размером до 8 МиБ.");
+        if (form.Files.Count != 1 || form.Files.GetFile("file") is not { Length: > 0 and <= MaxImage } file)
+            throw new RequestError("Выберите один файл PNG, PDF или TXT размером до 8 МиБ.");
         var rawEvent = form["eventId"].ToString();
         Guid? eventId = Guid.TryParse(rawEvent, out var eventKey) ? eventKey : null;
         if (rawEvent.Length > 0 && eventId is null)
@@ -173,24 +179,14 @@ internal static class Investigations
         var bytes = new byte[checked((int)file.Length)];
         await using (var input = file.OpenReadStream())
             await input.ReadExactlyAsync(bytes, http.RequestAborted);
-        CheckPng(bytes);
-        string text;
-        if (!await OcrSlots.WaitAsync(TimeSpan.FromSeconds(2), http.RequestAborted))
-            throw new RequestError("Очередь OCR занята. Повторите загрузку позже.", 503);
-        try
+        var media = Path.GetExtension(displayName).ToLowerInvariant() switch
         {
-            text = Encoding.UTF8.GetString(await LocalTools.Run("tesseract",
-                ["stdin", "stdout", "-l", "rus+eng", "--psm", "3"], bytes, 128 * 1024,
-                TimeSpan.FromSeconds(30), http.RequestAborted)).Replace("\0", "");
-        }
-        catch (LocalToolError)
-        {
-            throw new RequestError("Изображение не прошло обработку OCR. Проверьте PNG и состояние локального OCR.", 422);
-        }
-        finally
-        {
-            OcrSlots.Release();
-        }
+            ".png" when bytes.Length > 32 => "image/png",
+            ".pdf" when bytes.AsSpan().StartsWith("%PDF-"u8) => "application/pdf",
+            ".txt" => "text/plain",
+            _ => throw new RequestError("Выберите корректный файл PNG, PDF или TXT.")
+        };
+        var text = await Extract(media, bytes, http.RequestAborted);
         var material = Guid.NewGuid();
         var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
         await using var db = await store.Open();
@@ -204,13 +200,58 @@ internal static class Investigations
             throw new RequestError("Достигнут лимит материалов для этого дела.", 413);
         await Store.Execute(db, """
             INSERT INTO materials(id,case_id,event_id,filename,content_type,sha256,size,content_protected,text_protected)
-            VALUES($1,$2,NULLIF($3,'00000000-0000-0000-0000-000000000000'::uuid),$4,'image/png',$5,$6,$7,$8)
-            """, material, id, eventId ?? Guid.Empty, displayName, hash, bytes.Length,
+            VALUES($1,$2,NULLIF($3,'00000000-0000-0000-0000-000000000000'::uuid),$4,$5,$6,$7,$8,$9)
+            """, material, id, eventId ?? Guid.Empty, displayName, media, hash, bytes.Length,
             secrets.Protect(bytes, $"material:{material}"), Seal(secrets, text, material, "ocr"));
         await Store.Audit(db, Accounts.Actor(http), "upload_material", $"{id}:{material}");
         await tx.CommitAsync();
         return Results.Created($"/api/v1/cases/{id}/materials/{material}", new { id = material, sha256 = hash, ocrText = text });
     }
+
+    private static async Task<string> Extract(string media, byte[] bytes, CancellationToken token)
+    {
+        if (media == "text/plain")
+        {
+            if (bytes.Length > 128 * 1024)
+                throw new RequestError("Размер текстового документа превышает 128 КиБ.");
+            try
+            {
+                return Store.Paragraph(new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(bytes)
+                    .TrimStart('\uFEFF'), "Содержимое TXT", 128 * 1024);
+            }
+            catch (DecoderFallbackException)
+            {
+                throw new RequestError("Текстовый документ должен использовать UTF-8.", 422);
+            }
+        }
+        if (media == "image/png") CheckPng(bytes);
+        if (!await OcrSlots.WaitAsync(TimeSpan.FromSeconds(2), token))
+            throw new RequestError("Очередь распознавания занята. Повторите загрузку позже.", 503);
+        try
+        {
+            var output = media == "image/png"
+                ? await LocalTools.Run("tesseract", ["stdin", "stdout", "-l", "rus+eng", "--psm", "3"],
+                    bytes, 128 * 1024, TimeSpan.FromSeconds(30), token)
+                : await LocalTools.Run("pdftotext", ["-enc", "UTF-8", "-nopgbrk", "-", "-"],
+                    bytes, 128 * 1024, TimeSpan.FromSeconds(30), token);
+            return Encoding.UTF8.GetString(output).Replace("\0", "");
+        }
+        catch (LocalToolError)
+        {
+            throw new RequestError("Файл не прошёл обработку. Проверьте формат и состояние локального модуля извлечения текста.", 422);
+        }
+        finally
+        {
+            OcrSlots.Release();
+        }
+    }
+
+    internal static string MaterialExtension(string type) => type switch
+    {
+        "application/pdf" => ".pdf",
+        "text/plain" => ".txt",
+        _ => ".png"
+    };
 
     private static void CheckPng(byte[] bytes)
     {
@@ -229,10 +270,20 @@ internal static class Investigations
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         await RequireAccess(db, id, Accounts.UserId(http));
+        await using var metadata = Store.Command(db,
+            "SELECT content_type,filename FROM materials WHERE case_id=$1 AND id=$2", id, materialId);
+        string media;
+        string filename;
+        await using (var row = await metadata.ExecuteReaderAsync())
+        {
+            if (!await row.ReadAsync()) throw new RequestError("Материал не найден.", 404);
+            media = row.GetString(0);
+            filename = row.GetString(1);
+        }
         var bytes = await MaterialBytes(db, secrets, id, materialId);
         await Store.Audit(db, Accounts.Actor(http), "view_material", $"{id}:{materialId}");
         await tx.CommitAsync();
-        return Results.File(bytes, "image/png");
+        return media == "image/png" ? Results.File(bytes, media) : Results.File(bytes, media, filename);
     }
 
     internal static async Task<byte[]> MaterialBytes(NpgsqlConnection db, Secrets secrets, Guid caseId, Guid id)

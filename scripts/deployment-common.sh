@@ -83,11 +83,10 @@ load_passphrase() {
 backup_gpg() (
     local gpg_home
     gpg_home=$(mktemp -d -- /tmp/dlpsimple-gpg.XXXXXX)
-    cleanup_gpg() {
+    trap '
         gpgconf --homedir "$gpg_home" --kill gpg-agent >/dev/null 2>&1 || true
         rm -rf -- "$gpg_home"
-    }
-    trap cleanup_gpg EXIT
+    ' EXIT
     gpg --no-options --homedir "$gpg_home" --batch --pinentry-mode loopback --no-symkey-cache \
         --passphrase-file "$passphrase" "$@"
 )
