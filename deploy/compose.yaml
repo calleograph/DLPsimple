@@ -33,6 +33,9 @@ services:
       DLP_PUBLIC_ORIGIN: "${DLP_PUBLIC_ORIGIN:?run install.sh first}"
       DLP_RELEASE_DIR: /var/lib/dlpsimple/releases
       DLP_OPERATION_DIR: /var/lib/dlpsimple/operations
+      DLP_MIN_FREE_MIB: "${DLP_MIN_FREE_MIB:-512}"
+      DLP_MAX_DATABASE_BYTES: "${DLP_MAX_DATABASE_BYTES:-0}"
+      DLP_INTEGRATION_HOSTS: "${DLP_INTEGRATION_HOSTS:-}"
     secrets: [bootstrap_token, db_password, data_key]
     volumes:
       - app:/var/lib/dlpsimple

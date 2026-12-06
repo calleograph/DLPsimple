@@ -117,7 +117,7 @@ export async function events(main, { key, canManage }) {
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const result = h('div', { class: 'event-results' });
   const count = h('span', { class: 'count', role: 'status' });
-  const rendered = h('div');
+  const rendered = h('div', {}, h('p', { class: 'loading', role: 'status' }, 'Загрузка событий…'));
   let state;
   let selected;
   let mode = 'table';
@@ -172,7 +172,7 @@ export async function events(main, { key, canManage }) {
       : `Получено ${number(items.length)}${items.length === limit ? ` · предел ${limit}` : ''}`;
     const note = h('p', { class: 'chronology-note' }, `Время событий отображается по часам браузера (${zone}).`,
       items.length === limit && ` Достигнут предел выборки. Чтобы увидеть более ранние записи, сузьте период или выберите день.`);
-    const display = selected?.error ? errorMessage(selected.error)
+    const display = mode === 'calendar' && !selected ? null : selected?.error ? errorMessage(selected.error)
       : selected && !selected.items ? h('p', { class: 'loading', role: 'status' }, 'Загрузка событий выбранного дня…')
       : mode === 'timeline' ? timelineView(items, categoryName, eventDescription) : eventsTable(items);
     if (mode === 'calendar') {
@@ -182,9 +182,9 @@ export async function events(main, { key, canManage }) {
           render();
           rendered.querySelector('.calendar-month').focus();
         } });
-      rendered.replaceChildren(calendar, selection || h('p', { class: 'chronology-note' }, 'Выберите день для просмотра событий.'),
-        selected && note, selected && display);
-    } else rendered.replaceChildren(selection, note, display);
+      const details = selected ? [selection, note, display] : [h('p', { class: 'chronology-note' }, 'Выберите день для просмотра событий.')];
+      rendered.replaceChildren(calendar, ...details);
+    } else rendered.replaceChildren(...(selected ? [selection] : []), note, display);
   }
 
   async function chooseDay(day) {
@@ -300,7 +300,8 @@ export async function diagnostics(main, { refresh }) {
   const meter = free !== null && h('div', { class: 'capacity' }, h('label', { for: 'disk-capacity' }, `Свободное пространство ${free}%`),
     h('meter', { id: 'disk-capacity', min: 0, max: 100, low: 10, optimum: 100, value: free }, `${free}%`));
   main.replaceChildren(title('Диагностика', 'Доступность компонентов, версия сервера и использование ресурсов.',
-    button('Обновить', { symbol: 'refresh', onclick: refresh })), h('div', { class: 'equal-grid' },
+    h('div', { class: 'actions' }, link('Скачать отчёт', apiPath('/diagnostics?download=true'),
+      { symbol: 'releases', download: true }), button('Обновить', { symbol: 'refresh', onclick: refresh }))), h('div', { class: 'equal-grid' },
     panel('Компоненты', h('div', { class: 'panel-body' }, listDetails(details))),
     panel('Ресурсы', h('div', { class: 'panel-body' }, meter, listDetails(storage)))));
 }

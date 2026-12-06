@@ -1,9 +1,10 @@
-import { button, date, h, listDetails, val } from './ui.js';
+import { button, h, listDetails, val } from './ui.js';
 
 const DAY = 86_400_000;
 const monthLabel = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const calendarLabel = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'long', timeZone: 'UTC' });
 const weekdays = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+const weekdayAbbreviations = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 const localDayLabel = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'long' });
 const localTime = new Intl.DateTimeFormat('ru-RU', { timeStyle: 'medium' });
 
@@ -67,10 +68,10 @@ export function calendarView({ month, range, events, limited, activeDay, chooseD
   nextButton.disabled = following.valueOf() > monthStart(range.end).valueOf();
   return h('section', { class: 'calendar-view' }, h('header', { class: 'calendar-toolbar' },
     previousButton, h('h3', { class: 'calendar-month', tabindex: '-1' }, monthLabel.format(month)), nextButton),
-  h('p', { class: 'calendar-note' }, 'Дни отмечены по UTC. Числа отражают записи, загруженные в текущую выборку. Выберите день, чтобы запросить его события отдельно.',
+  h('p', { class: 'calendar-note' }, 'Дни отмечены по UTC. Числа относятся к исходной выборке по фильтрам. Выберите день, чтобы запросить его события отдельно.',
     limited && ' Прочерк означает, что день не представлен в ограниченной выборке.'),
   h('table', { class: 'calendar-table' }, h('caption', { class: 'sr-only' }, `События по дням за ${monthLabel.format(month)} (UTC)`),
-    h('thead', {}, h('tr', {}, weekdays.map((name) => h('th', { scope: 'col', 'aria-label': name }, name.slice(0, 2))))), h('tbody', {}, rows)));
+    h('thead', {}, h('tr', {}, weekdays.map((name, index) => h('th', { scope: 'col', 'aria-label': name }, weekdayAbbreviations[index])))), h('tbody', {}, rows)));
 }
 
 export function timelineView(events, categoryName, description) {
@@ -85,7 +86,7 @@ export function timelineView(events, categoryName, description) {
   return h('div', { class: 'timeline-view' }, [...groups].map(([day, items]) => h('section', {}, h('h3', {}, day),
     h('ol', { class: 'timeline-events' }, items.map((item) => {
       const timestamp = new Date(item.occurredAt);
-      return h('li', {}, h('time', { datetime: item.occurredAt }, Number.isNaN(timestamp.valueOf()) ? date('') : localTime.format(timestamp)),
+      return h('li', {}, h('time', { datetime: item.occurredAt }, Number.isNaN(timestamp.valueOf()) ? '—' : localTime.format(timestamp)),
         h('div', { class: 'timeline-content' }, h('strong', {}, val(item.action)), listDetails([
           ['Категория', categoryName(item.category)], ['Устройство', item.hostname || item.deviceId],
           ['Источник', item.source], ['Результат', item.result], ['Учётная запись', item.account],

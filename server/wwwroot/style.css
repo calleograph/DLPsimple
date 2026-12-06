@@ -285,7 +285,7 @@ td .key-values div { grid-template-columns: auto minmax(42px, 1fr); }
 .field > label, legend { font-weight: 650; }
 .field small { line-height: 1.35; }
 .field-row, .filter-grid { display: grid; gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.filter-grid { grid-template-columns: 1.3fr 1fr 1fr 1fr 1fr; }
+.filter-grid { grid-template-columns: 1.25fr 1fr 1fr 1fr 1fr 1fr; }
 .field :is(input, select, textarea), .search-field input {
   border: 1px solid var(--border-form);
   border-radius: 6px;
@@ -417,7 +417,7 @@ td .key-values div { grid-template-columns: auto minmax(42px, 1fr); }
 .timeline-content .key-values { max-width: 520px; }
 .timeline-content .disclosure { width: fit-content; max-width: 100%; }
 @media (max-width: 540px) {
-  .chronology-modes label span { font-size: .84rem; padding: 6px; }
+  .chronology-modes label span { font-size: .84rem; padding: 6px 4px; }
   .calendar-view { padding: 10px; }
   .calendar-toolbar .button { padding: 4px; }
   .calendar-month { order: -1; flex-basis: 100%; }

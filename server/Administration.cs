@@ -167,7 +167,7 @@ internal static class Administration
             """));
     }
 
-    private static async Task<IResult> Diagnostics(Store store, StorageLimits limits)
+    private static async Task<IResult> Diagnostics(HttpContext http, Store store, StorageLimits limits, bool? download)
     {
         await using var db = await store.Open();
         var drive = StorageLimits.Drive();
@@ -180,7 +180,7 @@ internal static class Administration
               'databaseBytes',pg_database_size(current_database()))::text
             """);
         var free = drive.AvailableFreeSpace;
-        return Results.Ok(new
+        var report = new
         {
             status = free >= limits.ReserveBytes &&
                 (limits.MaxDatabaseBytes == 0 || counts.GetProperty("databaseBytes").GetInt64() < limits.MaxDatabaseBytes)
@@ -192,7 +192,11 @@ internal static class Administration
             online = counts.GetProperty("online"), events = counts.GetProperty("events"),
             databaseBytes = counts.GetProperty("databaseBytes"), minimumFreeBytes = limits.ReserveBytes,
             maximumDatabaseBytes = limits.MaxDatabaseBytes
-        });
+        };
+        if (download != true) return Results.Ok(report);
+        await Store.Audit(db, Accounts.Actor(http), "export_diagnostics", "aggregate");
+        return Results.File(JsonSerializer.SerializeToUtf8Bytes(report, JsonSerializerOptions.Web),
+            "application/json", "dlpsimple-diagnostics.json");
     }
 
     private static async Task<IResult> Releases()
