@@ -1,0 +1,63 @@
+name: Verify installed Windows client audit events v0.1.0
+
+on:
+  push:
+    branches: [verify/windows-events-v010]
+
+permissions:
+  contents: read
+
+jobs:
+  security-events:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: verification
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: fe0bb133b275a28cb57717dacd41159ebbd17415
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Publish the pinned Windows client
+        shell: pwsh
+        run: |
+          $version = (Get-Content product/VERSION -Raw).Trim()
+          dotnet publish product/client/DLPsimple.Client.csproj -c Release -r win-x64 --self-contained true "-p:Version=$version" -o product/client/artifacts/win-x64
+      - name: Install pinned Inno Setup compiler
+        shell: pwsh
+        run: ./product/scripts/release/windows-tooling.ps1
+      - name: Compile the pinned installer
+        shell: pwsh
+        run: |
+          $version = (Get-Content product/VERSION -Raw).Trim()
+          & $env:DLP_ISCC "/DAppBuildVersion=$version" product/client/installer/DLPsimple.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install and verify actual Windows Security 4688 and 4689
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+              throw 'This verification changes audit settings on a disposable GitHub-hosted runner.'
+          }
+          $auditpol = Join-Path $env:SystemRoot 'System32/auditpol.exe'
+          $backup = Join-Path $env:RUNNER_TEMP "dlpsimple-audit-$PID.csv"
+          & $auditpol '/backup' "/file:$backup"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not back up the runner audit policy.' }
+          try {
+              foreach ($subcategory in '{0CCE922B-69AE-11D9-BED3-505054503030}', '{0CCE922C-69AE-11D9-BED3-505054503030}') {
+                  & $auditpol '/set' "/subcategory:$subcategory" '/success:enable'
+                  if ($LASTEXITCODE -ne 0) { throw 'Could not enable the isolated process audit subcategory.' }
+              }
+              ./verification/scripts/release/test-installer.ps1 ./product/client/artifacts/installer/DLPsimple-Setup-win-x64.exe -VerifyAudit
+          }
+          finally {
+              & $auditpol '/restore' "/file:$backup"
+              if ($LASTEXITCODE -ne 0) { throw 'Could not restore the runner audit policy.' }
+              Remove-Item -LiteralPath $backup
+          }

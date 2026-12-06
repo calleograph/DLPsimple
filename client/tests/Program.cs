@@ -4,12 +4,12 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using DLPsimple.Client;
 
-if (args is ["--transport", var executable])
+if (args is ["--transport" or "--transport-audit", var executable])
 {
     if (!OperatingSystem.IsWindows())
         throw new PlatformNotSupportedException("The installed-client smoke requires Windows.");
 
-    await TransportSmoke.RunAsync(executable);
+    await TransportSmoke.RunAsync(executable, auditProcess: args[0] == "--transport-audit");
     return;
 }
 

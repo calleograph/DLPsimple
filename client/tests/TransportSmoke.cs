@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Diagnostics.Eventing.Reader;
+using System.Globalization;
 using System.Net;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -19,7 +21,9 @@ internal static class TransportSmoke
     private sealed record EnrollRequest(string Token, string Hostname, string Os, string Version);
     private sealed record HeartbeatRequest(string Version, int PolicyVersion, int QueueDepth, string? Error);
 
-    public static async Task RunAsync(string executable)
+    private sealed record EventBatch(ClientEvent[] Events);
+
+    public static async Task RunAsync(string executable, bool auditProcess)
     {
         if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
             Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
@@ -36,6 +40,10 @@ internal static class TransportSmoke
         var deviceToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         var deviceId = Guid.NewGuid();
         const int version = 7;
+        var probeName = $"dlp-audit-{Guid.NewGuid():N}.exe";
+        var probePid = 0;
+        var processStarted = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var processExited = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         using var caKey = RSA.Create(2048);
         var authority = new CertificateRequest("CN=DLPsimple HTTPS smoke CA", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -93,7 +101,13 @@ internal static class TransportSmoke
                 return Results.Unauthorized();
 
             configured.TrySetResult();
-            return Results.Ok(new { version, enabled = false, categories = Array.Empty<string>(), applications = Array.Empty<string>() });
+            return Results.Ok(new
+            {
+                version,
+                enabled = auditProcess,
+                categories = auditProcess ? new[] { "process" } : [],
+                applications = auditProcess ? new[] { probeName } : []
+            });
         });
         api.MapPost("/api/v1/device/heartbeat", (HttpContext http, HeartbeatRequest state) =>
         {
@@ -106,10 +120,36 @@ internal static class TransportSmoke
             heartbeat.TrySetResult();
             return Results.NoContent();
         });
-        api.MapPost("/api/v1/device/events", () =>
+        api.MapPost("/api/v1/device/events", (HttpContext http, EventBatch batch) =>
         {
-            Interlocked.Increment(ref unexpectedUpload);
-            return Results.BadRequest();
+            if (!auditProcess || http.Request.Headers.Authorization != $"Bearer {deviceToken}")
+            {
+                Interlocked.Increment(ref unexpectedUpload);
+                return Results.BadRequest();
+            }
+
+            foreach (var entry in batch.Events)
+            {
+                var fields = entry.Context;
+                var starting = entry.Action == "process-started";
+                var eventId = starting ? 4688 : 4689;
+                var eventFields = starting ? "parentProcessId" : "status";
+                if (entry.Source != "windows-security" || entry.Category != "process" ||
+                    (!starting && entry.Action != "process-exited") ||
+                    fields.GetValueOrDefault("application") != probeName ||
+                    fields.GetValueOrDefault("processId") != Volatile.Read(ref probePid).ToString(CultureInfo.InvariantCulture) ||
+                    fields.GetValueOrDefault("eventId") != eventId.ToString(CultureInfo.InvariantCulture) ||
+                    !long.TryParse(fields.GetValueOrDefault("recordId"), out var recordId) || recordId <= 0 ||
+                    fields.Keys.Any(field => field != eventFields && field is not ("application" or "processId" or "eventId" or "recordId")) ||
+                    (!starting && fields.GetValueOrDefault("status") != "17"))
+                {
+                    Interlocked.Increment(ref unexpectedUpload);
+                    return Results.BadRequest();
+                }
+
+                (starting ? processStarted : processExited).TrySetResult(recordId);
+            }
+            return Results.Ok(new { accepted = batch.Events.Length, discarded = 0, duplicates = 0 });
         });
 
         await api.StartAsync();
@@ -148,7 +188,34 @@ internal static class TransportSmoke
                     File.Exists(Path.Combine(profile, "enroll.token")) || File.Exists(Path.Combine(profile, "enroll.pending")))
                     throw new InvalidOperationException($"The installed client did not complete enrollment and heartbeat. {Status(profile, running)}");
 
-                Console.WriteLine("DLPsimple installed EXE: trusted loopback HTTPS, enrollment, policy, and heartbeat passed without event upload.");
+                if (auditProcess)
+                {
+                    var probePath = Path.Combine(profile, probeName);
+                    File.Copy(Path.Combine(Environment.SystemDirectory, "cmd.exe"), probePath);
+                    using var child = Process.Start(new ProcessStartInfo(probePath, "/D /C exit 17")
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    }) ?? throw new InvalidOperationException("The synthetic process did not start.");
+                    Volatile.Write(ref probePid, child.Id);
+                    await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+                    if (child.ExitCode != 17)
+                        throw new InvalidOperationException("The synthetic process returned an unexpected exit status.");
+
+                    var auditEvents = Task.WhenAll(processStarted.Task, processExited.Task);
+                    await Task.WhenAny(auditEvents, exited).WaitAsync(TimeSpan.FromSeconds(40));
+                    if (!auditEvents.IsCompletedSuccessfully || running.HasExited || Volatile.Read(ref unexpectedUpload) != 0)
+                        throw new InvalidOperationException("The installed client did not send the two allowed process events.");
+
+                    var evidence = await auditEvents;
+                    VerifySecurityRecord(evidence[0], 4688, probeName);
+                    VerifySecurityRecord(evidence[1], 4689, probeName);
+                    Console.WriteLine($"DLPsimple installed EXE: native Security 4688/4689 received for the synthetic process. Records: {evidence[0]}, {evidence[1]}.");
+                }
+                else
+                {
+                    Console.WriteLine("DLPsimple installed EXE: trusted loopback HTTPS, enrollment, policy, and heartbeat passed without event upload.");
+                }
             }
             finally
             {
@@ -172,6 +239,19 @@ internal static class TransportSmoke
             $"queue={Directory.Exists(Path.Combine(directory, "queue"))}, token={File.Exists(Path.Combine(directory, "enroll.token"))}, " +
             $"pending={File.Exists(Path.Combine(directory, "enroll.pending"))}, persisted={File.Exists(Path.Combine(directory, "registration"))}, " +
             $"processRunning={!process.HasExited}.";
+    }
+
+    private static void VerifySecurityRecord(long recordId, int eventId, string probeName)
+    {
+        var query = FormattableString.Invariant($"*[System[(EventID={eventId}) and (EventRecordID={recordId})]]");
+        using var reader = new EventLogReader(new EventLogQuery("Security", PathType.LogName, query));
+        using var record = reader.ReadEvent() as EventLogRecord;
+        var field = eventId == 4688 ? "NewProcessName" : "ProcessName";
+        using var selector = new EventLogPropertySelector([$"Event/EventData/Data[@Name='{field}']"]);
+        var nativePath = record?.GetPropertyValues(selector).SingleOrDefault() as string;
+        if (record?.ProviderName != "Microsoft-Windows-Security-Auditing" ||
+            !string.Equals(Path.GetFileName(nativePath), probeName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The delivered record did not match the native Windows Security log.");
     }
 
     private static async Task DeleteProfileAsync(string profile)
