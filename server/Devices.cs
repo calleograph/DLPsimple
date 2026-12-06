@@ -14,7 +14,7 @@ internal static partial class Devices
         "elapsedMs", "actionId", "objectId", "status", "reason", "domain", "operationId", "durationMs",
         "sourceState", "targetAccount", "groupId", "appLabel", "policyVersion", "ruleId", "protocol",
         "seconds", "processId", "parentProcessId", "scriptBlockId", "messageNumber", "messageTotal",
-        "groupSid", "memberSid", "sha256", "width", "height"
+        "groupSid", "memberSid", "sha256", "width", "height", "originHost"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];

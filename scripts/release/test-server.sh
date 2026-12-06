@@ -8,6 +8,11 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/../deployment-common.sh"
 image=${1:-dlpsimple-server:ci}
 [[ "$image" =~ ^[a-zA-Z0-9._:/@-]+$ ]] || fail 'Некорректное имя тестового образа.'
 docker image inspect "$image" >/dev/null
+for dependency in postgres:17 caddy:2-alpine; do
+    if ! docker image inspect "$dependency" >/dev/null 2>&1; then
+        docker pull "$dependency"
+    fi
+done
 
 root=$(mktemp -d)
 state="$root/instance"
@@ -37,9 +42,7 @@ PY
 )
 cd -- "$repo_root"
 ./install.sh --state-dir "$state" --project "dlpsimple-api-$(openssl rand -hex 5)" \
-    --public-origin https://dlp.test --port "$port" --self-signed --prepare-only
-printf 'DLP_SERVER_IMAGE=%s\n' "$image" > "$state/release.env"
-./install.sh --state-dir "$state"
+    --public-origin https://dlp.test --port "$port" --self-signed --server-image "$image"
 
 python3 tests/server-smoke.py --origin https://dlp.test --ca "$state/tls-ca.pem" \
     --bootstrap "$state/secrets/bootstrap_token" --connect-to "dlp.test:443:127.0.0.1:$port"

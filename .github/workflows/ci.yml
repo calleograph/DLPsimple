@@ -112,6 +112,15 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
+      - name: Parse PowerShell scripts without running them
+        shell: pwsh
+        run: |
+          Get-ChildItem scripts -Recurse -Filter *.ps1 | ForEach-Object {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors) { throw ($errors | Out-String) }
+          }
       - name: Run Windows DPAPI tests
         run: dotnet run --project client/tests/DLPsimple.Client.Tests.csproj -c Release -- --require-windows
       - name: Publish Windows x64 client

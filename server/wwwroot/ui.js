@@ -64,11 +64,10 @@ export const id = (value) => encodeURIComponent(value);
 export const list = (value) => Array.isArray(value) ? value : [];
 export const val = (value) => value === undefined || value === null || value === '' ? '—' : value;
 export const mono = (value) => h('code', {}, val(value));
+const timestamp = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' });
 export const date = (value) => {
   const parsed = value && new Date(value);
-  return parsed && !Number.isNaN(parsed.valueOf())
-    ? new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' }).format(parsed)
-    : '—';
+  return parsed && !Number.isNaN(parsed.valueOf()) ? timestamp.format(parsed) : '—';
 };
 export const inputTime = (value) => {
   const parsed = value ? new Date(value) : new Date();
@@ -217,6 +216,7 @@ export async function copy(value, target) {
 export function mfaKey(details, onDone) {
   const response = h('small', { role: 'status' });
   return h('section', { class: 'mfa-key' }, h('h2', {}, 'Настройте двухфакторную защиту'),
+    details.username && h('p', {}, 'Учётная запись ', h('strong', {}, details.username)),
     h('p', {}, 'Добавьте ключ в приложение-аутентификатор. После закрытия значение больше не отображается.'),
     h('p', { class: 'mfa-value' }, mono(details.totpSecret)),
     h('div', { class: 'actions' }, button('Скопировать ключ', { onclick: () => copy(details.totpSecret, response) }),

@@ -349,9 +349,10 @@ td .key-values div { grid-template-columns: auto minmax(42px, 1fr); }
   .sidebar { display: none; position: absolute; top: 53px; left: 0; bottom: auto; z-index: 8; width: min(260px, calc(100vw - 24px)); height: max-content; max-height: calc(100dvh - 60px); box-shadow: var(--shadow); }
   .sidebar.is-open { display: flex; }
   .sidebar nav { min-height: 0; }
-  .auth-layout { grid-template-columns: 1fr; }
+  .auth-layout { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .auth-rail { padding: 16px 24px; min-height: 0; }
   .auth-identification { display: none; }
+  .auth-form { align-self: start; padding-top: 40px; }
 }
 @media (max-width: 540px) {
   .workspace { gap: 16px; }

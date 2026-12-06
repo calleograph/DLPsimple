@@ -10,20 +10,20 @@ if (( $# != 3 )); then
 fi
 state=$1
 release=$(realpath -- "$2")
-trust=$(realpath -- "$3")
+verify_key=$(realpath -- "$3")
 load_instance "$state"
 filename=DLPsimple-Setup-win-x64.exe
 temporary=$(mktemp -d)
 trap 'rm -rf -- "$temporary"' EXIT
-[[ -f "$trust" ]] || fail "Укажите проверенный публичный ключ выпуска."
+[[ -f "$verify_key" ]] || fail "Укажите проверенный публичный ключ выпуска."
 for item in "$filename" SHA256SUMS SHA256SUMS.sig server-release.json server-release.json.sig; do
     [[ -f "$release/$item" && ! -L "$release/$item" ]] || fail "В архиве отсутствует обычный файл $item."
     cp -- "$release/$item" "$temporary/$item"
 done
 (
     cd -- "$temporary"
-    openssl dgst -sha256 -verify "$trust" -signature SHA256SUMS.sig SHA256SUMS >/dev/null
-    openssl dgst -sha256 -verify "$trust" -signature server-release.json.sig server-release.json >/dev/null
+    openssl dgst -sha256 -verify "$verify_key" -signature SHA256SUMS.sig SHA256SUMS >/dev/null
+    openssl dgst -sha256 -verify "$verify_key" -signature server-release.json.sig server-release.json >/dev/null
 )
 entry=$(LC_ALL=C grep -Ex "[0-9a-f]{64}  DLPsimple-Setup-win-x64\.exe" "$temporary/SHA256SUMS")
 actual=$(sha256sum -- "$temporary/$filename")
@@ -55,6 +55,7 @@ PY
 
 version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$temporary/catalog.json")
 published="DLPsimple-Setup-v$version-win-x64.exe"
+# shellcheck disable=SC2016
 compose exec -T web sh -euc '
     cd /var/lib/dlpsimple/releases
     stage=$(mktemp .client.XXXXXX)
@@ -73,6 +74,7 @@ compose exec -T web sh -euc '
 
 # Publish the catalogue atomically after the immutable package is in place.
 current="$temporary/current.json"
+# shellcheck disable=SC2016
 compose exec -T web sh -euc '
     cd /var/lib/dlpsimple/releases
     if [ -f client-releases.json ]; then cat client-releases.json; else printf "[]"; fi
@@ -86,6 +88,7 @@ items = json.loads(pathlib.Path(sys.argv[1]).read_text())
 entry = json.loads(pathlib.Path(sys.argv[2]).read_text())
 print(json.dumps([entry] + [item for item in items if item["name"] != entry["name"]][:49]))
 PY
+# shellcheck disable=SC2016
 compose exec -T web sh -euc '
     cd /var/lib/dlpsimple/releases
     stage=$(mktemp .catalog.XXXXXX)

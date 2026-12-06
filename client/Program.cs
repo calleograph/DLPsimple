@@ -23,7 +23,8 @@ internal static class Program
             // The profile lock also covers two interactive sessions of the same Windows account.
             using var profile = new FileStream(Path.Combine(directory, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             using var identity = WindowsIdentity.GetCurrent();
-            using var agent = new AgentContext(new Storage(directory), identity.User!.Value);
+            using var agent = new AgentContext(new Storage(directory), new EnrollmentFile(directory, identity.User!.Value),
+                identity.User.Value);
             Application.Run(agent);
         }
         catch (IOException exception) when ((exception.HResult & 0xFFFF) == 32)
@@ -44,6 +45,7 @@ internal sealed record CachedPolicy(Guid DeviceId, ClientPolicy Policy, DateTime
 internal sealed class AgentContext : ApplicationContext
 {
     private readonly Storage storage;
+    private readonly EnrollmentFile enrollmentFile;
     private readonly string account;
     private readonly NotifyIcon icon;
     private readonly ToolStripMenuItem mode;
@@ -55,6 +57,7 @@ internal sealed class AgentContext : ApplicationContext
     private readonly SessionMonitor session;
     private readonly EventCollector collector;
     private RegisteredClient? registeredClient;
+    private RegisteredClient? pendingRegistration;
     private CachedPolicy? cachedPolicy;
     private Dictionary<string, string> sourceStatus = [];
     private bool syncing;
@@ -63,11 +66,14 @@ internal sealed class AgentContext : ApplicationContext
     private bool credentialRejected;
     private string? fault;
     private string? queueFault;
+    private string? enrollmentFault;
+    private DateTime retryEnrollmentAt;
     private string display = "";
 
-    public AgentContext(Storage storage, string account)
+    public AgentContext(Storage storage, EnrollmentFile enrollmentFile, string account)
     {
         this.storage = storage;
+        this.enrollmentFile = enrollmentFile;
         this.account = account;
         registeredClient = storage.ReadState<RegisteredClient>("registration");
         cachedPolicy = storage.ReadState<CachedPolicy>("policy");
@@ -123,8 +129,20 @@ internal sealed class AgentContext : ApplicationContext
         try
         {
             var origin = GetOrigin();
+            if (origin is null)
+                return;
+
+            PersistEnrollment();
+            if (registeredClient is null)
+                await EnrollFromFileAsync(origin);
+            if (registeredClient is not null)
+            {
+                serverMatches = registeredClient.Origin == origin;
+                CompleteEnrollmentFile();
+            }
+
             var registered = registeredClient;
-            if (origin is null || registered is null || !serverMatches)
+            if (registered is null || !serverMatches)
                 return;
 
             using var server = new Server(origin);
@@ -209,7 +227,7 @@ internal sealed class AgentContext : ApplicationContext
         }
     }
 
-    private string? QueueState => fault ?? queueFault ??
+    private string? QueueState => fault ?? enrollmentFault ?? queueFault ??
         (storage.HasQuarantinedEvents ? "queue-corrupt-entry" : storage.Count >= Storage.MaxQueue ? "queue-full" : null);
 
     private Uri? GetOrigin()
@@ -232,7 +250,7 @@ internal sealed class AgentContext : ApplicationContext
 
     private async Task RegisterAsync()
     {
-        if (registeredClient is not null || registering || syncing)
+        if (registeredClient is not null || pendingRegistration is not null || registering || syncing)
             return;
         var origin = GetOrigin();
         if (origin is null)
@@ -267,11 +285,13 @@ internal sealed class AgentContext : ApplicationContext
         input.Clear();
         try
         {
-            using var server = new Server(origin);
-            var credentials = await server.EnrollAsync(token, Program.Version, stop.Token);
-            var registration = new RegisteredClient(credentials, origin);
-            storage.WriteState("registration", registration);
-            registeredClient = registration;
+            if (!EnrollmentFile.IsValid(token))
+            {
+                enrollmentFault = "registration-token-invalid";
+                return;
+            }
+            await RequestEnrollmentAsync(origin, token);
+            CompleteEnrollmentFile();
             fault = null;
         }
         catch (Exception exception) when (NetworkFailure(exception) || exception is IOException or
@@ -288,6 +308,73 @@ internal sealed class AgentContext : ApplicationContext
 
         if (registeredClient is not null)
             await SyncAsync();
+    }
+
+    private async Task EnrollFromFileAsync(Uri origin)
+    {
+        if (DateTime.UtcNow < retryEnrollmentAt)
+            return;
+
+        string? token;
+        try
+        {
+            token = enrollmentFile.Claim();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            enrollmentFault = "enrollment-file-unsafe-or-unreadable";
+            retryEnrollmentAt = DateTime.UtcNow.AddSeconds(30);
+            return;
+        }
+        if (token is null)
+            return;
+
+        try
+        {
+            await RequestEnrollmentAsync(origin, token);
+        }
+        catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            CompleteEnrollmentFile();
+            enrollmentFault ??= "registration-token-rejected";
+        }
+        catch (Exception exception) when (NetworkFailure(exception) && !stop.IsCancellationRequested)
+        {
+            enrollmentFault = "enrollment-server-unavailable";
+            retryEnrollmentAt = DateTime.UtcNow.AddSeconds(30);
+        }
+    }
+
+    private async Task RequestEnrollmentAsync(Uri origin, string token)
+    {
+        using var server = new Server(origin);
+        var credentials = await server.EnrollAsync(token, Program.Version, stop.Token);
+        pendingRegistration = new RegisteredClient(credentials, origin);
+        PersistEnrollment();
+    }
+
+    private void PersistEnrollment()
+    {
+        if (pendingRegistration is not { } registration)
+            return;
+
+        storage.WriteState("registration", registration);
+        registeredClient = registration;
+        pendingRegistration = null;
+        enrollmentFault = null;
+    }
+
+    private void CompleteEnrollmentFile()
+    {
+        try
+        {
+            enrollmentFile.Complete();
+            enrollmentFault = null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            enrollmentFault = "enrollment-file-cleanup-failed";
+        }
     }
 
     private void Record(string category, string source, string action, Dictionary<string, string> details)
@@ -373,7 +460,7 @@ internal sealed class AgentContext : ApplicationContext
             display += " (сбой связи)";
         mode.Text = display;
         icon.Text = "DLPsimple — " + display;
-        register.Enabled = registeredClient is null && !registering;
+        register.Enabled = registeredClient is null && pendingRegistration is null && !registering;
         screenshot.Enabled = ActivePolicy?.Allows("test-screenshot") == true;
     }
 

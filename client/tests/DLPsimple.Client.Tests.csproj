@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Storage.cs" Link="Storage.cs" />
+    <Compile Include="../EnrollmentFile.cs" Link="EnrollmentFile.cs" />
     <ProjectReference Include="../Core/DLPsimple.Client.Core.csproj" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
   </ItemGroup>

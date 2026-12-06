@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using DLPsimple.Client;
 
 var timestamp = new DateTime(2026, 12, 7, 9, 0, 0, DateTimeKind.Utc);
@@ -95,6 +97,38 @@ if (OperatingSystem.IsWindows())
         Require(spool.Peek(50).Count == 0 && spool.Count == 0 && spool.HasQuarantinedEvents,
             "corrupt event was not isolated");
         Console.WriteLine("DLPsimple Client: Windows DPAPI, durable queue replay, acknowledgement, and quarantine passed.");
+
+        using var identity = WindowsIdentity.GetCurrent();
+        var sid = identity.User!;
+        var token = new string('a', 64);
+        var incoming = new FileInfo(Path.Combine(path, "enroll.token"));
+        File.WriteAllText(incoming.FullName, token + Environment.NewLine);
+        var privateAcl = new FileSecurity();
+        privateAcl.SetOwner(sid);
+        privateAcl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        privateAcl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, AccessControlType.Allow));
+        var publicRead = new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+            FileSystemRights.Read, AccessControlType.Allow);
+        privateAcl.AddAccessRule(publicRead);
+        incoming.SetAccessControl(privateAcl);
+        var invitation = new EnrollmentFile(path, sid.Value);
+        try
+        {
+            _ = invitation.Claim();
+            throw new InvalidOperationException("enrollment accepted a token readable by Everyone");
+        }
+        catch (InvalidDataException)
+        {
+            Require(File.Exists(incoming.FullName), "unsafe token was moved");
+        }
+
+        privateAcl.RemoveAccessRuleSpecific(publicRead);
+        incoming.SetAccessControl(privateAcl);
+        Require(invitation.Claim() == token && !File.Exists(incoming.FullName) && invitation.Claim() == token,
+            "enrollment claim was not retained for retry");
+        invitation.Complete();
+        Require(invitation.Claim() is null, "claimed enrollment token was not removed");
+        Console.WriteLine("DLPsimple Client: Windows enrollment file ACL, retained retry, and cleanup passed.");
     }
     finally
     {
