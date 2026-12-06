@@ -1,0 +1,40 @@
+name: Verify centralized Windows update v0.1.0
+
+on:
+  push:
+    branches: [verify/windows-update-v010]
+
+permissions:
+  contents: read
+
+jobs:
+  approved-package:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Install pinned Inno Setup compiler
+        shell: pwsh
+        run: ./scripts/release/windows-tooling.ps1
+      - name: Download the signed test installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = Join-Path $env:RUNNER_TEMP 'dlp-release-assets'
+          New-Item -ItemType Directory -Path $assets | Out-Null
+          for ($attempt = 1; $attempt -le 12; $attempt++) {
+              gh release download v0.1.0 --repo $env:GITHUB_REPOSITORY --dir $assets --skip-existing `
+                  -p 'DLPsimple-Setup-win-x64.exe' -p 'dlpsimple-test-signer.cer' -p 'SHA256SUMS'
+              if ($LASTEXITCODE -eq 0) { exit 0 }
+              Start-Sleep -Seconds 15
+          }
+          throw 'The test release did not become available.'
+      - name: Verify the approved-package upgrade and rollback
+        shell: pwsh
+        run: ./scripts/release/verify-windows-update.ps1 (Join-Path $env:RUNNER_TEMP 'dlp-release-assets')
