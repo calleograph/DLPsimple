@@ -249,6 +249,7 @@ export async function audits(main, { refresh }) {
     write_policy: 'Публикация политики', rollback_policy: 'Возврат политики', retention_delete_events: 'Удаление событий по сроку хранения',
     queue_backup: 'Запуск резервного копирования', queue_update: 'Запуск обновления', queue_rollback: 'Запуск отката',
     create_integration: 'Добавление интеграции', remove_integration: 'Удаление интеграции', test_integration: 'Проверка интеграции',
+    export_configuration: 'Экспорт конфигурации', import_configuration: 'Импорт конфигурации',
   };
   main.replaceChildren(title('Аудит действий', 'История операций в административной консоли.', button('Обновить', { symbol: 'refresh', onclick: refresh })),
     panel('Журнал', table('Журнал аудита', ['Время', 'Исполнитель', 'Действие', 'Объект'], items.map((item) => [date(item.occurredAt),
@@ -278,20 +279,65 @@ export async function users(main, { refresh }) {
     ]), 'На сервере нет учётных записей.')));
 }
 
-export async function settings(main) {
+export async function settings(main, { session, refresh }) {
   const data = await api('/settings');
+  const general = form([
+    field('Организация', 'organization', { required: true, value: data.organization || '', maxlength: 120 }),
+    field('Часовой пояс сервера', 'timezone', { required: true, value: data.timezone || '', placeholder: 'Europe/Moscow', maxlength: 100 }),
+    field('Срок хранения, дней', 'retentionDays', { type: 'number', required: true, min: 1, max: 3650, value: data.retentionDays }),
+    field('Основной адрес сервера', 'publicOrigin', { type: 'url', value: data.publicOrigin || '', placeholder: 'https://dlp.example.org' }),
+  ], 'Сохранить настройки', async (values, message) => {
+    const body = Object.fromEntries(values);
+    body.retentionDays = Number(body.retentionDays);
+    await api('/settings', { method: 'PATCH', body });
+    message.replaceChildren(h('p', { class: 'notice success' }, 'Настройки сохранены.'));
+  });
   main.replaceChildren(title('Настройки системы', 'Идентификация организации, адрес сервера и сроки хранения.'),
-    panel('Общие настройки', h('div', { class: 'panel-body limited' }, form([
-      field('Организация', 'organization', { required: true, value: data.organization || '', maxlength: 120 }),
-      field('Часовой пояс сервера', 'timezone', { required: true, value: data.timezone || '', placeholder: 'Europe/Moscow', maxlength: 100 }),
-      field('Срок хранения, дней', 'retentionDays', { type: 'number', required: true, min: 1, max: 3650, value: data.retentionDays }),
-      field('Основной адрес сервера', 'publicOrigin', { type: 'url', value: data.publicOrigin || '', placeholder: 'https://dlp.example.org' }),
-    ], 'Сохранить настройки', async (values, message) => {
-      const body = Object.fromEntries(values);
-      body.retentionDays = Number(body.retentionDays);
-      await api('/settings', { method: 'PATCH', body });
-      message.replaceChildren(h('p', { class: 'notice success' }, 'Настройки сохранены.'));
-    }))));
+    panel('Общие настройки', h('div', { class: 'panel-body limited' }, general)),
+    session.role === 'owner' && configuration(general, refresh));
+}
+
+function configuration(general, refresh) {
+  const phrase = (hint) => field('Парольная фраза', 'passphrase', { type: 'password', required: true,
+    minlength: 16, maxlength: 256, autocomplete: 'new-password', hint });
+  const exportForm = form([phrase('От 16 символов. Сохраните фразу отдельно от архива.')], 'Скачать архив', async (values, message) => {
+    const blob = await api('/configuration/export', { method: 'POST', body: { passphrase: values.get('passphrase') }, binary: true });
+    const href = URL.createObjectURL(blob);
+    const file = h('a', { href, download: 'dlpsimple-configuration.dlpcfg', hidden: true });
+    document.body.append(file);
+    file.click();
+    file.remove();
+    setTimeout(() => URL.revokeObjectURL(href), 30_000);
+    exportForm.reset();
+    message.replaceChildren(h('p', { class: 'notice success' }, 'Архив подготовлен для скачивания.'));
+  });
+  const importForm = form([field('Файл конфигурации', 'file', { type: 'file', accept: '.dlpcfg', required: true,
+    hint: 'Зашифрованный файл .dlpcfg размером до 1 МиБ.' }), phrase()], 'Импортировать архив', async (values, message) => {
+    const file = values.get('file');
+    if (!file.size || file.size > 1024 * 1024) throw new Error('Выберите файл .dlpcfg размером до 1 МиБ.');
+    if (!await confirmAction('Импортировать настройки?',
+      'Импорт обновит организацию, часовой пояс, срок хранения и активные политики групп из архива. Адрес сервера, учётные записи и секреты останутся прежними.', 'Применить конфигурацию')) return;
+    const content = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.addEventListener('load', () => resolve(reader.result.split(',')[1]), { once: true });
+      reader.addEventListener('error', () => reject(new Error('Не удалось прочитать файл. Выберите его снова.')), { once: true });
+      reader.readAsDataURL(file);
+    });
+    const result = await api('/configuration/import', { method: 'POST', body: { passphrase: values.get('passphrase'), content } });
+    importForm.reset();
+    message.replaceChildren(h('div', { class: 'notice success' }, h('p', {}, `Конфигурация применена. Обновлено политик: ${result.policies}.`),
+      listDetails([['Организация', result.organization], ['Часовой пояс', result.timezone]])));
+    try {
+      const current = await api('/settings');
+      for (const key of ['organization', 'timezone', 'retentionDays', 'publicOrigin']) general.elements.namedItem(key).value = current[key] ?? '';
+    } catch (error) {
+      general.querySelector('button').disabled = true;
+      message.append(errorMessage(error), button('Обновить настройки', { symbol: 'refresh', onclick: refresh }));
+    }
+  });
+  return panel('Зашифрованная конфигурация', h('div', { class: 'panel-body stack' },
+    h('p', { class: 'text-block' }, 'Архив содержит настройки организации и действующие политики. Храните его отдельно от парольной фразы.'),
+    disclosure('Экспорт конфигурации', exportForm), disclosure('Импорт конфигурации', importForm)));
 }
 
 export async function releases(main, { refresh }) {
@@ -317,6 +363,31 @@ export async function operations(main, { refresh }) {
     await api('/operations', { method: 'POST', body: { operation, releaseId: releaseId || undefined } });
     await refresh();
   };
+  const available = h('div', { class: 'stack', 'aria-live': 'polite' });
+  const catalog = button('Проверить версии на GitHub', { symbol: 'external', onclick: async (event) => {
+    const control = event.currentTarget;
+    control.disabled = true;
+    available.replaceChildren(h('p', { class: 'subtle' }, 'Проверяем каталог выпусков…'));
+    try {
+      const current = await api('/server-releases');
+      const rows = list(current.releases).map((release) => [mono(release.tag),
+        release.prerelease ? 'Тестовый' : 'Основной', date(release.publishedAt),
+        disclosure('Изменения', h('p', { class: 'text-block' }, release.notes || 'Описание отсутствует.')),
+        data.enabled && release.upgrade ? button('Выбрать выпуск', { onclick: async (choose) => {
+          choose.currentTarget.disabled = true;
+          try { await schedule('update', release.tag); }
+          catch (error) { feedback.replaceChildren(errorMessage(error)); }
+          finally { choose.currentTarget.disabled = false; }
+        } }) : '—']);
+      available.replaceChildren(listDetails([['Установлено', mono(current.installed)], ['Проверено', date(current.checkedAt)]]),
+        table('Выпуски на GitHub', ['Тег', 'Канал', 'Выпущен', 'Примечания', 'Действие'], rows,
+          'Подписанные выпуски в каталоге не найдены.'));
+    } catch (error) {
+      available.replaceChildren(errorMessage(error));
+    } finally {
+      control.disabled = false;
+    }
+  } });
   const controls = data.enabled && panel('Управление сервером', h('div', { class: 'panel-body stack' },
     h('div', { class: 'actions' }, button('Создать резервную копию', { symbol: 'document', onclick: async (event) => {
       const control = event.currentTarget;
@@ -337,6 +408,7 @@ export async function operations(main, { refresh }) {
   main.replaceChildren(title('Обслуживание', 'Резервное копирование, обновление сервера и состояние операций.',
     button('Обновить состояние', { symbol: 'refresh', onclick: refresh })), feedback,
     data.enabled ? controls : h('p', { class: 'notice' }, 'Помощник обслуживания отключён на сервере.'),
+    panel('Выпуски сервера', h('div', { class: 'panel-body stack' }, h('div', { class: 'actions' }, catalog), available)),
     panel('Операции', table('Обслуживание', ['Операция', 'Статус', 'В очереди с', 'Начало', 'Окончание', 'Подробнее'], rows,
       'Операции ещё не выполнялись.')));
 }

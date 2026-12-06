@@ -169,13 +169,15 @@ internal static partial class Devices
     private static async Task<string> DeviceGroup(NpgsqlConnection db, Guid id) =>
         await Store.Scalar<string>(db, "SELECT group_name FROM devices WHERE id=$1", id) ?? "";
 
-    private static async Task<IResult> Ingest(Batch input, HttpContext http, Store store, Secrets secrets)
+    private static async Task<IResult> Ingest(Batch input, HttpContext http, Store store, Secrets secrets,
+        StorageLimits limits)
     {
         if (input.Events is not { Length: >= 1 and <= 100 })
             throw new RequestError("Передайте от 1 до 100 событий.");
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         var device = await Authenticate(db, http, lockRow: true);
+        await limits.Check(db, http.RequestAborted);
         var sourceKind = await Store.Scalar<string>(db, "SELECT source_kind FROM devices WHERE id=$1", device);
         var policy = await Administration.Policy(db, await DeviceGroup(db, device));
         var categories = policy.GetProperty("categories").EnumerateArray().Select(c => c.GetString()).ToHashSet();

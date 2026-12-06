@@ -131,6 +131,28 @@ def smoke(config):
         expect("unapprovedField" not in events[0]["context"], "allowlisted context")
         call("GET", "/events", actor="admin", status=403)
 
+        source = call("POST", "/sources", actor="owner", data={"name": "Synthetic portal", "kind": "corporate"})
+        source_id = source["deviceId"]
+        call("PATCH", "/devices/" + source_id + "/group", actor="owner", status=204,
+             data={"group": "test-sources"})
+        group_policy = call("POST", "/policies", actor="owner", data=dict(
+            enabled=True, categories=["corporate"], applications=[], contact="", group="test-sources",
+            contentFields=["searchQuery"], description="Approved synthetic searches"))
+        expect(call("GET", "/device/policy", key=source["deviceToken"])["version"] == group_policy["version"],
+               "scoped policy delivered")
+        rule = call("POST", "/rules", actor="admin", data=dict(label="Synthetic rule", category="corporate",
+            field="searchQuery", mode="contains", pattern="support", severity="medium"))
+        portal_event = dict(item, id=str(uuid.uuid4()), category="corporate", source="synthetic-corporate",
+                            action="search-executed", result="ok",
+                            context={"searchQuery": "support portal", "commandText": "excluded by policy"})
+        accepted = call("POST", "/device/events", key=source["deviceToken"], data={"events": [portal_event]})
+        expect(accepted["accepted"] == 1, "approved source event")
+        result = call("GET", "/events?deviceId=" + source_id, actor="analyst")
+        expect(result[0]["context"] == {"searchQuery": "support portal"}, "approved corporate content only")
+        triggered = call("GET", "/incidents", actor="analyst")
+        expect(any(row["ruleId"] == rule["id"] and row["eventId"] == portal_event["id"] for row in triggered),
+               "content rule created incident")
+        call("POST", "/rules/" + rule["id"] + "/disable", actor="admin", status=204)
         case = call("POST", "/cases", actor="owner", status=201,
                     data=dict(title="Синтетическое расследование", description="Проверка хронологии",
                               basis="Synthetic test", severity="medium",
@@ -169,6 +191,14 @@ def smoke(config):
         audit = call("GET", "/audit", actor="owner")
         expect({"view_material", "export_case", "revoke_device"} <= {row["action"] for row in audit},
                "administrative and evidence audit")
+        phrase = "Synthetic configuration archive passphrase"
+        config = call("POST", "/configuration/export", actor="owner", data={"passphrase": phrase}, binary=True)
+        expect(config.startswith(b"DLPcfg1") and b"Synthetic trials" not in config, "encrypted configuration")
+        restore = dict(passphrase=phrase, content=base64.b64encode(config).decode())
+        call("POST", "/configuration/import", actor="owner", status=400,
+             data=dict(restore, passphrase="Synthetic incorrect passphrase"))
+        restored = call("POST", "/configuration/import", actor="owner", data=restore)
+        expect(restored["organization"] == "Synthetic trials" and restored["policies"] == 2, "portable configuration")
         print("DLPsimple API: setup/MFA, registration, policy, authorized timeline, case isolation, OCR and exports passed.")
 
 

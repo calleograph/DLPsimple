@@ -8,6 +8,8 @@ using Microsoft.AspNetCore.Identity;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+// Operator logs should not receive timeline query values such as account names or search terms.
+builder.Logging.AddFilter("Microsoft.AspNetCore.Hosting.Diagnostics", LogLevel.Warning);
 var dataDirectory = Path.GetFullPath(Store.Setting("DLP_DATA_DIR") is { Length: > 0 } path
     ? path : "/var/lib/dlpsimple");
 Directory.CreateDirectory(dataDirectory);
@@ -26,6 +28,8 @@ if (string.IsNullOrEmpty(database.Host) || string.IsNullOrEmpty(database.Databas
 builder.Services.AddSingleton(secret);
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(database.ConnectionString));
 builder.Services.AddSingleton<Store>();
+builder.Services.AddSingleton<StorageLimits>();
+builder.Services.AddSingleton<ReleaseCatalog>();
 builder.Services.AddSingleton(new PasswordHasher<string>(Microsoft.Extensions.Options.Options.Create(
     new PasswordHasherOptions { IterationCount = 210_000 })));
 builder.Services.AddDataProtection()
@@ -168,6 +172,8 @@ Administration.Map(api);
 ContentRules.Map(api);
 Operations.Map(api);
 Integrations.Map(api);
+Configuration.Map(api);
+api.MapGet("/server-releases", (ReleaseCatalog releases, HttpContext http, Store store) => releases.List(http, store)).RequireAuthorization("manage");
 app.MapFallback("/api/{**path}", () => Results.Problem("Нет такого метода API.", statusCode: 404));
 app.Run();
 

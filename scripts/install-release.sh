@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+if [[ ${1:-} == --help ]]; then
+    cat <<'HELP'
+Использование:
+  install-release.sh vX.Y.Z --verify-key ПУБЛИЧНЫЙ_PEM [--install-dir DIR]
+    [--assets-dir DIR] [--stage-only] -- ПАРАМЕТРЫ_INSTALL.SH
+
+Каталог комплектов по умолчанию /opt/dlpsimple. --assets-dir использует
+локальные файлы релиза и уже загруженные образы PostgreSQL и Caddy.
+HELP
+    exit 0
+fi
+
+tag=${1:-}
+[[ "$tag" =~ ^v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]] || fail "Укажите тег релиза в формате vX.Y.Z."
+shift
+version=${tag#v}
+verify_key=''
+assets_dir=''
+install_dir=/opt/dlpsimple
+stage_only=false
+while (( $# )); do
+    case "$1" in
+        --verify-key|--install-dir|--assets-dir)
+            (( $# >= 2 )) || fail "Укажите значение параметра $1."
+            case "$1" in
+                --verify-key) verify_key=$2 ;;
+                --install-dir) install_dir=$2 ;;
+                --assets-dir) assets_dir=$2 ;;
+            esac
+            shift 2 ;;
+        --stage-only) stage_only=true; shift ;;
+        --) shift; break ;;
+        *) fail "Неизвестный параметр: $1. Параметры install.sh передавайте после --." ;;
+    esac
+done
+[[ -f "$verify_key" && -r "$verify_key" ]] || fail "Укажите доверенный публичный PEM-ключ через --verify-key."
+if "$stage_only" && (( $# )); then
+    fail "В режиме --stage-only параметры install.sh не используются."
+fi
+if [[ -n "$assets_dir" ]]; then
+    [[ -d "$assets_dir" ]] || fail "Каталог файлов релиза недоступен."
+fi
+for required in docker curl openssl python3 sha256sum tar flock; do
+    command -v "$required" >/dev/null || fail "Установите $required."
+done
+platform=$(docker info --format '{{.OSType}}/{{.Architecture}}')
+[[ "$platform" == linux/x86_64 || "$platform" == linux/amd64 ]] ||
+    fail "Серверный образ релиза собран для Linux AMD64."
+docker compose version >/dev/null
+
+mkdir -p -- "$install_dir"
+install_dir=$(realpath -e -- "$install_dir")
+[[ -O "$install_dir" && $(stat -c '%a' -- "$install_dir") == 700 ]] ||
+    fail "Каталог комплектов должен принадлежать текущему пользователю и иметь права 0700."
+free_kib=$(df -Pk -- "$install_dir" | awk 'END { print $4 }')
+[[ "$free_kib" =~ ^[0-9]+$ ]] || fail "Не удалось проверить свободное место для комплекта."
+(( free_kib >= 1048576 )) || fail "На разделе каталога комплектов нужен 1 ГиБ свободного места для загрузки."
+exec 8>"$install_dir/.install.lock"
+flock -n 8 || fail "В этот каталог уже устанавливается релиз."
+stage=$(mktemp -d -- "$install_dir/.download.XXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+
+get_asset() {
+    local name=$1 maximum=$2
+    if [[ -n "$assets_dir" ]]; then
+        [[ -f "$assets_dir/$name" ]] || fail "Файл релиза отсутствует: $name"
+        (( $(stat -Lc '%s' -- "$assets_dir/$name") <= maximum )) || fail "Файл релиза слишком велик: $name"
+        cp -- "$assets_dir/$name" "$stage/$name"
+    else
+        curl --fail --silent --show-error --location --max-redirs 3 \
+            --proto '=https' --proto-redir '=https' --max-filesize "$maximum" --max-time 900 \
+            --output "$stage/$name" "https://github.com/calleograph/DLPsimple/releases/download/$tag/$name"
+        (( $(stat -c '%s' -- "$stage/$name") <= maximum )) || fail "Файл релиза слишком велик: $name"
+    fi
+}
+
+verify() {
+    openssl dgst -sha256 -verify "$verify_key" -signature "$stage/$1.sig" "$stage/$1" >/dev/null ||
+        fail "Подпись файла $1 недействительна."
+}
+
+get_asset SHA256SUMS 65536
+get_asset SHA256SUMS.sig 16384
+verify SHA256SUMS
+
+bundle="dlpsimple-server-linux-$tag.tar.gz"
+python3 - "$stage/SHA256SUMS" "$bundle" >"$stage/expected" <<'PY'
+import pathlib
+import re
+import sys
+
+checksums = {}
+for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
+    match = re.fullmatch(r"([0-9a-f]{64}) [ *]([a-zA-Z0-9._-]+)", line)
+    if not match or match[2] in checksums:
+        raise SystemExit("Некорректный файл контрольных сумм релиза.")
+    checksums[match[2]] = match[1]
+for name in (sys.argv[2], "server-image.tar.gz", "server-release.json", "server-release.json.sig"):
+    if name not in checksums:
+        raise SystemExit(f"В подписанных контрольных суммах отсутствует файл {name}.")
+    print(f"{checksums[name]}  {name}")
+PY
+
+get_asset "$bundle" 67108864
+get_asset server-image.tar.gz 2147483648
+get_asset server-release.json 16384
+get_asset server-release.json.sig 16384
+(
+    cd -- "$stage" || exit
+    sha256sum --strict -c expected
+)
+verify server-release.json
+registry_digest=$(python3 - "$stage/server-release.json" "$version" <<'PY'
+import json
+import re
+import sys
+
+with open(sys.argv[1]) as manifest:
+    data = json.load(manifest)
+if (not isinstance(data, dict) or set(data) != {"version", "image", "schema", "minimumServer"}
+        or data["version"] != sys.argv[2] or type(data["schema"]) is not int or data["schema"] < 1
+        or not isinstance(data["minimumServer"], str)
+        or not re.fullmatch(r"[0-9]{1,9}(\.[0-9]{1,9}){2}", data["minimumServer"])
+        or not isinstance(data["image"], str)
+        or not re.fullmatch(r"ghcr\.io/calleograph/dlpsimple-server@sha256:[0-9a-f]{64}", data["image"])):
+    raise SystemExit("Манифест не соответствует версии или формату Linux-релиза.")
+print(data["image"].split("@", 1)[1])
+PY
+)
+
+image="ghcr.io/calleograph/dlpsimple-server:$version"
+archive_ids=$(python3 - "$stage/server-image.tar.gz" "$image" <<'PY'
+import json
+import re
+import sys
+import tarfile
+
+metadata = {}
+with tarfile.open(sys.argv[1], "r|gz") as archive:
+    for member in archive:
+        if member.name not in {"manifest.json", "index.json"}:
+            continue
+        if not member.isfile() or member.size > 65536 or member.name in metadata:
+            raise SystemExit("Некорректные метаданные OCI-архива.")
+        metadata[member.name] = json.load(archive.extractfile(member))
+manifest = metadata.get("manifest.json")
+if not isinstance(manifest, list) or len(manifest) != 1 or manifest[0].get("RepoTags") != [sys.argv[2]]:
+    raise SystemExit("OCI-архив содержит неожиданный тег или несколько образов.")
+config = re.fullmatch(r"(?:blobs/sha256/)?([0-9a-f]{64})(?:\.json)?", manifest[0].get("Config", ""))
+if not config:
+    raise SystemExit("OCI-архив не содержит идентификатор конфигурации образа.")
+ids = ["sha256:" + config[1]]
+if "index.json" in metadata:
+    descriptors = metadata["index.json"].get("manifests", [])
+    if len(descriptors) != 1:
+        raise SystemExit("OCI-индекс описывает несколько образов.")
+    descriptor = descriptors[0]
+    if (descriptor.get("annotations", {}).get("io.containerd.image.name") != sys.argv[2]
+            or not re.fullmatch(r"sha256:[0-9a-f]{64}", descriptor.get("digest", ""))):
+        raise SystemExit("OCI-индекс не соответствует тегу релиза.")
+    ids.append(descriptor["digest"])
+print(" ".join(ids))
+PY
+)
+
+check_local_image() {
+    local metadata id platform
+    metadata=$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image") || return
+    read -r id platform <<<"$metadata"
+    [[ "$platform" == linux/amd64 && " $archive_ids $registry_digest " == *" $id "* ]]
+}
+
+for prerequisite in postgres:17 caddy:2-alpine; do
+    if ! docker image inspect "$prerequisite" >/dev/null 2>&1; then
+        [[ -z "$assets_dir" ]] || fail "Перед установкой из локальных файлов загрузите образ $prerequisite."
+        docker pull "$prerequisite"
+    fi
+done
+if docker image inspect "$image" >/dev/null 2>&1; then
+    check_local_image || fail "Тег $image уже занят другим образом."
+else
+    docker image load --input "$stage/server-image.tar.gz"
+fi
+check_local_image ||
+    fail "Загруженный образ не соответствует подписанному комплекту."
+
+staged_bundle="$stage/bundle"
+mkdir -- "$staged_bundle"
+(
+    umask 022
+    tar -xzf "$stage/$bundle" -C "$staged_bundle" --no-same-owner --no-same-permissions
+)
+[[ -f "$staged_bundle/install.sh" && $(cat "$staged_bundle/VERSION") == "$version" ]] ||
+    fail "Установочный архив не содержит комплект версии $version."
+mkdir -m 700 -- "$staged_bundle/.release"
+cp -- "$stage/"{SHA256SUMS,SHA256SUMS.sig,server-release.json,server-release.json.sig} "$staged_bundle/.release/"
+
+destination="$install_dir/$tag"
+if [[ -e "$destination" || -L "$destination" ]]; then
+    [[ -d "$destination" && ! -L "$destination" ]] ||
+        fail "Каталог $destination недоступен."
+    diff -qr -- "$staged_bundle" "$destination" >/dev/null ||
+        fail "В каталоге $destination уже находится другой комплект."
+else
+    mv -T --no-clobber -- "$staged_bundle" "$destination"
+    [[ ! -e "$staged_bundle" ]] || fail "Каталог $destination уже создан другим процессом."
+fi
+
+printf 'Проверенный комплект Linux-релиза сохранён: %s\n' "$destination"
+if ! "$stage_only"; then
+    bash "$destination/install.sh" "$@" --server-image "$image"
+fi

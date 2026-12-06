@@ -78,8 +78,8 @@ export const roleNames = { admin: 'Администратор', analyst: 'Ана
 export const severityNames = { low: 'Низкая', medium: 'Средняя', high: 'Высокая', critical: 'Критическая' };
 export const statusNames = { open: 'Открыто', review: 'На рассмотрении', closed: 'Закрыто' };
 
-export async function api(path, { method = 'GET', body } = {}) {
-  const headers = { Accept: 'application/json' };
+export async function api(path, { method = 'GET', body, binary = false } = {}) {
+  const headers = { Accept: binary ? 'application/octet-stream' : 'application/json' };
   if (method !== 'GET') headers['X-DLP-Request'] = '1';
   if (body && !(body instanceof FormData)) {
     headers['Content-Type'] = 'application/json';
@@ -87,6 +87,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   }
   const response = await fetch(apiPath(path), { method, headers, body, credentials: 'same-origin', cache: 'no-store' });
   if (response.status === 204) return null;
+  if (response.ok && binary) return response.blob();
   const payload = (response.headers.get('content-type') || '').includes('json') ? await response.json() : null;
   if (!response.ok) {
     const descriptions = {

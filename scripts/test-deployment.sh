@@ -6,6 +6,7 @@ umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/deployment-common.sh"
 
 root=$(mktemp -d)
+export GNUPGHOME="$root/nonexistent-gpg-home"
 label="dlpsimple-test-$(openssl rand -hex 5)"
 before="$root/before"
 after="$root/after"

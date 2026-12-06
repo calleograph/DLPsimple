@@ -32,6 +32,8 @@
 ## Артефакты
 
 - `dlpsimple-server-linux-vX.Y.Z.tar.gz` содержит руководство и исходный комплект установки Linux.
+- `server-image.tar.gz` содержит протестированный Linux-образ для автономной установки. После `docker load` он доступен под тегом `ghcr.io/calleograph/dlpsimple-server:X.Y.Z`.
+- `install-release.sh` проверяет и устанавливает опубликованный комплект. Получите скрипт и публичный ключ из доверенного источника.
 - `server-release.json` содержит версию, ссылку `ghcr.io/calleograph/dlpsimple-server@sha256:…`, число SQL-миграций из тега и минимальную серверную версию `0.1.0`. Его подпись — `server-release.json.sig`.
 - `DLPsimple-Setup-win-x64.exe` содержит автономный Windows-клиент. В режимах Authenticode подписываются установщик и собственные исполняемые файлы клиента.
 - `server.spdx.json` и `windows.spdx.json` содержат спецификации компонентов. `SHA256SUMS` включает хеши комплекта и подписан отдельным файлом `SHA256SUMS.sig`.

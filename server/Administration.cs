@@ -51,7 +51,7 @@ internal static class Administration
         return Results.Ok(await GetSettings(db));
     }
 
-    private static Task<JsonElement> GetSettings(NpgsqlConnection db) => Store.Json(db, """
+    internal static Task<JsonElement> GetSettings(NpgsqlConnection db) => Store.Json(db, """
         SELECT jsonb_build_object('organization',organization,'timezone',timezone,
                                   'retentionDays',retention_days,'publicOrigin',public_origin)::text
         FROM settings WHERE singleton
@@ -92,7 +92,22 @@ internal static class Administration
 
     private static async Task<IResult> WritePolicy(PolicyInput input, HttpContext http, Store store)
     {
-        if (input.Categories is not { Length: <= 20 } || input.Applications is not { Length: <= 100 })
+        var validated = ValidatePolicy(input);
+        var actor = Accounts.Actor(http);
+        await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        // Preserve commit order and version order when administrators save concurrently.
+        await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185742)");
+        var version = await InsertPolicy(db, validated, actor);
+        await Store.Audit(db, actor, "write_policy", version.ToString());
+        await tx.CommitAsync();
+        return Results.Ok(await Policy(db, validated.Group!));
+    }
+
+    internal static PolicyInput ValidatePolicy(PolicyInput input)
+    {
+        if (input.Categories is not { Length: <= 20 } || input.Applications is not { Length: <= 100 } ||
+            (input.ContentFields?.Length ?? 0) > Devices.OptionalContent.Length)
             throw new RequestError("Список источников или приложений превышает допустимый размер.");
         var categories = input.Categories.Select(c => Store.EnumValue(c, "Категория", Devices.Categories))
             .Distinct().ToArray();
@@ -100,25 +115,27 @@ internal static class Administration
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (input.Enabled && categories.Length == 0)
             throw new RequestError("Добавьте хотя бы один источник аудита.");
-        if (input.Enabled && categories.Contains("application") && apps.Length == 0)
-            throw new RequestError("Для аудита активности укажите разрешённые приложения.");
+        if (input.Enabled && categories.Any(c => c is "application" or "process") && apps.Length == 0)
+            throw new RequestError("Для аудита приложений и процессов укажите разрешённые приложения.");
         var group = Store.Require(input.Group, "Группа", 80, 0);
         var contentFields = (input.ContentFields ?? []).Select(x =>
             Store.EnumValue(x, "Разрешённое поле", Devices.OptionalContent)).Distinct().ToArray();
-        var actor = Accounts.Actor(http);
-        await using var db = await store.Open();
-        await using var tx = await db.BeginTransactionAsync();
-        // Preserve commit order and version order when administrators save concurrently.
-        await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185742)");
-        var version = await Store.Scalar<int>(db, """
+        return new PolicyInput(input.Enabled, categories, apps,
+            Store.Require(input.Contact, "Связь с администратором", 240, 0),
+            Store.Require(input.Description, "Описание", 360), group, contentFields);
+    }
+
+    internal static Task<int> InsertPolicy(NpgsqlConnection db, PolicyInput input, string actor) =>
+        Store.Scalar<int>(db, """
             INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING version
-            """, input.Enabled, categories, apps, Store.Require(input.Contact, "Связь с администратором", 240, 0),
-            Store.Require(input.Description, "Описание", 360), actor, group, contentFields);
-        await Store.Audit(db, actor, "write_policy", version.ToString());
-        await tx.CommitAsync();
-        return Results.Ok(await Policy(db, group));
-    }
+            """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
+            input.Group, input.ContentFields);
+
+    internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
+        Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
+            "(SELECT DISTINCT ON (group_name) group_name," + PolicyJson +
+            " AS item FROM policies ORDER BY group_name,version DESC LIMIT 100) current");
 
     private static async Task<IResult> RollbackPolicy(int version, HttpContext http, Store store)
     {
@@ -150,15 +167,10 @@ internal static class Administration
             """));
     }
 
-    private static async Task<IResult> Diagnostics(Store store)
+    private static async Task<IResult> Diagnostics(Store store, StorageLimits limits)
     {
         await using var db = await store.Open();
-        var path = Path.GetFullPath(Store.Setting("DLP_DATA_DIR") is { Length: > 0 } data ? data : "/var/lib/dlpsimple");
-        var drive = DriveInfo.GetDrives().Where(d =>
-            path.StartsWith(d.Name, StringComparison.Ordinal) &&
-            (d.Name.EndsWith(Path.DirectorySeparatorChar) || path.Length == d.Name.Length ||
-             path[d.Name.Length] == Path.DirectorySeparatorChar))
-            .OrderByDescending(d => d.Name.Length).First();
+        var drive = StorageLimits.Drive();
         using var process = Process.GetCurrentProcess();
         var counts = await Store.Json(db, """
             SELECT jsonb_build_object(
@@ -170,13 +182,16 @@ internal static class Administration
         var free = drive.AvailableFreeSpace;
         return Results.Ok(new
         {
-            status = free >= 1024L * 1024 * 1024 ? "ok" : "warning",
+            status = free >= limits.ReserveBytes &&
+                (limits.MaxDatabaseBytes == 0 || counts.GetProperty("databaseBytes").GetInt64() < limits.MaxDatabaseBytes)
+                ? "ok" : "warning",
             version = Version, commit = Commit, database = "ok", storage = drive.IsReady ? "ok" : "unavailable",
             utc = DateTimeOffset.UtcNow, uptimeSeconds = (int)(DateTimeOffset.UtcNow - Started).TotalSeconds,
             freeBytes = free, totalBytes = drive.TotalSize, workingSetBytes = process.WorkingSet64,
             cpuSeconds = process.TotalProcessorTime.TotalSeconds, devices = counts.GetProperty("devices"),
             online = counts.GetProperty("online"), events = counts.GetProperty("events"),
-            databaseBytes = counts.GetProperty("databaseBytes")
+            databaseBytes = counts.GetProperty("databaseBytes"), minimumFreeBytes = limits.ReserveBytes,
+            maximumDatabaseBytes = limits.MaxDatabaseBytes
         });
     }
 

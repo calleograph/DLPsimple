@@ -162,9 +162,12 @@ jobs:
           docker image load --input artifacts/server-ci/server-image.tar.gz
           docker image tag dlpsimple-server:ci "$image"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$image"
+          docker push --platform linux/amd64 "$image"
           digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest.Digest}}' | jq -er .)
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          image_config=$(docker buildx imagetools inspect "$image" --raw | jq -er .config.digest)
+          [[ "$(docker image inspect "$image" --format '{{.Id}}')" == "$image_config" ]]
+          docker image save --platform linux/amd64 "$image" | gzip -1n > artifacts/release/server-image.tar.gz
           printf 'reference=ghcr.io/calleograph/dlpsimple-server@%s\n' "$digest" >>"$GITHUB_OUTPUT"
       - name: Sign manifest and checksums
         env:

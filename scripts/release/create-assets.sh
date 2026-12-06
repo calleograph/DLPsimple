@@ -25,13 +25,15 @@ jq -n --arg version "$version" --arg image "$image" --argjson schema "$schema" \
 openssl dgst -sha256 -sign "$key" -passin pass: -out "$out/server-release.json.sig" "$out/server-release.json"
 
 bundle="dlpsimple-server-linux-v$version.tar.gz"
-git archive --format=tar --prefix="DLPsimple-$version/" HEAD -- \
+git archive --format=tar HEAD -- \
     install.sh deploy scripts server VERSION .dockerignore DEPLOYMENT.md LICENSE |
     gzip -n >"$out/$bundle"
+git show HEAD:scripts/install-release.sh >"$out/install-release.sh"
+chmod 0755 "$out/install-release.sh"
 
 (
     cd -- "$out"
-    files=("$bundle" server-release.json server-release.json.sig DLPsimple-Setup-win-x64.exe
+    files=("$bundle" server-image.tar.gz install-release.sh server-release.json server-release.json.sig DLPsimple-Setup-win-x64.exe
         server.spdx.json windows.spdx.json)
     if [[ -f dlpsimple-test-signer.cer ]]; then
         files+=(dlpsimple-test-signer.cer)

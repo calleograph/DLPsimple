@@ -21,7 +21,7 @@ DLPsimple — локальная система корпоративного а�
 - [Обзор проекта и этапов](PROJECT.md)
 - [Архитектура](ARCHITECTURE.md)
 - [Модель угроз и правила безопасности](SECURITY.md)
-- [Серверный API](docs/API.md)
+- [Серверный API](docs/API.md) и [источники аудита](docs/SOURCES.md)
 - [Работа с расследованиями](docs/INVESTIGATIONS.md)
 - [Проверки и совместимость](docs/TESTING.md)
 - [Ресурсы и хранение](docs/CAPACITY.md)

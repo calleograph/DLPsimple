@@ -153,10 +153,13 @@ internal static class Investigations
         return Results.Ok(new { id = comment });
     }
 
-    private static async Task<IResult> Upload(Guid id, HttpContext http, Store store, Secrets secrets)
+    private static async Task<IResult> Upload(Guid id, HttpContext http, Store store, Secrets secrets, StorageLimits limits)
     {
         await using (var access = await store.Open())
+        {
             await RequireAccess(access, id, Accounts.UserId(http));
+            await limits.Check(access, http.RequestAborted);
+        }
         if (!http.Request.HasFormContentType || http.Request.ContentLength > MaxImage + 64 * 1024)
             throw new RequestError("Требуется загрузка PNG размером до 8 МиБ.");
         var form = await http.Request.ReadFormAsync(http.RequestAborted);

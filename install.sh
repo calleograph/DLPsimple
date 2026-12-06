@@ -14,13 +14,14 @@ cert=''
 key=''
 ca=''
 server_image=''
+profile=''
 external=false
 self_signed=false
 prepare_only=false
 
 while (( $# )); do
     case "$1" in
-        --state-dir|--project|--public-origin|--bind|--port|--cert|--key|--ca|--server-image)
+        --state-dir|--project|--public-origin|--bind|--port|--cert|--key|--ca|--server-image|--profile)
             (( $# >= 2 )) || fail "Укажите значение параметра $1."
             case "$1" in
                 --state-dir) state=$2 ;;
@@ -32,6 +33,7 @@ while (( $# )); do
                 --key) key=$2 ;;
                 --ca) ca=$2 ;;
                 --server-image) server_image=$2 ;;
+                --profile) profile=$2 ;;
             esac
             shift 2 ;;
         --external-proxy) external=true; shift ;;
@@ -45,7 +47,8 @@ while (( $# )); do
 Параметры:
   --state-dir DIR      Каталог экземпляра, по умолчанию /var/lib/dlpsimple.
   --project NAME       Имя проекта Compose, по умолчанию dlpsimple.
-  --bind IPV4          Адрес публикации, по умолчанию 127.0.0.1.
+  --profile NAME       shared-host (по умолчанию) или standalone.
+  --bind IPV4          Адрес публикации, по умолчанию 127.0.0.1 для shared-host.
   --port PORT          Порт публикации, по умолчанию порт origin или 8443 для внешнего прокси.
   --ca FILE            Доверенный CA PEM для проверки готовности.
   --server-image REF   Использовать уже загруженный образ из комплекта этой версии.
@@ -60,12 +63,17 @@ HELP
 done
 
 docker compose version >/dev/null
-docker info --format '{{.ServerVersion}}' >/dev/null
+docker_limits=$(docker info --format '{{.OSType}} {{.NCPU}} {{.MemTotal}}')
+read -r docker_os docker_cpu docker_memory <<<"$docker_limits"
+[[ "$docker_os" == linux && "$docker_cpu" =~ ^[0-9]+$ && "$docker_memory" =~ ^[0-9]+$ ]] ||
+    fail "Нужен Docker Engine для Linux."
+(( docker_cpu >= 1 && docker_memory >= 536870912 )) ||
+    fail "Для запуска Docker-экземпляра требуется не менее 1 CPU и 512 МиБ доступной Docker памяти."
 command -v curl >/dev/null || fail "Установите curl."
 command -v flock >/dev/null || fail "Установите util-linux."
 
 if [[ -f "$state/instance.env" ]]; then
-    [[ -z "$origin$bind$port$cert$key$ca$server_image" && "$DLP_PROJECT" == dlpsimple &&
+    [[ -z "$origin$bind$port$cert$key$ca$server_image$profile" && "$DLP_PROJECT" == dlpsimple &&
         "$external" == false && "$self_signed" == false ]] ||
         fail "Для существующего экземпляра передавайте только --state-dir."
     [[ "$prepare_only" == false ]] || fail "Каталог экземпляра уже подготовлен."
@@ -76,9 +84,14 @@ else
     host=${BASH_REMATCH[1]}
     public_port=${BASH_REMATCH[3]:-443}
     [[ "$DLP_PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail "Некорректное имя проекта Compose."
+    profile=${profile:-shared-host}
+    [[ "$profile" == shared-host || "$profile" == standalone ]] || fail "Неизвестный профиль установки."
     if "$external"; then
         [[ -z "$bind" || "$bind" == 127.0.0.1 ]] || fail "Для внешнего прокси требуется bind 127.0.0.1."
+        bind=127.0.0.1
         port=${port:-8443}
+    elif [[ "$profile" == standalone ]]; then
+        bind=${bind:-0.0.0.0}
     fi
     bind=${bind:-127.0.0.1}
     port=${port:-$public_port}
@@ -98,6 +111,23 @@ else
     fi
     project_is_empty || fail "Проект Compose $DLP_PROJECT занят. Укажите свободное имя в --project."
     [[ ! -e "$state" && ! -L "$state" ]] || fail "Каталог для нового экземпляра уже существует: $state"
+    parent_dir=$(dirname -- "$state")
+    [[ -d "$parent_dir" && -w "$parent_dir" ]] || fail "Нужен доступный родительский каталог $parent_dir."
+    free_kib=$(df -Pk -- "$parent_dir" | awk 'END { print $4 }')
+    [[ "$free_kib" =~ ^[0-9]+$ ]] || fail "Не удалось проверить свободное место для установки."
+    (( free_kib >= 262144 )) || fail "На разделе каталога экземпляра требуется 256 МиБ свободного места для установки."
+    if command -v ss >/dev/null; then
+        listeners=$(ss -H -ltn "sport = :$port" | awk '{print $4}')
+        while IFS= read -r listener; do
+            [[ -z "$listener" ]] && continue
+            addr=${listener%:*}
+            if [[ "$bind" == 0.0.0.0 || "$addr" == "$bind" || "$addr" == 0.0.0.0 || "$addr" == '*' ]]; then
+                fail "Порт $port уже используется на $addr. Укажите другой порт."
+            fi
+        done <<<"$listeners"
+    fi
+    printf 'Проверены Linux Docker, CPU (%s), RAM (%s МиБ), свободное место для состояния (%s МиБ).\n' \
+        "$docker_cpu" "$((docker_memory / 1048576))" "$((free_kib / 1024))"
 
     staged=$(mktemp -d -- "$state.setup.XXXXXX")
     trap 'rm -rf -- "$staged"' EXIT
@@ -146,6 +176,7 @@ DLP_BIND_IP=$bind
 DLP_BIND_PORT=$port
 DLP_APP_VERSION=$version
 DLP_INSTALL_IMAGE=$server_image
+DLP_INSTALL_PROFILE=$profile
 CONFIG
     mv -T --no-clobber -- "$staged" "$state"
     [[ ! -e "$staged" ]] || fail "Каталог для нового экземпляра уже существует: $state"

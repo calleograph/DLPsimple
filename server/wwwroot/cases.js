@@ -85,15 +85,27 @@ async function caseDetail(main, key, refresh, currentUser) {
     await api(`${endpoint}/members`, { method: 'POST', body: { username: data.get('username').trim() } });
     await refresh();
   });
-  const materials = table('Материалы', ['Файл', 'Загружен', 'Целостность', 'Привязка', 'Доступ'], list(item.materials).map((material) => [
-    h('div', { class: 'cell-stack' }, h('strong', {}, material.name), h('small', {}, val(material.contentType))),
-    date(material.createdAt), mono(material.sha256), mono(material.eventId), h('div', { class: 'cell-stack' },
-      link('Скачать', apiPath(`${endpoint}/materials/${id(material.id)}`), { download: true, symbol: 'releases' }),
-      material.contentType === 'image/png' && disclosure('Просмотр изображения', h('img', {
-        class: 'material-preview', src: apiPath(`${endpoint}/materials/${id(material.id)}`), loading: 'lazy', alt: material.name,
-      })),
-      material.ocrText && disclosure('Распознанный текст', h('p', { class: 'text-block' }, material.ocrText))),
-  ]), 'Подтверждающие материалы пока не загружены.');
+  const caseMaterials = list(item.materials);
+  const materialList = h('div');
+  const matchedCount = h('span', { class: 'count', role: 'status' });
+  const renderMaterials = (value) => {
+    const query = value.trim().toLocaleLowerCase('ru');
+    const matches = caseMaterials.filter((material) => [material.name, material.ocrText].some((text) =>
+      (text || '').toLocaleLowerCase('ru').includes(query)));
+    matchedCount.textContent = query ? `Найдено ${matches.length} из ${caseMaterials.length}` : `Материалов: ${caseMaterials.length}`;
+    materialList.replaceChildren(table('Материалы', ['Файл', 'Загружен', 'Целостность', 'Привязка', 'Доступ'], matches.map((material) => [
+      h('div', { class: 'cell-stack' }, h('strong', {}, material.name), h('small', {}, val(material.contentType))),
+      date(material.createdAt), mono(material.sha256), mono(material.eventId), h('div', { class: 'cell-stack' },
+        link('Скачать', apiPath(`${endpoint}/materials/${id(material.id)}`), { download: true, symbol: 'releases' }),
+        material.contentType === 'image/png' && disclosure('Просмотр изображения', h('img', {
+          class: 'material-preview', src: apiPath(`${endpoint}/materials/${id(material.id)}`), loading: 'lazy', alt: material.name,
+        })),
+        material.ocrText && disclosure('Распознанный текст', h('p', { class: 'text-block' }, material.ocrText))),
+    ]), query ? 'В материалах дела совпадений нет. Измените запрос или очистите поиск.' : 'Подтверждающие материалы пока не загружены.'));
+  };
+  renderMaterials('');
+  const materialSearch = h('div', { class: 'panel-body limited', oninput: (event) => renderMaterials(event.target.value) },
+    field('Поиск в материалах дела', 'materialSearch', { type: 'search', placeholder: 'Имя файла или распознанный текст' }));
   const comments = list(item.comments);
   const feedback = h('div', { role: 'status' });
   const revokeMember = (member) => member.username !== currentUser && button('Отозвать', { tone: 'danger-text', onclick: async () => {
@@ -111,7 +123,8 @@ async function caseDetail(main, key, refresh, currentUser) {
         panel('Отчёт по делу', h('div', { class: 'panel-body' }, reports)))),
     panel('Хронология дела', [eventsTable(caseEvents), h('div', { class: 'panel-body' }, disclosure('Добавить событие', eventForm))],
       link('Открыть журнал', '#events', { tone: 'quiet', symbol: 'arrow' })),
-    panel('Подтверждающие материалы', [materials, h('div', { class: 'panel-body' }, disclosure('Загрузить материал', materialForm))]),
+    panel('Подтверждающие материалы', [caseMaterials.length > 0 && materialSearch, materialList,
+      h('div', { class: 'panel-body' }, disclosure('Загрузить материал', materialForm))], matchedCount),
     h('div', { class: 'equal-grid' },
       panel('Записи по делу', [comments.length ? h('ul', { class: 'comments' }, comments.map((comment) => h('li', {},
         h('header', {}, h('strong', {}, val(comment.author)), h('span', {}, commentKinds[comment.kind] || val(comment.kind)),

@@ -20,7 +20,11 @@ internal sealed partial class Store(NpgsqlDataSource data)
             );
             """);
         var assembly = Assembly.GetExecutingAssembly();
-        foreach (var name in assembly.GetManifestResourceNames().Where(item => item.EndsWith(".sql")).Order())
+        var resources = assembly.GetManifestResourceNames().Where(item => item.EndsWith(".sql")).Order().ToArray();
+        if (await Scalar<bool>(connection, "SELECT EXISTS(SELECT 1 FROM schema_versions WHERE NOT name=ANY($1))",
+            (object)resources))
+            throw new InvalidOperationException("The database schema is newer than this server build.");
+        foreach (var name in resources)
         {
             if (await Scalar<bool>(connection, "SELECT EXISTS(SELECT 1 FROM schema_versions WHERE name=$1)", name))
                 continue;

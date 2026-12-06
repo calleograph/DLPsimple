@@ -86,7 +86,13 @@ print(data["image"], data["schema"], data["version"])
 PY
         )
         read -r target_image target_schema target_version <<<"$target"
-        docker pull "$target_image" ;;
+        if ! docker pull "$target_image"; then
+            bundle_dir="$DLP_STATE_DIR/release-bundles"
+            "$repo_root/scripts/install-release.sh" "v$target_version" --verify-key "$verification_key" \
+                --install-dir "$bundle_dir" --stage-only
+            cmp -- "$stage/server-release.json" "$bundle_dir/v$target_version/.release/server-release.json"
+            target_image="ghcr.io/calleograph/dlpsimple-server:$target_version"
+        fi ;;
     rollback)
         [[ -n "${DLP_PREVIOUS_IMAGE:-}" && "$original_schema" == "${DLP_PREVIOUS_SCHEMA:-}" ]] ||
             fail "Откат без потери новых событий недоступен. Используйте архив до обновления в отдельном экземпляре."
