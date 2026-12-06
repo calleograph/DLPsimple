@@ -4,6 +4,15 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using DLPsimple.Client;
 
+if (args is ["--transport", var executable])
+{
+    if (!OperatingSystem.IsWindows())
+        throw new PlatformNotSupportedException("The installed-client smoke requires Windows.");
+
+    await TransportSmoke.RunAsync(executable);
+    return;
+}
+
 var timestamp = new DateTime(2026, 12, 7, 9, 0, 0, DateTimeKind.Utc);
 var deviceId = Guid.Parse("174ac79e-6b58-462b-b410-1dc85f93c52a");
 var policy = new ClientPolicy(2, true, ["process", "powershell", "administration"], ["notepad.exe"], null, null);

@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$Installer,
-    [string]$ExpectedSigner
+    [string]$ExpectedSigner,
+    [switch]$VerifyTransport
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,6 +44,11 @@ try {
         $command = (Get-ItemProperty -LiteralPath $startup -Name DLPsimple).DLPsimple
         if ($command -ne ('"' + $executable + '"')) {
             throw 'Неверная запись штатного автозапуска.'
+        }
+        if ($attempt -eq 1 -and $VerifyTransport) {
+            $tests = Join-Path $PSScriptRoot '../../client/tests/DLPsimple.Client.Tests.csproj'
+            dotnet run --project $tests -c Release -- --transport $executable
+            if ($LASTEXITCODE -ne 0) { throw 'Проверка HTTPS установленного клиента завершилась ошибкой.' }
         }
     }
 

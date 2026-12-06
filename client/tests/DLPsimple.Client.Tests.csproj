@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="../Storage.cs" Link="Storage.cs" />
     <Compile Include="../EnrollmentFile.cs" Link="EnrollmentFile.cs" />
     <ProjectReference Include="../Core/DLPsimple.Client.Core.csproj" />
