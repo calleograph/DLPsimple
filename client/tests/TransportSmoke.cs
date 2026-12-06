@@ -163,8 +163,7 @@ internal static class TransportSmoke
         {
             root.Remove(publicRootCertificate);
             File.WriteAllBytes(config, savedConfig);
-            if (Directory.Exists(profile))
-                Directory.Delete(profile, recursive: true);
+            await DeleteProfileAsync(profile);
         }
 
         string Status(string directory, Process process) =>
@@ -173,6 +172,23 @@ internal static class TransportSmoke
             $"queue={Directory.Exists(Path.Combine(directory, "queue"))}, token={File.Exists(Path.Combine(directory, "enroll.token"))}, " +
             $"pending={File.Exists(Path.Combine(directory, "enroll.pending"))}, persisted={File.Exists(Path.Combine(directory, "registration"))}, " +
             $"processRunning={!process.HasExited}.";
+    }
+
+    private static async Task DeleteProfileAsync(string profile)
+    {
+        const int sharingViolation = 32;
+        for (var retry = 0; Directory.Exists(profile); retry++)
+        {
+            try
+            {
+                Directory.Delete(profile, recursive: true);
+                return;
+            }
+            catch (IOException exception) when (retry < 20 && (exception.HResult & 0xFFFF) == sharingViolation)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(250));
+            }
+        }
     }
 
     private static X509Certificate2 ImportServerCertificate(X509Certificate2 certificate)
