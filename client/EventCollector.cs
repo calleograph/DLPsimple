@@ -18,7 +18,7 @@ internal sealed class EventCollector(Storage storage, string account)
     {
         var securityIds = new List<string>();
         if (policy.Allows("process"))
-            securityIds.Add("EventID=4688");
+            securityIds.Add("EventID=4688 or EventID=4689");
         if (policy.Allows("administration"))
             securityIds.Add("EventID=1102 or EventID=4697 or EventID=4698 or EventID=4702 or EventID=4728 or EventID=4732 or EventID=4756");
 
@@ -115,6 +115,7 @@ internal sealed class EventCollector(Storage storage, string account)
         string[] fields = record.Id switch
         {
             4688 => ["SubjectUserSid", "SubjectLogonId", "NewProcessName", "NewProcessId", "ProcessId"],
+            4689 => ["SubjectUserSid", "SubjectLogonId", "ProcessName", "ProcessId", "Status"],
             4697 or 4698 or 4702 => ["SubjectUserSid", "SubjectLogonId"],
             4728 or 4732 or 4756 => ["SubjectUserSid", "SubjectLogonId", "TargetSid", "MemberSid"],
             1102 => ["SubjectUserSid", "SubjectLogonId"],

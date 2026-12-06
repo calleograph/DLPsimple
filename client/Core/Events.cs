@@ -48,16 +48,20 @@ public static class WindowsEvents
             source = "windows-security";
             switch (eventId)
             {
-                case 4688 when policy.Allows("process"):
-                    var application = ApplicationName(Read("NewProcessName"));
+                case 4688 or 4689 when policy.Allows("process"):
+                    var starting = eventId == 4688;
+                    var application = ApplicationName(Read(starting ? "NewProcessName" : "ProcessName"));
                     if (!policy.AllowsApplication(application) || application is null)
                         return null;
 
                     category = "process";
-                    action = "process-started";
+                    action = starting ? "process-started" : "process-exited";
                     context["application"] = application;
-                    IncludeNumber(context, "processId", Read("NewProcessId"), hex: true);
-                    IncludeNumber(context, "parentProcessId", Read("ProcessId"), hex: true);
+                    IncludeNumber(context, "processId", Read(starting ? "NewProcessId" : "ProcessId"), hex: true);
+                    if (starting)
+                        IncludeNumber(context, "parentProcessId", Read("ProcessId"), hex: true);
+                    else
+                        IncludeNumber(context, "status", Read("Status"), hex: true);
                     break;
                 case 4697 or 4698 or 4702 or 4728 or 4732 or 4756 when policy.Allows("administration"):
                     category = "administration";

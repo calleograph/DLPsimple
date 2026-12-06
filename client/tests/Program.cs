@@ -52,6 +52,20 @@ Require(WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-
 Require(WindowsEvents.Convert(deviceId, "Security", "Wrong-Provider", 4688, 51, timestamp, fields, policy) is null,
     "unexpected provider was accepted");
 
+var exitedFields = new Dictionary<string, string?>(fields)
+{
+    ["ProcessName"] = "C:\\Windows\\Notepad.exe",
+    ["ProcessId"] = "0x490",
+    ["Status"] = "0xc0000005"
+};
+var exited = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4689, 52, timestamp, exitedFields, policy);
+Require(exited is { Category: "process", Action: "process-exited" } &&
+    exited.Context.Count == 5 && exited.Context["application"] == "notepad.exe" &&
+    exited.Context["processId"] == "1168" && exited.Context["status"] == "3221225477" &&
+    !JsonSerializer.Serialize(exited, options).Contains(secret), "process termination payload was incorrect");
+Require(WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4689, 52, timestamp,
+    exitedFields, policy with { Applications = ["powershell.exe"] }) is null, "unlisted process termination was captured");
+
 var powershell = new Dictionary<string, string?>
 {
     ["UserID"] = "S-1-5-21-1-2-3-1000",
