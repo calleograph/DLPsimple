@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "DLPsimple — аудит корпоративных сайтов",
+  "description": "Показывает статус корпоративного аудита и регистрирует посещение разрешённых доменов.",
+  "version": "0.1.0",
+  "permissions": ["webNavigation", "storage", "tabs", "alarms"],
+  "host_permissions": ["https://dlp.example.test/*"],
+  "background": { "service_worker": "worker.js", "type": "module" },
+  "action": { "default_title": "DLPsimple — корпоративный аудит", "default_popup": "status.html" },
+  "storage": { "managed_schema": "managed-schema.json" }
+}

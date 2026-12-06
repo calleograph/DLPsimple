@@ -1,0 +1,98 @@
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: dlpsimple
+      POSTGRES_USER: dlpsimple
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
+    secrets: [db_password]
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "dlpsimple", "-d", "dlpsimple"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  web:
+    image: "${DLP_SERVER_IMAGE}"
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_URLS: http://127.0.0.1:8080
+      ConnectionStrings__Database: Host=db;Database=dlpsimple;Username=dlpsimple
+      DLP_BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap_token
+      DLP_DB_PASSWORD_FILE: /run/secrets/db_password
+      DLP_DATA_DIR: /var/lib/dlpsimple
+      DLP_KEY_FILE: /run/secrets/data_key
+      DLP_PUBLIC_ORIGIN: "${DLP_PUBLIC_ORIGIN:?run install.sh first}"
+      DLP_RELEASE_DIR: /var/lib/dlpsimple/releases
+      DLP_OPERATION_DIR: /var/lib/dlpsimple/operations
+    secrets: [bootstrap_token, db_password, data_key]
+    volumes:
+      - app:/var/lib/dlpsimple
+      - operation_requests:/var/lib/dlpsimple/operations/requests
+      - operation_reports:/var/lib/dlpsimple/operations/reports:ro
+    ports:
+      - "${DLP_BIND_IP:?run install.sh first}:${DLP_BIND_PORT:?run install.sh first}:8443"
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  proxy:
+    image: caddy:2-alpine
+    network_mode: service:web
+    depends_on:
+      web:
+        condition: service_started
+        restart: true
+    environment:
+      DLP_HOST: "${DLP_HOST:?run install.sh first}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+    secrets: [tls_cert, tls_key]
+    tmpfs: [/data, /config]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: unless-stopped
+
+  archive:
+    profiles: [maintenance]
+    image: postgres:17
+    network_mode: none
+    entrypoint: [tar]
+    volumes:
+      - app:/data
+
+  operations:
+    profiles: [maintenance]
+    image: postgres:17
+    network_mode: none
+    entrypoint: [sh, -euc]
+    volumes:
+      - operation_requests:/requests:ro
+      - operation_reports:/reports
+
+secrets:
+  bootstrap_token:
+    file: "${DLP_STATE_DIR:?run install.sh first}/secrets/bootstrap_token"
+  db_password:
+    file: "${DLP_STATE_DIR:?run install.sh first}/secrets/db_password"
+  data_key:
+    file: "${DLP_STATE_DIR:?run install.sh first}/secrets/data_key"
+  tls_cert:
+    file: "${DLP_STATE_DIR:?run install.sh first}/secrets/tls.crt"
+  tls_key:
+    file: "${DLP_STATE_DIR:?run install.sh first}/secrets/tls.key"
+
+volumes:
+  postgres:
+    name: "${DLP_PROJECT}_postgres${DLP_DATA_SUFFIX:-}"
+  app:
+    name: "${DLP_PROJECT}_app${DLP_DATA_SUFFIX:-}"
+  operation_requests:
+  operation_reports:

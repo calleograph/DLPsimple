@@ -1,0 +1,41 @@
+using Npgsql;
+
+internal sealed class Retention(Store store, ILogger<Retention> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(30));
+        do
+        {
+            try
+            {
+                await Clean(stoppingToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError("Очистка данных завершилась ошибкой {ErrorType}.", ex.GetType().Name);
+            }
+        } while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
+
+    private async Task Clean(CancellationToken token)
+    {
+        await using var db = await store.Open(token);
+        await using var tx = await db.BeginTransactionAsync(token);
+        var locked = await Store.Scalar<bool>(db, "SELECT pg_try_advisory_xact_lock(402185743)");
+        if (!locked) return;
+        var deleted = await Store.Execute(db, """
+            WITH expired AS (
+              SELECT e.id FROM events e CROSS JOIN settings s
+              WHERE e.received_at < now() - make_interval(days => s.retention_days)
+                AND NOT EXISTS (SELECT 1 FROM case_events c WHERE c.event_id=e.id)
+              ORDER BY e.received_at LIMIT 10000 FOR UPDATE OF e SKIP LOCKED
+            )
+            DELETE FROM events e USING expired WHERE e.id=expired.id
+            """);
+        await Store.Execute(db, "DELETE FROM enrollment_tokens WHERE expires_at<now()");
+        if (deleted > 0)
+            await Store.Audit(db, "system", "retention_delete_events", deleted.ToString());
+        await tx.CommitAsync(token);
+    }
+}

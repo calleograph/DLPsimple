@@ -1,0 +1,420 @@
+using System.Globalization;
+using System.Net;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text.Json;
+
+namespace DLPsimple.Client;
+
+internal static class Program
+{
+    internal static readonly string Version = typeof(Program).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
+
+    [STAThread]
+    public static void Main()
+    {
+        ApplicationConfiguration.Initialize();
+        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DLPsimple");
+        try
+        {
+            Directory.CreateDirectory(directory);
+            // The profile lock also covers two interactive sessions of the same Windows account.
+            using var profile = new FileStream(Path.Combine(directory, "profile.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            using var identity = WindowsIdentity.GetCurrent();
+            using var agent = new AgentContext(new Storage(directory), identity.User!.Value);
+            Application.Run(agent);
+        }
+        catch (IOException exception) when ((exception.HResult & 0xFFFF) == 32)
+        {
+            // The running instance already has a visible notification icon.
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
+        {
+            MessageBox.Show("Не удалось открыть хранилище профиля DLPsimple. Обратитесь к администратору.",
+                "DLPsimple", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+}
+
+internal sealed record RegisteredClient(Enrollment Credentials, Uri Origin);
+internal sealed record CachedPolicy(Guid DeviceId, ClientPolicy Policy, DateTime Since, DateTime ReceivedAt);
+
+internal sealed class AgentContext : ApplicationContext
+{
+    private readonly Storage storage;
+    private readonly string account;
+    private readonly NotifyIcon icon;
+    private readonly ToolStripMenuItem mode;
+    private readonly ToolStripMenuItem register;
+    private readonly ToolStripMenuItem screenshot;
+    private readonly System.Windows.Forms.Timer sampleTimer;
+    private readonly System.Windows.Forms.Timer syncTimer;
+    private readonly CancellationTokenSource stop = new();
+    private readonly SessionMonitor session;
+    private readonly EventCollector collector;
+    private RegisteredClient? registeredClient;
+    private CachedPolicy? cachedPolicy;
+    private Dictionary<string, string> sourceStatus = [];
+    private bool syncing;
+    private bool registering;
+    private bool serverMatches;
+    private bool credentialRejected;
+    private string? fault;
+    private string? queueFault;
+    private string display = "";
+
+    public AgentContext(Storage storage, string account)
+    {
+        this.storage = storage;
+        this.account = account;
+        registeredClient = storage.ReadState<RegisteredClient>("registration");
+        cachedPolicy = storage.ReadState<CachedPolicy>("policy");
+        collector = new EventCollector(storage, account);
+
+        mode = new ToolStripMenuItem { Enabled = false };
+        register = new ToolStripMenuItem("Зарегистрировать профиль", null, async (_, _) => await RegisterAsync());
+        screenshot = new ToolStripMenuItem("Тестовый снимок", null, (_, _) => TestScreenshot());
+        var menu = new ContextMenuStrip();
+        menu.Items.AddRange([
+            mode,
+            new ToolStripMenuItem("О мониторинге", null, (_, _) => ShowStatus()),
+            register,
+            screenshot,
+            new ToolStripSeparator(),
+            new ToolStripMenuItem("Выход", null, (_, _) => ExitThread())
+        ]);
+        icon = new NotifyIcon
+        {
+            Icon = SystemIcons.Shield,
+            ContextMenuStrip = menu,
+            Text = "DLPsimple",
+            Visible = true
+        };
+        icon.DoubleClick += (_, _) => ShowStatus();
+
+        session = new SessionMonitor(Record);
+        UpdateTray();
+
+        sampleTimer = new System.Windows.Forms.Timer { Interval = 2000, Enabled = true };
+        sampleTimer.Tick += (_, _) => session.Observe(ActivePolicy);
+        syncTimer = new System.Windows.Forms.Timer { Interval = Random.Shared.Next(14000, 17000), Enabled = true };
+        syncTimer.Tick += async (_, _) => await SyncAsync();
+        Application.Idle += InitialSync;
+    }
+
+    private ClientPolicy? ActivePolicy => serverMatches && !credentialRejected && cachedPolicy is { } cached &&
+        cached.DeviceId == registeredClient?.Credentials.DeviceId &&
+        DateTime.UtcNow - cached.ReceivedAt < TimeSpan.FromHours(24) ? cached.Policy : null;
+
+    private async void InitialSync(object? sender, EventArgs args)
+    {
+        Application.Idle -= InitialSync;
+        await SyncAsync();
+    }
+
+    private async Task SyncAsync()
+    {
+        if (syncing || registering || stop.IsCancellationRequested)
+            return;
+
+        syncing = true;
+        try
+        {
+            var origin = GetOrigin();
+            var registered = registeredClient;
+            if (origin is null || registered is null || !serverMatches)
+                return;
+
+            using var server = new Server(origin);
+            var received = false;
+            fault = null;
+            try
+            {
+                var policy = await server.PolicyAsync(registered.Credentials, stop.Token);
+                credentialRejected = false;
+                var now = DateTime.UtcNow;
+                if (cachedPolicy is { } previous && previous.DeviceId == registered.Credentials.DeviceId &&
+                    now - previous.ReceivedAt < TimeSpan.FromHours(24) &&
+                    previous.Policy.Version == policy.Version)
+                {
+                    cachedPolicy = previous with { Policy = policy, ReceivedAt = now };
+                }
+                else
+                {
+                    cachedPolicy = new CachedPolicy(registered.Credentials.DeviceId, policy, now, now);
+                }
+                storage.WriteState("policy", cachedPolicy);
+                received = true;
+            }
+            catch (Exception exception) when (NetworkFailure(exception) && !Rejected(exception) && !stop.IsCancellationRequested)
+            {
+                fault = "server-unavailable";
+            }
+
+            if (ActivePolicy is { } activePolicy && cachedPolicy is { } current)
+            {
+                sourceStatus = await Task.Run(() => collector.Read(registered.Credentials.DeviceId,
+                    activePolicy, current.Since, stop.Token), stop.Token);
+            }
+            else
+            {
+                sourceStatus = [];
+            }
+
+            if (received)
+            {
+                try
+                {
+                    var batch = storage.Peek(50);
+                    if (batch.Count != 0)
+                    {
+                        await server.SendAsync(registered.Credentials, batch.Select(item => item.Event).ToArray(), stop.Token);
+                        storage.Acknowledge(batch);
+                    }
+                }
+                catch (Exception exception) when (NetworkFailure(exception) && !Rejected(exception) && !stop.IsCancellationRequested)
+                {
+                    fault = "event-upload-failed";
+                }
+
+                sourceStatus["session"] = ActivePolicy?.Allows("session") == true ? session.Status : "disabled";
+                sourceStatus["focus"] = ActivePolicy?.Allows("application") == true ? "ready" : "disabled";
+                await server.HeartbeatAsync(registered.Credentials, Program.Version, cachedPolicy?.Policy.Version ?? 0,
+                    storage.Count, QueueState, sourceStatus, stop.Token);
+            }
+        }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+        }
+        catch (HttpRequestException exception) when (Rejected(exception))
+        {
+            credentialRejected = true;
+            fault = "registration-rejected";
+        }
+        catch (Exception exception) when (NetworkFailure(exception))
+        {
+            fault ??= "heartbeat-failed";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
+        {
+            fault = "profile-storage-unavailable";
+        }
+        finally
+        {
+            syncing = false;
+            if (!stop.IsCancellationRequested)
+                UpdateTray();
+        }
+    }
+
+    private string? QueueState => fault ?? queueFault ??
+        (storage.HasQuarantinedEvents ? "queue-corrupt-entry" : storage.Count >= Storage.MaxQueue ? "queue-full" : null);
+
+    private Uri? GetOrigin()
+    {
+        try
+        {
+            var origin = Server.ReadAddress();
+            serverMatches = registeredClient is not null && registeredClient.Origin == origin;
+            fault = registeredClient is not null && !serverMatches ? "server-origin-changed" : null;
+            return origin;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+                                          JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            serverMatches = false;
+            fault = "client-configuration-invalid";
+            return null;
+        }
+    }
+
+    private async Task RegisterAsync()
+    {
+        if (registeredClient is not null || registering || syncing)
+            return;
+        var origin = GetOrigin();
+        if (origin is null)
+        {
+            UpdateTray();
+            ShowStatus();
+            return;
+        }
+
+        using var form = new Form
+        {
+            Text = "Регистрация DLPsimple",
+            ClientSize = new Size(420, 116),
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            StartPosition = FormStartPosition.CenterScreen,
+            MaximizeBox = false,
+            MinimizeBox = false
+        };
+        using var help = new Label { Text = $"Введите одноразовый токен для {origin.Host}", Location = new Point(14, 14), AutoSize = true };
+        using var input = new TextBox { Location = new Point(14, 39), Width = 390, UseSystemPasswordChar = true, MaxLength = 256 };
+        using var submit = new Button { Text = "Регистрация", Location = new Point(284, 76), Width = 120, DialogResult = DialogResult.OK };
+        using var cancel = new Button { Text = "Отмена", Location = new Point(174, 76), Width = 102, DialogResult = DialogResult.Cancel };
+        form.Controls.AddRange([help, input, submit, cancel]);
+        form.AcceptButton = submit;
+        form.CancelButton = cancel;
+        if (form.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(input.Text))
+            return;
+
+        registering = true;
+        register.Enabled = false;
+        var token = input.Text.Trim();
+        input.Clear();
+        try
+        {
+            using var server = new Server(origin);
+            var credentials = await server.EnrollAsync(token, Program.Version, stop.Token);
+            var registration = new RegisteredClient(credentials, origin);
+            storage.WriteState("registration", registration);
+            registeredClient = registration;
+            fault = null;
+        }
+        catch (Exception exception) when (NetworkFailure(exception) || exception is IOException or
+                                          CryptographicException or UnauthorizedAccessException)
+        {
+            fault = "registration-failed";
+        }
+        finally
+        {
+            registering = false;
+            if (!stop.IsCancellationRequested)
+                UpdateTray();
+        }
+
+        if (registeredClient is not null)
+            await SyncAsync();
+    }
+
+    private void Record(string category, string source, string action, Dictionary<string, string> details)
+    {
+        var policy = ActivePolicy;
+        if (policy?.Allows(category) != true ||
+            (category == "application" && !policy.AllowsApplication(details.GetValueOrDefault("application"))))
+            return;
+
+        try
+        {
+            var entry = new ClientEvent(Guid.NewGuid(), DateTime.UtcNow, category, source, account,
+                session.Session, action, "observed", details);
+            if (!storage.Add(entry))
+                queueFault = "queue-full-events-missed";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            queueFault = "queue-write-failed";
+        }
+        UpdateTray();
+    }
+
+    private void TestScreenshot()
+    {
+        if (ActivePolicy?.Allows("test-screenshot") != true)
+            return;
+
+        using var form = new Form
+        {
+            Text = "DLPsimple — тестовый снимок",
+            StartPosition = FormStartPosition.CenterScreen,
+            ClientSize = new Size(270, 130),
+            MinimizeBox = false,
+            MaximizeBox = false,
+            FormBorderStyle = FormBorderStyle.FixedDialog
+        };
+        using var image = new Label
+        {
+            Text = "DLPsimple\nСИНТЕТИЧЕСКИЙ ПРИМЕР",
+            BackColor = Color.White,
+            ForeColor = Color.Black,
+            TextAlign = ContentAlignment.MiddleCenter,
+            Location = new Point(10, 10),
+            Size = new Size(250, 74)
+        };
+        using var save = new Button { Text = "Сохранить PNG", DialogResult = DialogResult.OK, Location = new Point(128, 93), Width = 132 };
+        form.Controls.AddRange([image, save]);
+        if (form.ShowDialog() != DialogResult.OK || ActivePolicy?.Allows("test-screenshot") != true)
+            return;
+
+        try
+        {
+            using var bitmap = new Bitmap(image.Width, image.Height);
+            image.DrawToBitmap(bitmap, new Rectangle(0, 0, image.Width, image.Height));
+            using var buffer = new MemoryStream();
+            bitmap.Save(buffer, System.Drawing.Imaging.ImageFormat.Png);
+            using var dialog = new SaveFileDialog { Filter = "PNG (*.png)|*.png", FileName = "dlpsimple-test.png", DefaultExt = "png" };
+            if (dialog.ShowDialog() != DialogResult.OK || ActivePolicy?.Allows("test-screenshot") != true)
+                return;
+
+            var png = buffer.ToArray();
+            File.WriteAllBytes(dialog.FileName, png);
+            Record("test-screenshot", "synthetic-window", "test-screenshot-saved", new()
+            {
+                ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(png)),
+                ["width"] = image.Width.ToString(CultureInfo.InvariantCulture),
+                ["height"] = image.Height.ToString(CultureInfo.InvariantCulture)
+            });
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Runtime.InteropServices.ExternalException)
+        {
+            MessageBox.Show("Не удалось сохранить тестовый снимок.", "DLPsimple", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void UpdateTray()
+    {
+        display = ActivePolicy?.Enabled == true ? "Мониторинг активен" : "Мониторинг неактивен";
+        if (fault == "server-unavailable" && ActivePolicy?.Enabled == true)
+            display += " (автономно)";
+        else if (fault is not null && ActivePolicy?.Enabled == true)
+            display += " (сбой связи)";
+        mode.Text = display;
+        icon.Text = "DLPsimple — " + display;
+        register.Enabled = registeredClient is null && !registering;
+        screenshot.Enabled = ActivePolicy?.Allows("test-screenshot") == true;
+    }
+
+    private void ShowStatus()
+    {
+        var policy = ActivePolicy;
+        var channels = sourceStatus.Count == 0 ? "—" : string.Join(Environment.NewLine,
+            sourceStatus.Select(item => item.Key + ": " + item.Value));
+        MessageBox.Show(
+            $"{display}\nУстройство: {registeredClient?.Credentials.DeviceId.ToString() ?? "не зарегистрировано"}\n" +
+            $"Политика: {policy?.Version.ToString(CultureInfo.InvariantCulture) ?? "—"}\n" +
+            $"Категории: {string.Join(", ", policy?.Categories ?? [])}\nВ очереди: {storage.Count}\n" +
+            $"Состояние: {QueueState ?? "—"}\n{channels}\n\n" +
+            $"{policy?.Description}\nКонтакт ИБ: {policy?.Contact ?? "обратитесь к администратору"}",
+            "DLPsimple", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private static bool NetworkFailure(Exception exception) =>
+        exception is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException;
+
+    private static bool Rejected(Exception exception) =>
+        exception is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden };
+
+    protected override void ExitThreadCore()
+    {
+        stop.Cancel();
+        icon.Visible = false;
+        base.ExitThreadCore();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            Application.Idle -= InitialSync;
+            sampleTimer.Dispose();
+            syncTimer.Dispose();
+            session.Dispose();
+            icon.ContextMenuStrip?.Dispose();
+            icon.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}

@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+
+fail() {
+    printf '%s\n' "$*" >&2
+    exit 1
+}
+
+load_instance() {
+    export DLP_STATE_DIR
+    DLP_STATE_DIR=$(realpath -e -- "$1") || fail "Каталог экземпляра недоступен: $1"
+    [[ -O "$DLP_STATE_DIR" && $(stat -c '%a' -- "$DLP_STATE_DIR") == 700 ]] ||
+        fail "Каталог экземпляра должен принадлежать текущему пользователю и иметь права 0700."
+    [[ -f "$DLP_STATE_DIR/instance.env" ]] || fail "Сначала выполните install.sh для $DLP_STATE_DIR"
+    # shellcheck disable=SC1091
+    source "$DLP_STATE_DIR/instance.env"
+    [[ "$DLP_PROJECT" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || fail "Некорректное имя проекта Compose."
+    if [[ ! "/proc/self/fd/9" -ef "$DLP_STATE_DIR/.lock" ]]; then
+        exec 9>"$DLP_STATE_DIR/.lock"
+    fi
+    flock -w "${2:-0}" 9 || fail "С экземпляром уже выполняется операция."
+    export DLP_PROJECT
+    export DLP_SERVER_IMAGE="${DLP_INSTALL_IMAGE:-dlpsimple-local:$DLP_PROJECT}"
+    export DLP_DATA_SUFFIX=''
+    DLP_APP_VERSION=${DLP_APP_VERSION:-$(cat "$repo_root/VERSION")}
+    if [[ -f "$DLP_STATE_DIR/release.env" ]]; then
+        # shellcheck disable=SC1091
+        source "$DLP_STATE_DIR/release.env"
+    fi
+    docker compose version >/dev/null
+}
+
+compose() {
+    COMPOSE_PROFILES='' docker compose --env-file "$DLP_STATE_DIR/instance.env" \
+        --project-name "$DLP_PROJECT" --file "$repo_root/deploy/compose.yaml" "$@"
+}
+
+project_is_empty() {
+    local containers volumes
+    containers=$(docker ps -aq --filter "label=com.docker.compose.project=$DLP_PROJECT") || return
+    volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$DLP_PROJECT") || return
+    [[ -z "$volumes" ]] || return 1
+    volumes=$(docker volume ls -q) || return
+    [[ -z "$containers" && $'\n'"$volumes"$'\n' != *$'\n'"${DLP_PROJECT}_app"$'\n'* &&
+        $'\n'"$volumes"$'\n' != *$'\n'"${DLP_PROJECT}_postgres"$'\n'* ]]
+}
+
+wait_https() {
+    local target=$DLP_BIND_IP
+    local -a trust=()
+    [[ "$target" != 0.0.0.0 ]] || target=127.0.0.1
+    if [[ -f "$DLP_STATE_DIR/tls-ca.pem" ]]; then
+        trust=(--cacert "$DLP_STATE_DIR/tls-ca.pem")
+    fi
+    curl --noproxy '*' --fail --silent --show-error --retry 30 --retry-connrefused \
+        --retry-all-errors --retry-delay 2 --retry-max-time 65 --max-time 5 \
+        --connect-to "$DLP_HOST:$DLP_PUBLIC_PORT:$target:$DLP_BIND_PORT" \
+        "${trust[@]}" "$DLP_PUBLIC_ORIGIN/healthz" >/dev/null 2>"$DLP_STATE_DIR/health-error.log" || {
+            cat "$DLP_STATE_DIR/health-error.log" >&2
+            return 1
+        }
+    rm -f -- "$DLP_STATE_DIR/health-error.log"
+}
+
+postgres_command() {
+    # shellcheck disable=SC2016
+    compose exec -T db sh -euc '
+        PGPASSWORD=$(cat "$POSTGRES_PASSWORD_FILE")
+        export PGPASSWORD
+        exec "$@"
+    ' sh "$@"
+}
+
+load_passphrase() {
+    passphrase=$(realpath -e -- "$1")
+    [[ -f "$passphrase" && -O "$passphrase" && -s "$passphrase" &&
+        $(stat -c '%a' -- "$passphrase") =~ ^[46]00$ ]] ||
+        fail "Файл парольной фразы должен принадлежать текущему пользователю, иметь права 0400 или 0600 и содержать случайную парольную фразу."
+    command -v gpg >/dev/null || fail "Установите GnuPG."
+}
+
+backup_gpg() {
+    gpg --no-options --batch --pinentry-mode loopback --no-symkey-cache \
+        --passphrase-file "$passphrase" "$@"
+}
+
+unseal_backup() {
+    local archive=$1 stage=$2 expected_version=$3 member
+    local -a metadata
+    backup_gpg --decrypt -- "$archive" |
+        tar -xf - -C "$stage" --no-same-owner --no-same-permissions \
+            format database.dump app-data.tar data_key SHA256SUMS
+    for member in format database.dump app-data.tar data_key SHA256SUMS; do
+        [[ -f "$stage/$member" && ! -L "$stage/$member" ]] || fail "Отсутствует обычный файл архива: $member"
+    done
+    mapfile -t metadata <"$stage/format"
+    [[ ${#metadata[@]} == 2 && ${metadata[0]} == dlpsimple-backup-v1 &&
+        ${metadata[1]} =~ ^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]] ||
+        fail "Неизвестный формат резервной копии."
+    (
+        cd -- "$stage" || exit
+        sha256sum format database.dump app-data.tar data_key | cmp - SHA256SUMS
+        [[ $(base64 -d data_key | wc -c) == 32 ]] || fail "Неверная длина ключа данных."
+    )
+    [[ "${metadata[1]}" == "$expected_version" ]] ||
+        fail "Для восстановления подготовьте установочный комплект версии ${metadata[1]}."
+}
+
+restore_files() {
+    local stage=$1
+    compose up -d --force-recreate --wait --wait-timeout 75 db
+    postgres_command pg_restore --exit-on-error --single-transaction --no-owner --no-acl \
+        --host=127.0.0.1 --username=dlpsimple --dbname=dlpsimple <"$stage/database.dump"
+    compose run --rm --no-deps -T archive \
+        --extract --file=- --numeric-owner --same-owner --preserve-permissions -C /data <"$stage/app-data.tar"
+}

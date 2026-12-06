@@ -1,0 +1,184 @@
+import { api, button, errorMessage, field, form, h, icon, mfaKey, roleNames, root } from './ui.js';
+import { overview, devices, events, policies, diagnostics, audits, users, settings, releases, operations } from './pages.js';
+import { cases } from './cases.js';
+import { incidents, integrations, rules, sources } from './governance.js';
+
+const routes = [
+  ['Основное', [
+    ['overview', 'Обзор', overview], ['devices', 'Устройства', devices],
+    ['events', 'Хронология', events, 'события мониторинг приложения браузеры'],
+    ['cases', 'Расследования', cases, 'инциденты материалы отчёты'],
+    ['incidents', 'Инциденты', incidents, 'срабатывания правила безопасность'],
+  ]],
+  ['Управление', [
+    ['policies', 'Политики', policies, 'настройки сбора исключения'],
+    ['rules', 'Правила анализа', rules, 'события шаблоны контент условия'],
+    ['sources', 'Источники аудита', sources, 'интеграции события корпоративные системы'],
+    ['integrations', 'Интеграции', integrations, 'ldaps почта smtp exchange syslog siem s3 ollama'],
+    ['users', 'Учётные записи', users, 'пользователи роли администраторы'],
+    ['settings', 'Настройки системы', settings, 'организация время хранение адрес'],
+    ['releases', 'Пакеты Windows', releases, 'загрузки клиенты версии'],
+  ]],
+  ['Эксплуатация', [
+    ['operations', 'Обслуживание', operations, 'обновления резервные копии откат'],
+    ['diagnostics', 'Диагностика', diagnostics, 'состояние работоспособность ресурсы'],
+    ['audit', 'Аудит действий', audits, 'журнал администраторов'],
+  ]],
+];
+
+const adminOnly = ['devices', 'policies', 'settings', 'releases', 'diagnostics', 'operations', 'rules', 'sources', 'integrations'];
+const ownerOnly = ['users', 'audit'];
+const analystOnly = ['events', 'cases', 'incidents'];
+const canManage = (role) => role === 'admin' || role === 'owner';
+const canInvestigate = (role) => role === 'analyst' || role === 'owner';
+let session;
+let revision = 0;
+
+function available(key) {
+  return (!adminOnly.includes(key) || canManage(session.role)) &&
+    (!analystOnly.includes(key) || canInvestigate(session.role)) &&
+    (!ownerOnly.includes(key) || session.role === 'owner');
+}
+
+const nav = () => routes.map(([group, entries]) => [group, entries.filter(([key]) => available(key))]);
+
+function setTheme() {
+  let preference;
+  try { preference = localStorage.getItem('dlp-theme'); } catch { /* Defaults follow the browser. */ }
+  document.documentElement.dataset.theme = preference || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+}
+setTheme();
+
+function themeButton() {
+  const light = document.documentElement.dataset.theme === 'light';
+  const label = light ? 'Включить тёмную тему' : 'Включить светлую тему';
+  return h('button', { type: 'button', class: 'icon-button', title: label, 'aria-label': label, onclick: (event) => {
+    const next = light ? 'dark' : 'light';
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem('dlp-theme', next); } catch { /* Theme remains available for the current page. */ }
+    const updated = themeButton();
+    event.currentTarget.replaceWith(updated);
+    updated.focus();
+  } }, icon(light ? 'moon' : 'sun', 18));
+}
+
+function brand() {
+  return h('span', { class: 'brand' }, h('img', { src: '/mark.svg', alt: '', width: 32, height: 32 }), h('span', {}, 'DLPsimple'));
+}
+
+function showAuth(startup, username) {
+  const setup = startup.setupRequired;
+  const workspace = h('main', { id: 'workspace', class: 'auth-layout', tabindex: '-1' },
+    h('aside', { class: 'auth-rail' }, brand(), h('div', { class: 'auth-identification' },
+      h('p', { class: 'auth-title' }, 'Мониторинг и расследования'),
+      h('p', {}, 'Хронология событий и материалы расследований в корпоративном контуре.'))),
+    h('div', { class: 'auth-content' }, h('div', { class: 'auth-tools' }, themeButton()),
+      h('div', { class: 'auth-form' })));
+  root.replaceChildren(workspace);
+  const body = workspace.querySelector('.auth-form');
+  const signInFields = [field('Имя пользователя', 'username', { required: true, value: username, autocomplete: 'username', maxlength: 120 }),
+    field('Пароль', 'password', { type: 'password', required: true, autocomplete: setup ? 'new-password' : 'current-password' })];
+  const fields = setup ? [field('Ключ первичной настройки', 'token', { required: true, type: 'password', autocomplete: 'off',
+    hint: 'Ключ выдаётся при установке сервера.' }), field('Название организации', 'organization', { required: true, maxlength: 180 }), ...signInFields]
+    : [...signInFields, field('Код аутентификатора', 'code', { required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: 6 })];
+  body.append(h('h1', {}, setup ? 'Первичная настройка' : 'Вход в систему'), h('p', { class: 'auth-description' }, setup
+    ? 'Создайте учётную запись владельца сервера.' : startup.organization || 'Войдите под своей корпоративной учётной записью DLPsimple.'),
+  form(fields, setup ? 'Создать учётную запись' : 'Войти', async (data) => {
+    const result = await api(setup ? '/setup' : '/login', { method: 'POST', body: Object.fromEntries(data) });
+    if (setup) {
+      body.replaceChildren(mfaKey(result, () => showAuth({ setupRequired: false, organization: data.get('organization') }, data.get('username'))));
+      body.querySelector('button').focus();
+    } else await loadSession();
+  }));
+}
+
+function searchNav() {
+  const results = h('div', { class: 'search-results' });
+  const input = h('input', { type: 'search', placeholder: 'Найти раздел', 'aria-label': 'Найти раздел' });
+  const label = h('label', { class: 'search-field' }, icon('search', 20), input);
+  const dialog = h('dialog', { class: 'dialog search-dialog', 'aria-labelledby': 'search-title' },
+    h('div', { class: 'dialog-body' }, h('h2', { id: 'search-title' }, 'Поиск по разделам'), label, results,
+      h('div', { class: 'actions' }, button('Закрыть', { onclick: () => dialog.close() }))));
+  const update = () => {
+    const query = input.value.toLocaleLowerCase('ru').trim();
+    const matches = nav().flatMap(([, entries]) => entries).filter(([, name, , keywords]) =>
+      `${name} ${keywords || ''}`.toLocaleLowerCase('ru').includes(query));
+    results.replaceChildren(...(matches.length ? matches.map(([key, name]) => h('a', { href: `#${key}`, onclick: () => dialog.close() }, icon(key, 17), name))
+      : [h('p', { class: 'empty' }, 'Раздел не найден. Попробуйте другое название.')]));
+  };
+  input.addEventListener('input', update);
+  update();
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  input.focus();
+}
+
+function shell(active) {
+  const groups = nav().map(([group, entries]) => entries.length && h('div', { class: 'nav-group' }, h('p', {}, group),
+    entries.map(([key, name]) => h('a', { href: `#${key}`, class: 'nav-link', 'aria-current': key === active ? 'page' : null }, icon(key, 19), name))));
+  const sidebar = h('aside', { class: 'sidebar', id: 'sidebar' }, h('a', { href: '#overview', class: 'brand-link', 'aria-label': 'DLPsimple. Обзор' }, brand()),
+    h('nav', { 'aria-label': 'Разделы консоли' }, groups),
+    h('div', { class: 'sidebar-account' },
+      h('span', { class: 'avatar', 'aria-hidden': 'true' }, session.username?.slice(0, 2).toLocaleUpperCase('ru') || 'D'),
+      h('div', {}, h('strong', { title: session.username }, session.username), h('small', {}, roleNames[session.role] || session.role)),
+      h('button', { type: 'button', class: 'icon-button logout', 'aria-label': 'Выйти', title: 'Выйти', onclick: async () => {
+        try { await api('/logout', { method: 'POST' }); await loadSession(); }
+        catch (error) { main.prepend(errorMessage(error)); }
+      } }, icon('exit', 19))));
+  const toggle = h('button', { type: 'button', class: 'icon-button nav-toggle', 'aria-label': 'Меню разделов',
+    'aria-controls': 'sidebar', 'aria-expanded': 'false', onclick: () => {
+      toggle.setAttribute('aria-expanded', String(sidebar.classList.toggle('is-open')));
+    } }, icon('menu'));
+  const main = h('main', { class: 'workspace', id: 'workspace', tabindex: '-1', 'aria-busy': 'true' },
+    h('div', { class: 'loading', role: 'status' }, h('span', {}, 'Загрузка раздела…')));
+  const sectionName = routes.flatMap(([, entries]) => entries).find(([key]) => key === active)?.[1];
+  const toolbar = h('header', { class: 'toolbar' }, toggle,
+    h('span', { class: 'toolbar-organization', title: session.organization }, session.organization || 'DLPsimple'),
+    h('span', { class: 'toolbar-divider', 'aria-hidden': 'true' }), h('span', { class: 'toolbar-section' }, sectionName),
+    h('div', { class: 'toolbar-tools' }, button('Поиск', { tone: 'quiet', symbol: 'search', onclick: searchNav }), themeButton()));
+  root.replaceChildren(h('div', { class: 'layout' }, sidebar, h('div', { class: 'main-frame' }, toolbar, main)));
+  return main;
+}
+
+async function display({ focus = false } = {}) {
+  if (!session?.authenticated) return;
+  const [route, encoded] = location.hash.slice(1).split('?')[0].split('/');
+  const entries = routes.flatMap(([, elements]) => elements);
+  const matching = entries.find(([key]) => key === route && available(key)) || entries[0];
+  const [key, , render] = matching;
+  const main = shell(key);
+  const localRevision = ++revision;
+  try {
+    let target;
+    try { target = encoded && decodeURIComponent(encoded); } catch { /* Ignore malformed deep links. */ }
+    await render(main, { session, key: target, refresh: () => display(), canManage: canManage(session.role), canInvestigate: canInvestigate(session.role) });
+    if (localRevision !== revision) return;
+    if (focus) main.querySelector('h1')?.focus();
+  } catch (error) {
+    if (localRevision !== revision) return;
+    if (error.status === 401) { await loadSession(); return; }
+    main.replaceChildren(errorMessage(error), button('Повторить попытку', { symbol: 'refresh', onclick: () => display() }));
+  } finally {
+    main.removeAttribute('aria-busy');
+  }
+}
+
+async function loadSession() {
+  try {
+    session = await api('/session');
+    if (session?.authenticated) await display();
+    else showAuth(session || {});
+  } catch (error) {
+    const main = h('main', { class: 'startup', id: 'workspace', tabindex: '-1' }, brand(), errorMessage(error),
+      button('Повторить попытку', { symbol: 'refresh', onclick: loadSession }));
+    root.replaceChildren(main);
+  }
+}
+
+window.addEventListener('hashchange', () => display({ focus: true }));
+document.querySelector('.skip-link').addEventListener('click', (event) => {
+  event.preventDefault();
+  document.querySelector('#workspace')?.focus();
+});
+loadSession();

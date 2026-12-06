@@ -1,0 +1,27 @@
+rules:
+  - id: dlpsimple-no-tls-certificate-bypass
+    message: Keep the system certificate validation on production connections.
+    severity: ERROR
+    languages: [csharp]
+    pattern-either:
+      - pattern: HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+      - pattern: $HANDLER.ServerCertificateCustomValidationCallback = (...) => true
+      - pattern: $HANDLER.RemoteCertificateValidationCallback = (...) => true
+  - id: dlpsimple-no-raw-event-log-export
+    message: Read named, approved Event Log fields instead of formatting the complete record.
+    severity: ERROR
+    languages: [csharp]
+    paths:
+      include:
+        - client/EventCollector.cs
+    pattern-either:
+      - pattern: $RECORD.ToXml()
+      - pattern: $RECORD.FormatDescription(...)
+  - id: dlpsimple-no-insecure-download
+    message: Keep certificate checks enabled when invoking curl in shell scripts.
+    severity: ERROR
+    languages: [generic]
+    paths:
+      include:
+        - "*.sh"
+    pattern-regex: "(?m)\\bcurl\\b[^\\n]*\\s(?:--insecure|-k)(?:\\s|$)"

@@ -1,0 +1,79 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+
+namespace DLPsimple.Client;
+
+internal sealed class Server(Uri baseAddress) : IDisposable
+{
+    private static readonly SocketsHttpHandler Transport = new()
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+    };
+
+    private readonly HttpClient http = new(Transport, disposeHandler: false)
+    {
+        BaseAddress = baseAddress,
+        Timeout = TimeSpan.FromSeconds(15),
+        MaxResponseContentBufferSize = 1024 * 1024
+    };
+
+    public static Uri ReadAddress()
+    {
+        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DLPsimple", "client.json");
+        using var document = JsonDocument.Parse(File.ReadAllText(path));
+        var configured = document.RootElement.GetProperty("serverUrl").GetString();
+        if (!Uri.TryCreate(configured, UriKind.Absolute, out var address) ||
+            address.Scheme != Uri.UriSchemeHttps || address.UserInfo.Length != 0 ||
+            address.Query.Length != 0 || address.Fragment.Length != 0 || address.AbsolutePath != "/")
+            throw new InvalidDataException("serverUrl must be an HTTPS origin");
+        return address;
+    }
+
+    public async Task<Enrollment> EnrollAsync(string token, string version, CancellationToken cancellationToken)
+    {
+        var request = new { token, hostname = Environment.MachineName, os = Environment.OSVersion.VersionString, version };
+        var enrollment = await ExchangeAsync<Enrollment>(HttpMethod.Post, "/api/v1/enroll", null, request, cancellationToken);
+        if (enrollment is null || enrollment.DeviceId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(enrollment.DeviceToken))
+            throw new InvalidDataException("Invalid registration response");
+        return enrollment;
+    }
+
+    public async Task<ClientPolicy> PolicyAsync(Enrollment enrollment, CancellationToken cancellationToken) =>
+        await ExchangeAsync<ClientPolicy>(HttpMethod.Get, "/api/v1/device/policy", enrollment, null, cancellationToken)
+        ?? throw new InvalidDataException("Invalid policy response");
+
+    public async Task HeartbeatAsync(
+        Enrollment enrollment, string version, int policyVersion, int queueDepth,
+        string? error, Dictionary<string, string> sourceStatus, CancellationToken cancellationToken)
+    {
+        var request = new { version, policyVersion, queueDepth, error, sourceStatus };
+        await ExchangeAsync<object>(HttpMethod.Post, "/api/v1/device/heartbeat", enrollment, request, cancellationToken, parse: false);
+    }
+
+    public async Task SendAsync(Enrollment enrollment, ClientEvent[] events, CancellationToken cancellationToken) =>
+        await ExchangeAsync<object>(HttpMethod.Post, "/api/v1/device/events", enrollment, new { events }, cancellationToken, parse: false);
+
+    private async Task<T?> ExchangeAsync<T>(
+        HttpMethod method, string path, Enrollment? enrollment, object? payload,
+        CancellationToken cancellationToken, bool parse = true)
+    {
+        using var message = new HttpRequestMessage(method, path);
+        if (enrollment is not null)
+            message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", enrollment.DeviceToken);
+        if (payload is not null)
+            message.Content = JsonContent.Create(payload);
+
+        using var response = await http.SendAsync(message, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            throw new HttpRequestException("Registration was rejected", null, response.StatusCode);
+        response.EnsureSuccessStatusCode();
+        return parse ? await response.Content.ReadFromJsonAsync<T>(cancellationToken: cancellationToken) : default;
+    }
+
+    public void Dispose() => http.Dispose();
+}

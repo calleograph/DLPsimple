@@ -1,0 +1,244 @@
+using System.Diagnostics;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Npgsql;
+
+internal static class Administration
+{
+    internal static readonly DateTimeOffset Started = DateTimeOffset.UtcNow;
+    internal static string Version => typeof(Administration).Assembly.GetName().Version?.ToString(3) ?? "0.1.0";
+    internal static string Commit => Store.Setting("DLP_COMMIT") is { Length: > 0 } hash ? hash : "development";
+    private const string PolicyJson = """
+        jsonb_build_object('version',version,'enabled',enabled,'categories',categories,'applications',applications,
+                           'contact',contact,'description',description,'createdAt',created_at,'author',author,
+                           'group',group_name,'contentFields',content_fields)
+        """;
+
+    internal static void Map(RouteGroupBuilder api)
+    {
+        api.MapGet("/overview", Overview).RequireAuthorization();
+        api.MapGet("/settings", Settings).RequireAuthorization("manage");
+        api.MapPatch("/settings", UpdateSettings).RequireAuthorization("manage");
+        api.MapGet("/policies", Policies).RequireAuthorization("manage");
+        api.MapPost("/policies", WritePolicy).RequireAuthorization("manage");
+        api.MapPost("/policies/{version:int}/rollback", RollbackPolicy).RequireAuthorization("manage");
+        api.MapGet("/audit", AuditLog).RequireAuthorization("owner");
+        api.MapGet("/diagnostics", Diagnostics).RequireAuthorization("manage");
+        api.MapGet("/client-releases", Releases).RequireAuthorization("manage");
+        api.MapGet("/client-releases/{filename}", Download).RequireAuthorization("manage");
+    }
+
+    private static async Task<IResult> Overview(HttpContext http, Store store)
+    {
+        var user = Accounts.UserId(http);
+        var investigate = http.User.IsInRole("owner") || http.User.IsInRole("analyst");
+        await using var db = await store.Open();
+        var values = await Store.Json(db, """
+            SELECT jsonb_build_object(
+                'devices',(SELECT count(*) FROM devices WHERE NOT revoked),
+                'online',(SELECT count(*) FROM devices WHERE NOT revoked AND (source_kind='windows' OR last_seen>registered_at) AND last_seen > now()-interval '3 minutes'),
+                'events',CASE WHEN $2 THEN (SELECT count(*) FROM events WHERE received_at>now()-interval '24 hours') ELSE NULL END,
+                'cases',CASE WHEN $2 THEN (SELECT count(*) FROM case_members WHERE user_id=$1) ELSE NULL END,
+                'version',$3::text,'commit',$4::text)::text
+            """, user, investigate, Version, Commit);
+        return Results.Ok(values);
+    }
+
+    private static async Task<IResult> Settings(Store store)
+    {
+        await using var db = await store.Open();
+        return Results.Ok(await GetSettings(db));
+    }
+
+    private static Task<JsonElement> GetSettings(NpgsqlConnection db) => Store.Json(db, """
+        SELECT jsonb_build_object('organization',organization,'timezone',timezone,
+                                  'retentionDays',retention_days,'publicOrigin',public_origin)::text
+        FROM settings WHERE singleton
+        """);
+
+    private static async Task<IResult> UpdateSettings(SettingInput input, HttpContext http, Store store)
+    {
+        var organization = Store.Require(input.Organization, "Организация", 120);
+        var timezone = Store.Require(input.Timezone, "Часовой пояс", 100);
+        try { _ = TimeZoneInfo.FindSystemTimeZoneById(timezone); }
+        catch (TimeZoneNotFoundException) { throw new RequestError("Введите часовой пояс IANA, например Europe/Moscow."); }
+        catch (InvalidTimeZoneException) { throw new RequestError("Часовой пояс недействителен."); }
+        var origin = Store.Origin(input.PublicOrigin);
+        if (input.RetentionDays is < 1 or > 3650)
+            throw new RequestError("Срок хранения должен быть от 1 до 3650 дней.");
+        await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        await Store.Execute(db, """
+            UPDATE settings SET organization=$1,timezone=$2,retention_days=$3,public_origin=$4 WHERE singleton
+            """, organization, timezone, input.RetentionDays, origin);
+        await Store.Audit(db, Accounts.Actor(http), "update_settings", "settings");
+        await tx.CommitAsync();
+        return Results.Ok(await GetSettings(db));
+    }
+
+    internal static Task<JsonElement> Policy(NpgsqlConnection db, string group = "") => Store.Json(db,
+        "SELECT " + PolicyJson + "::text FROM policies WHERE group_name IN ('',$1) " +
+        "ORDER BY (group_name=$1) DESC,version DESC LIMIT 1", group);
+
+    private static async Task<IResult> Policies(Store store)
+    {
+        await using var db = await store.Open();
+        return Results.Ok(await Store.Json(db, """
+            SELECT coalesce(jsonb_agg(item ORDER BY version DESC),'[]')::text
+            FROM (SELECT version,
+            """ + " " + PolicyJson + " item FROM policies ORDER BY version DESC LIMIT 100) p"));
+    }
+
+    private static async Task<IResult> WritePolicy(PolicyInput input, HttpContext http, Store store)
+    {
+        if (input.Categories is not { Length: <= 20 } || input.Applications is not { Length: <= 100 })
+            throw new RequestError("Список источников или приложений превышает допустимый размер.");
+        var categories = input.Categories.Select(c => Store.EnumValue(c, "Категория", Devices.Categories))
+            .Distinct().ToArray();
+        var apps = input.Applications.Select(x => Store.Require(x, "Приложение", 160))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (input.Enabled && categories.Length == 0)
+            throw new RequestError("Добавьте хотя бы один источник аудита.");
+        if (input.Enabled && categories.Contains("application") && apps.Length == 0)
+            throw new RequestError("Для аудита активности укажите разрешённые приложения.");
+        var group = Store.Require(input.Group, "Группа", 80, 0);
+        var contentFields = (input.ContentFields ?? []).Select(x =>
+            Store.EnumValue(x, "Разрешённое поле", Devices.OptionalContent)).Distinct().ToArray();
+        var actor = Accounts.Actor(http);
+        await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        // Preserve commit order and version order when administrators save concurrently.
+        await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185742)");
+        var version = await Store.Scalar<int>(db, """
+            INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING version
+            """, input.Enabled, categories, apps, Store.Require(input.Contact, "Связь с администратором", 240, 0),
+            Store.Require(input.Description, "Описание", 360), actor, group, contentFields);
+        await Store.Audit(db, actor, "write_policy", version.ToString());
+        await tx.CommitAsync();
+        return Results.Ok(await Policy(db, group));
+    }
+
+    private static async Task<IResult> RollbackPolicy(int version, HttpContext http, Store store)
+    {
+        await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185742)");
+        var newVersion = await Store.Scalar<int>(db, """
+            INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields)
+            SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields
+            FROM policies WHERE version=$1 RETURNING version
+            """, version, Accounts.Actor(http));
+        if (newVersion == 0)
+            throw new RequestError("Версия политики не найдена.", 404);
+        await Store.Audit(db, Accounts.Actor(http), "rollback_policy", $"{version}:{newVersion}");
+        await tx.CommitAsync();
+        var group = await Store.Scalar<string>(db, "SELECT group_name FROM policies WHERE version=$1", newVersion);
+        return Results.Ok(await Policy(db, group ?? ""));
+    }
+
+    private static async Task<IResult> AuditLog(HttpContext http, Store store)
+    {
+        await using var db = await store.Open();
+        await Store.Audit(db, Accounts.Actor(http), "view_audit", "audit");
+        return Results.Ok(await Store.Json(db, """
+            SELECT coalesce(jsonb_agg(x ORDER BY id DESC),'[]')::text FROM (
+              SELECT id,jsonb_build_object('id',id,'occurredAt',occurred_at,'actor',actor,'action',action,'target',target) x
+              FROM audit ORDER BY id DESC LIMIT 300
+            ) a
+            """));
+    }
+
+    private static async Task<IResult> Diagnostics(Store store)
+    {
+        await using var db = await store.Open();
+        var path = Path.GetFullPath(Store.Setting("DLP_DATA_DIR") is { Length: > 0 } data ? data : "/var/lib/dlpsimple");
+        var drive = DriveInfo.GetDrives().Where(d =>
+            path.StartsWith(d.Name, StringComparison.Ordinal) &&
+            (d.Name.EndsWith(Path.DirectorySeparatorChar) || path.Length == d.Name.Length ||
+             path[d.Name.Length] == Path.DirectorySeparatorChar))
+            .OrderByDescending(d => d.Name.Length).First();
+        using var process = Process.GetCurrentProcess();
+        var counts = await Store.Json(db, """
+            SELECT jsonb_build_object(
+              'devices',(SELECT count(*) FROM devices WHERE NOT revoked),
+              'online',(SELECT count(*) FROM devices WHERE NOT revoked AND (source_kind='windows' OR last_seen>registered_at) AND last_seen > now()-interval '3 minutes'),
+              'events',(SELECT count(*) FROM events WHERE received_at>now()-interval '1 hour'),
+              'databaseBytes',pg_database_size(current_database()))::text
+            """);
+        var free = drive.AvailableFreeSpace;
+        return Results.Ok(new
+        {
+            status = free >= 1024L * 1024 * 1024 ? "ok" : "warning",
+            version = Version, commit = Commit, database = "ok", storage = drive.IsReady ? "ok" : "unavailable",
+            utc = DateTimeOffset.UtcNow, uptimeSeconds = (int)(DateTimeOffset.UtcNow - Started).TotalSeconds,
+            freeBytes = free, totalBytes = drive.TotalSize, workingSetBytes = process.WorkingSet64,
+            cpuSeconds = process.TotalProcessorTime.TotalSeconds, devices = counts.GetProperty("devices"),
+            online = counts.GetProperty("online"), events = counts.GetProperty("events"),
+            databaseBytes = counts.GetProperty("databaseBytes")
+        });
+    }
+
+    private static async Task<IResult> Releases()
+    {
+        var items = await ReadReleases();
+        return Results.Ok(items.Select(x => new
+        {
+            x.Version, x.Name, x.Sha256, x.Size, x.ReleasedAt, x.Notes, x.CompatibleServer,
+            downloadUrl = "/api/v1/client-releases/" + Uri.EscapeDataString(x.Name)
+        }));
+    }
+
+    private static async Task<IResult> Download(string filename, HttpContext http, Store store)
+    {
+        var item = (await ReadReleases()).SingleOrDefault(x => x.Name == filename)
+            ?? throw new RequestError("Пакет не найден в локальном доверенном каталоге.", 404);
+        var path = Path.Combine(ReleaseDir(), item.Name);
+        var stream = File.OpenRead(path);
+        try
+        {
+            if (stream.Length != item.Size ||
+                !string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(stream, http.RequestAborted)),
+                    item.Sha256, StringComparison.OrdinalIgnoreCase))
+                throw new RequestError("Проверка контрольной суммы поставки не прошла.", 409);
+            stream.Position = 0;
+            await using var db = await store.Open();
+            await Store.Audit(db, Accounts.Actor(http), "download_client", item.Name);
+            return Results.File(stream, "application/octet-stream", item.Name, enableRangeProcessing: false);
+        }
+        catch
+        {
+            await stream.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static string ReleaseDir() => Store.Setting("DLP_RELEASE_DIR") is { Length: > 0 } path
+        ? path : "/var/lib/dlpsimple/releases";
+
+    private static async Task<ClientRelease[]> ReadReleases()
+    {
+        var directory = ReleaseDir();
+        var path = Path.Combine(directory, "client-releases.json");
+        if (!File.Exists(path))
+            return [];
+        var info = new FileInfo(path);
+        if (info.Length > 256 * 1024 || info.LinkTarget is not null)
+            throw new RequestError("Некорректный локальный каталог пакетов Windows.", 503);
+        await using var file = File.OpenRead(path);
+        var list = await JsonSerializer.DeserializeAsync<ClientRelease[]>(file, JsonSerializerOptions.Web) ?? [];
+        return list.Where(item => item is not null && item.Name is { Length: > 4 and <= 128 } &&
+            item.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && item.Name.All(ch =>
+                char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_') &&
+            item.Sha256 is { Length: 64 } && item.Sha256.All(Uri.IsHexDigit) && item.Size > 0 &&
+            new FileInfo(Path.Combine(directory, item.Name)) is { Exists: true, LinkTarget: null })
+            .DistinctBy(x => x.Name).ToArray();
+    }
+
+    internal sealed record SettingInput(string? Organization, string? Timezone, int RetentionDays, string? PublicOrigin);
+    internal sealed record PolicyInput(bool Enabled, string[]? Categories, string[]? Applications, string? Contact,
+        string? Description, string? Group, string[]? ContentFields);
+    internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
+        DateTimeOffset ReleasedAt, string Notes, string CompatibleServer);
+}

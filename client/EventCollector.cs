@@ -1,0 +1,142 @@
+using System.Diagnostics.Eventing.Reader;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.Text.Json;
+
+namespace DLPsimple.Client;
+
+internal sealed record LogCursor(string Bookmark, DateTime Timestamp);
+
+internal sealed class EventCollector(Storage storage, string account)
+{
+    internal const string Security = "Security";
+    internal const string WindowsPowerShell = "Microsoft-Windows-PowerShell/Operational";
+    internal const string PowerShellCore = "PowerShellCore/Operational";
+
+    public Dictionary<string, string> Read(Guid deviceId, ClientPolicy policy, DateTime since, CancellationToken cancellationToken)
+    {
+        var securityIds = new List<string>();
+        if (policy.Allows("process"))
+            securityIds.Add("EventID=4688");
+        if (policy.Allows("administration"))
+            securityIds.Add("EventID=1102 or EventID=4697 or EventID=4698 or EventID=4702 or EventID=4728 or EventID=4732 or EventID=4756");
+
+        return new()
+        {
+            ["windows-security"] = securityIds.Count > 0
+                ? ReadChannel(deviceId, Security, string.Join(" or ", securityIds), "security.cursor", policy, since, cancellationToken)
+                : "disabled",
+            ["windows-powershell"] = policy.Allows("powershell")
+                ? ReadChannel(deviceId, WindowsPowerShell, "EventID=4104", "powershell.cursor", policy, since, cancellationToken)
+                : "disabled",
+            ["powershell-7"] = policy.Allows("powershell")
+                ? ReadChannel(deviceId, PowerShellCore, "EventID=4104", "powershell-core.cursor", policy, since, cancellationToken)
+                : "disabled"
+        };
+    }
+
+    private string ReadChannel(
+        Guid deviceId, string channel, string ids, string stateFile, ClientPolicy policy, DateTime since, CancellationToken cancellationToken)
+    {
+        if (storage.Count >= Storage.MaxQueue)
+            return "queue-full";
+
+        try
+        {
+            var cursor = storage.ReadState<LogCursor>(stateFile);
+            if (cursor is null || cursor.Timestamp < since)
+                return ReadBatch(deviceId, channel, ids, stateFile, policy, since, null, cancellationToken);
+
+            try
+            {
+                return ReadBatch(deviceId, channel, ids, stateFile, policy, since, cursor.Bookmark, cancellationToken);
+            }
+            catch (EventLogReadingException)
+            {
+                var status = ReadBatch(deviceId, channel, ids, stateFile, policy, cursor.Timestamp, null, cancellationToken);
+                return status == "ready" ? "bookmark-recovered" : status;
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return "access-denied";
+        }
+        catch (EventLogNotFoundException)
+        {
+            return "not-installed";
+        }
+        catch (EventLogException)
+        {
+            return "unavailable";
+        }
+        catch (Exception exception) when (exception is IOException or CryptographicException or JsonException)
+        {
+            return "read-error";
+        }
+    }
+
+    private string ReadBatch(
+        Guid deviceId, string channel, string ids, string stateFile, ClientPolicy policy, DateTime since,
+        string? bookmark, CancellationToken cancellationToken)
+    {
+        var query = FormattableString.Invariant($"*[System[({ids}) and TimeCreated[@SystemTime >= '{since:O}']]]");
+        using var reader = new EventLogReader(new EventLogQuery(channel, PathType.LogName, query),
+            bookmark is null ? null : new EventBookmark(bookmark));
+        LogCursor? next = null;
+        var status = "ready";
+        for (var index = 0; index < 256; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var record = reader.ReadEvent() as EventLogRecord;
+            if (record is null)
+                break;
+            if (record.RecordId is not { } recordId || record.TimeCreated is not { } created || record.ProviderName is not { } provider)
+                continue;
+
+            var utc = created.ToUniversalTime();
+            var entry = WindowsEvents.Convert(deviceId, channel, provider, record.Id, recordId, utc, ReadFields(record), policy);
+            // The profile collector covers its own account. WEC or a separately approved system collector covers machine-wide administration.
+            if (entry?.Account == account && !storage.Add(entry))
+            {
+                status = "queue-full";
+                break;
+            }
+            next = new LogCursor(record.Bookmark.BookmarkXml, utc);
+        }
+        if (next is not null)
+            storage.WriteState(stateFile, next);
+
+        return status;
+    }
+
+    private static Dictionary<string, string?> ReadFields(EventLogRecord record)
+    {
+        string[] fields = record.Id switch
+        {
+            4688 => ["SubjectUserSid", "SubjectLogonId", "NewProcessName", "NewProcessId", "ProcessId"],
+            4697 or 4698 or 4702 => ["SubjectUserSid", "SubjectLogonId"],
+            4728 or 4732 or 4756 => ["SubjectUserSid", "SubjectLogonId", "TargetSid", "MemberSid"],
+            1102 => ["SubjectUserSid", "SubjectLogonId"],
+            4104 => ["ScriptBlockId", "MessageNumber", "MessageTotal"],
+            _ => []
+        };
+        if (fields.Length == 0)
+            return [];
+
+        using var selector = new EventLogPropertySelector(fields.Select(name => record.Id == 1102
+            ? $"Event/UserData/LogFileCleared/{name}"
+            : $"Event/EventData/Data[@Name='{name}']"));
+        var values = record.GetPropertyValues(selector);
+        var result = new Dictionary<string, string?>();
+        for (var index = 0; index < fields.Length && index < values.Count; index++)
+        {
+            result[fields[index]] = values[index] is SecurityIdentifier sid
+                ? sid.Value
+                : Convert.ToString(values[index], CultureInfo.InvariantCulture);
+        }
+        if (record.Id == 4104)
+            result["UserID"] = record.UserId?.Value;
+        return result;
+    }
+}

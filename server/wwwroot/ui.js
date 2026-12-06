@@ -1,0 +1,241 @@
+export const root = document.querySelector('#app');
+
+const icons = {
+  overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+  devices: 'M3 4h18v13H3z M8 21h8 M12 17v4',
+  events: 'M3 5h4 M3 12h4 M3 19h4 M11 5h10 M11 12h10 M11 19h10',
+  cases: 'M3 7h7l2 2h9v10H3z M3 7V5h7l2 2h7',
+  policies: 'M12 22c5-2.8 8-6 8-11V5l-8-3-8 3v6c0 5 3 8.2 8 11z M9 12l2 2 4-4',
+  diagnostics: 'M3 12h4l3-6 4 12 3-6h4',
+  audit: 'M7 3h10v3h3v15H4V6h3z M7 6h10 M8 11h8 M8 16h8',
+  users: 'M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M2 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2 M16 5a3 3 0 1 1 0 6 M18 14a4 4 0 0 1 4 4v2',
+  releases: 'M3 14v6h18v-6 M12 3v12 M8 11l4 4 4-4',
+  settings: 'M3 6h18 M3 12h18 M3 18h18 M8 4v4 M16 10v4 M10 16v4',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z M16 16l5 5',
+  moon: 'M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z',
+  sun: 'M12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8z M12 2v2 M12 20v2 M2 12h2 M20 12h2 M5 5l1 1 M18 18l1 1 M5 19l1-1 M18 6l1-1',
+  exit: 'M10 4H4v16h6 M9 12h12 M17 8l4 4-4 4',
+  plus: 'M12 5v14 M5 12h14',
+  arrow: 'M5 12h14 M13 6l6 6-6 6',
+  back: 'M19 12H5 M11 6l-6 6 6 6',
+  refresh: 'M20 6v5h-5 M20 11a8 8 0 1 0-2 7',
+  menu: 'M4 6h16 M4 12h16 M4 18h16',
+  document: 'M6 3h8l4 4v14H6z M14 3v5h4 M9 13h6 M9 17h6',
+  external: 'M13 4h7v7 M20 4l-9 9 M17 13v7H4V7h7',
+  lock: 'M5 10h14v11H5z M8 10V7a4 4 0 0 1 8 0v3 M12 14v3',
+  incidents: 'M12 3l10 17H2L12 3z M12 9v4 M12 16v.2',
+  rules: 'M6 4v16 M18 4v16 M3 9h6 M15 15h6 M11 7l2 5-2 5',
+  sources: 'M3 5h6v5H3z M15 14h6v5h-6z M6 10v6h9 M18 14V8h-6',
+  integrations: 'M10 14l4-4 M8 16l-2 2a3 3 0 0 1-4-4l4-4a3 3 0 0 1 4 0 M16 8l2-2a3 3 0 0 1 4 4l-4 4a3 3 0 0 1-4 0',
+  operations: 'M3 4h18v6H3z M3 14h18v6H3z M7 7h3 M7 17h3 M17 7h1 M17 17h1',
+  check: 'M5 12l4 4 10-10',
+  upload: 'M3 15v5h18v-5 M12 15V3 M8 7l4-4 4 4',
+};
+
+export function icon(name, size = 20) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  for (const [key, val] of Object.entries({ viewBox: '0 0 24 24', width: size, height: size,
+    fill: 'none', stroke: 'currentColor', 'stroke-width': '1.65', 'stroke-linecap': 'round',
+    'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false' })) svg.setAttribute(key, val);
+  const path = document.createElementNS(svg.namespaceURI, 'path');
+  path.setAttribute('d', icons[name] || icons.document);
+  svg.append(path);
+  return svg;
+}
+
+export function h(tag, props = {}, ...items) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === 'class') node.className = value;
+    else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else if (value === true) node.setAttribute(key, '');
+    else node.setAttribute(key, value);
+  }
+  for (const child of items.flat(Infinity)) {
+    if (child instanceof Node) node.append(child);
+    else if (child !== null && child !== undefined && child !== false) node.append(String(child));
+  }
+  return node;
+}
+
+export const apiPath = (path) => `/api/v1${path}`;
+export const id = (value) => encodeURIComponent(value);
+export const list = (value) => Array.isArray(value) ? value : [];
+export const val = (value) => value === undefined || value === null || value === '' ? '—' : value;
+export const mono = (value) => h('code', {}, val(value));
+export const date = (value) => {
+  const parsed = value && new Date(value);
+  return parsed && !Number.isNaN(parsed.valueOf())
+    ? new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' }).format(parsed)
+    : '—';
+};
+export const inputTime = (value) => {
+  const parsed = value ? new Date(value) : new Date();
+  return new Date(parsed.valueOf() - parsed.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
+export const isoTime = (value) => value ? new Date(value).toISOString() : undefined;
+export const roleNames = { admin: 'Администратор', analyst: 'Аналитик ИБ', owner: 'Владелец' };
+export const severityNames = { low: 'Низкая', medium: 'Средняя', high: 'Высокая', critical: 'Критическая' };
+export const statusNames = { open: 'Открыто', review: 'На рассмотрении', closed: 'Закрыто' };
+
+export async function api(path, { method = 'GET', body } = {}) {
+  const headers = { Accept: 'application/json' };
+  if (method !== 'GET') headers['X-DLP-Request'] = '1';
+  if (body && !(body instanceof FormData)) {
+    headers['Content-Type'] = 'application/json';
+    body = JSON.stringify(body);
+  }
+  const response = await fetch(apiPath(path), { method, headers, body, credentials: 'same-origin', cache: 'no-store' });
+  if (response.status === 204) return null;
+  const payload = (response.headers.get('content-type') || '').includes('json') ? await response.json() : null;
+  if (!response.ok) {
+    const descriptions = {
+      400: 'Проверьте введённые данные.', 401: 'Проверьте учётные данные или войдите снова.',
+      403: 'У вашей учётной записи нет доступа к этой операции.', 404: 'Запись больше недоступна.',
+      409: 'Запись изменилась или уже существует. Обновите раздел и проверьте данные.',
+      413: 'Размер файла превышает допустимый предел.', 422: 'Введённые данные не прошли проверку.',
+      429: 'Слишком много попыток. Попробуйте позже.',
+    };
+    const details = payload?.detail || Object.values(payload?.errors || {}).flat().join(' ') || payload?.title;
+    const localized = typeof payload?.detail === 'string' && /[А-Яа-яЁё]/.test(payload.detail) && response.status < 500;
+    const error = new Error(localized ? payload.detail : descriptions[response.status] || 'Сервер не смог завершить операцию. Попробуйте снова.');
+    error.status = response.status;
+    error.requestId = payload?.requestId;
+    if (details && !localized) error.detail = details;
+    throw error;
+  }
+  return payload;
+}
+
+export function button(text, { tone = '', symbol, onclick, type = 'button', title } = {}) {
+  return h('button', { type, class: `button${tone ? ` ${tone}` : ''}`, onclick, title }, symbol && icon(symbol, 17), text);
+}
+
+export function link(text, href, { tone = '', symbol, download } = {}) {
+  return h('a', { href, class: `button${tone ? ` ${tone}` : ''}`, download }, symbol && icon(symbol, 17), text);
+}
+
+export function title(heading, description, ...actions) {
+  return h('header', { class: 'page-header' }, h('div', {}, h('h1', { tabindex: '-1' }, heading),
+    description && h('p', {}, description)), actions.length ? h('div', { class: 'actions' }, actions) : null);
+}
+
+export function panel(heading, content, action) {
+  return h('section', { class: 'panel' }, h('header', { class: 'panel-header' }, h('h2', {}, heading), action), content);
+}
+
+export function table(caption, heads, rows, emptyMessage) {
+  if (!rows.length) return h('p', { class: 'empty' }, emptyMessage);
+  return h('div', { class: 'table-scroll', role: 'region', 'aria-label': caption, tabindex: '0' }, h('table', {},
+    h('caption', { class: 'sr-only' }, caption),
+    h('thead', {}, h('tr', {}, heads.map((label) => h('th', { scope: 'col' }, label)))),
+    h('tbody', {}, rows.map((row) => h('tr', {}, row.map((cell) => h('td', {}, cell)))))));
+}
+
+export function field(label, name, options = {}) {
+  const { type = 'text', value, choices, hint, ...attrs } = options;
+  const controlId = `field-${name}-${crypto.randomUUID?.() || Math.random().toString(36).slice(2)}`;
+  let control;
+  if (choices) {
+    control = h('select', { name, ...attrs }, Object.entries(choices).map(([key, text]) =>
+      h('option', { value: key, selected: key === String(value ?? '') }, text)));
+  } else if (type === 'textarea') {
+    control = h('textarea', { name, ...attrs }, value);
+  } else {
+    control = h('input', { name, type, value, ...attrs });
+  }
+  control.id = controlId;
+  const hintId = `${controlId}-hint`;
+  if (hint) control.setAttribute('aria-describedby', hintId);
+  return h('div', { class: 'field' }, h('label', { for: controlId }, label), control,
+    hint && h('small', { id: hintId }, hint));
+}
+
+export function form(fields, submitLabel, submit, { compact = false } = {}) {
+  const message = h('div', { class: 'form-message', role: 'status' });
+  const submitButton = button(submitLabel, { type: 'submit', tone: 'primary' });
+  return h('form', { class: compact ? 'form compact-form' : 'form', onsubmit: async (event) => {
+    event.preventDefault();
+    if (submitButton.disabled) return;
+    submitButton.disabled = true;
+    submitButton.setAttribute('aria-busy', 'true');
+    message.replaceChildren();
+    try {
+      await submit(new FormData(event.currentTarget), message);
+    } catch (error) {
+      message.append(errorMessage(error));
+    } finally {
+      submitButton.disabled = false;
+      submitButton.removeAttribute('aria-busy');
+    }
+  } }, fields, h('div', { class: 'actions form-actions' }, submitButton), message);
+}
+
+export function errorMessage(error) {
+  const description = error instanceof TypeError ? 'Сервер недоступен. Проверьте соединение и повторите попытку.' : error.message;
+  return h('div', { class: 'notice error', role: 'alert' }, h('p', {}, description),
+    error.detail && h('details', {}, h('summary', {}, 'Ответ сервера'), h('p', {}, error.detail)),
+    error.requestId && h('p', {}, 'Идентификатор запроса ', mono(error.requestId)));
+}
+
+export function listDetails(pairs) {
+  return h('dl', { class: 'key-values' }, pairs.map(([key, value]) => h('div', {}, h('dt', {}, key), h('dd', {}, val(value)))));
+}
+
+export function pill(label, tone = 'neutral') {
+  return h('span', { class: `pill ${tone}` }, h('span', { 'aria-hidden': 'true' }), label);
+}
+
+export function metadata(value) {
+  return typeof value === 'object' && value !== null
+    ? h('pre', { class: 'metadata' }, JSON.stringify(value, null, 2))
+    : h('p', { class: 'text-block' }, val(value));
+}
+
+export function safeDownload(href) {
+  if (!href) return null;
+  try {
+    const parsed = new URL(href, location.origin);
+    return parsed.origin === location.origin && ['http:', 'https:'].includes(parsed.protocol) ? parsed.pathname + parsed.search : null;
+  } catch { return null; }
+}
+
+export function disclosure(label, content, { open = false } = {}) {
+  return h('details', { class: 'disclosure', open }, h('summary', {}, label), h('div', { class: 'disclosure-body' }, content));
+}
+
+export async function copy(value, target) {
+  try {
+    await navigator.clipboard.writeText(value);
+    target.textContent = 'Скопировано.';
+  } catch {
+    target.textContent = 'Выделите значение и скопируйте его с клавиатуры.';
+  }
+}
+
+export function mfaKey(details, onDone) {
+  const response = h('small', { role: 'status' });
+  return h('section', { class: 'mfa-key' }, h('h2', {}, 'Настройте двухфакторную защиту'),
+    h('p', {}, 'Добавьте ключ в приложение-аутентификатор. После закрытия значение больше не отображается.'),
+    h('p', { class: 'mfa-value' }, mono(details.totpSecret)),
+    h('div', { class: 'actions' }, button('Скопировать ключ', { onclick: () => copy(details.totpSecret, response) }),
+      button('Ключ сохранён', { tone: 'primary', onclick: onDone })), response);
+}
+
+export async function confirmAction(question, description, actionLabel) {
+  return new Promise((resolve) => {
+    const headingId = 'confirm-heading';
+    const dialog = h('dialog', { class: 'dialog', 'aria-labelledby': headingId },
+      h('form', { method: 'dialog' }, h('h2', { id: headingId }, question), h('p', {}, description),
+        h('div', { class: 'actions' }, h('button', { class: 'button', value: 'cancel', autofocus: true }, 'Отмена'),
+          h('button', { class: 'button danger', value: 'confirm' }, actionLabel))));
+    dialog.addEventListener('close', () => {
+      const confirmed = dialog.returnValue === 'confirm';
+      dialog.remove();
+      resolve(confirmed);
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}

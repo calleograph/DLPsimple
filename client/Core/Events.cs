@@ -1,0 +1,164 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace DLPsimple.Client;
+
+public sealed record ClientEvent(
+    Guid Id, DateTime OccurredAt, string Category, string Source, string? Account,
+    string? Session, string Action, string Result, Dictionary<string, string> Context);
+
+public sealed record ClientPolicy(
+    int Version, bool Enabled, string[]? Categories, string[]? Applications, string? Contact, string? Description)
+{
+    public bool Allows(string category) =>
+        Enabled && Categories?.Contains(category, StringComparer.Ordinal) == true;
+
+    public bool AllowsApplication(string? application) =>
+        application is not null && Applications?.Contains(application, StringComparer.OrdinalIgnoreCase) == true;
+}
+
+public static class WindowsEvents
+{
+    public static ClientEvent? Convert(
+        Guid deviceId, string channel, string provider, int eventId, long recordId, DateTime utc,
+        IReadOnlyDictionary<string, string?> fields, ClientPolicy policy)
+    {
+        if (utc.Kind != DateTimeKind.Utc || recordId <= 0)
+            return null;
+
+        string? Read(string name) => fields.GetValueOrDefault(name);
+
+        var context = new Dictionary<string, string>
+        {
+            ["eventId"] = eventId.ToString(CultureInfo.InvariantCulture),
+            ["recordId"] = recordId.ToString(CultureInfo.InvariantCulture)
+        };
+        string? account = null;
+        string? session = null;
+        string category;
+        string action;
+        string result = "observed";
+        string source;
+
+        if (channel == "Security" && provider == "Microsoft-Windows-Security-Auditing")
+        {
+            account = Sid(Read("SubjectUserSid"));
+            session = LogonId(Read("SubjectLogonId"));
+            source = "windows-security";
+            switch (eventId)
+            {
+                case 4688 when policy.Allows("process"):
+                    var application = ApplicationName(Read("NewProcessName"));
+                    if (!policy.AllowsApplication(application) || application is null)
+                        return null;
+
+                    category = "process";
+                    action = "process-started";
+                    context["application"] = application;
+                    IncludeNumber(context, "processId", Read("NewProcessId"), hex: true);
+                    IncludeNumber(context, "parentProcessId", Read("ProcessId"), hex: true);
+                    break;
+                case 4697 or 4698 or 4702 or 4728 or 4732 or 4756 when policy.Allows("administration"):
+                    category = "administration";
+                    action = eventId switch
+                    {
+                        4697 => "service-installed",
+                        4698 => "scheduled-task-created",
+                        4702 => "scheduled-task-updated",
+                        _ => "group-member-added"
+                    };
+                    if (eventId is 4728 or 4732 or 4756)
+                    {
+                        if (Sid(Read("TargetSid")) is { } group)
+                            context["groupSid"] = group;
+                        if (Sid(Read("MemberSid")) is { } member)
+                            context["memberSid"] = member;
+                    }
+                    break;
+                default:
+                    return null;
+            }
+        }
+        else if (channel == "Security" && provider == "Microsoft-Windows-Eventlog" &&
+                 eventId == 1102 && policy.Allows("administration"))
+        {
+            account = Sid(Read("SubjectUserSid"));
+            session = LogonId(Read("SubjectLogonId"));
+            category = "administration";
+            action = "audit-log-cleared";
+            source = "windows-security";
+        }
+        else if (eventId == 4104 && policy.Allows("powershell") &&
+                 ((channel == "Microsoft-Windows-PowerShell/Operational" && provider == "Microsoft-Windows-PowerShell") ||
+                  (channel == "PowerShellCore/Operational" && provider == "PowerShellCore")))
+        {
+            category = "powershell";
+            action = "script-block-processed";
+            source = channel == "PowerShellCore/Operational" ? "powershell-7" : "windows-powershell";
+            account = Sid(Read("UserID"));
+            if (Guid.TryParse(Read("ScriptBlockId"), out var block))
+                context["scriptBlockId"] = block.ToString("D");
+            IncludeNumber(context, "messageNumber", Read("MessageNumber"));
+            IncludeNumber(context, "messageTotal", Read("MessageTotal"));
+        }
+        else
+        {
+            return null;
+        }
+
+        // Log resets can reuse the record number. Timestamp and provider keep the replay identifier stable.
+        var key = FormattableString.Invariant($"{deviceId:N}|{channel}|{provider}|{eventId}|{recordId}|{utc.Ticks}");
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
+        return new ClientEvent(new Guid(hash.AsSpan(0, 16)), utc, category, source, account, session, action, result, context);
+    }
+
+    private static void IncludeNumber(Dictionary<string, string> context, string field, string? value, bool hex = false)
+    {
+        if (value is null)
+            return;
+
+        var style = NumberStyles.None;
+        if (hex && value.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            value = value[2..];
+            style = NumberStyles.AllowHexSpecifier;
+        }
+
+        if (uint.TryParse(value, style, CultureInfo.InvariantCulture, out var number))
+            context[field] = number.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static string? Sid(string? value) =>
+        value is { Length: > 4 and <= 184 } &&
+        value.StartsWith("S-1-", StringComparison.Ordinal) &&
+        value[4..].Split('-').All(part => part.Length > 0 && part.All(char.IsAsciiDigit))
+            ? value
+            : null;
+
+    private static string? LogonId(string? value)
+    {
+        if (value is null)
+            return null;
+        if (value.StartsWith("0x", StringComparison.OrdinalIgnoreCase) &&
+            ulong.TryParse(value[2..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var hexadecimal))
+            return hexadecimal.ToString("x", CultureInfo.InvariantCulture).Insert(0, "0x");
+
+        return ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var numeric)
+            ? numeric.ToString("x", CultureInfo.InvariantCulture).Insert(0, "0x")
+            : null;
+    }
+
+    public static string? ApplicationName(string? path)
+    {
+        if (path is null)
+            return null;
+
+        var name = path[(Math.Max(path.LastIndexOf('\\'), path.LastIndexOf('/')) + 1)..];
+        if (name.Length is < 5 or > 100 || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
+            !name.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or '-' or ' '))
+            return null;
+
+        return name.ToLowerInvariant();
+    }
+}

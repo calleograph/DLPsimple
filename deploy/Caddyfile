@@ -1,0 +1,12 @@
+{
+	admin off
+	auto_https off
+	servers {
+		protocols h1 h2
+	}
+}
+
+https://{$DLP_HOST}:8443 {
+	tls /run/secrets/tls_cert /run/secrets/tls_key
+	reverse_proxy 127.0.0.1:8080
+}

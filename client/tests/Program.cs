@@ -1,0 +1,113 @@
+using System.Text.Json;
+using System.Text;
+using DLPsimple.Client;
+
+var timestamp = new DateTime(2026, 12, 7, 9, 0, 0, DateTimeKind.Utc);
+var deviceId = Guid.Parse("174ac79e-6b58-462b-b410-1dc85f93c52a");
+var policy = new ClientPolicy(2, true, ["process", "powershell", "administration"], ["notepad.exe"], null, null);
+var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+const string secret = "SYNTHETIC_SECRET_FROM_SCRIPT";
+
+var fields = new Dictionary<string, string?>
+{
+    ["SubjectUserSid"] = "S-1-5-21-1-2-3-1000",
+    ["SubjectLogonId"] = "0x137",
+    ["NewProcessName"] = "C:\\Windows\\Notepad.exe",
+    ["NewProcessId"] = "0x490",
+    ["ProcessId"] = "104",
+    ["CommandLine"] = secret,
+    ["OtherField"] = secret
+};
+var process = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4688, 41, timestamp, fields, policy);
+Require(process is { Category: "process", Session: "0x137" }, "allowed process was not converted");
+Require(process!.Context["application"] == "notepad.exe" && process.Context["processId"] == "1168" &&
+    process.Context["parentProcessId"] == "104", "process details were normalized incorrectly");
+var payload = JsonSerializer.Serialize(process, options);
+Require(!payload.Contains(secret) && !payload.Contains("Windows\\\\Notepad") && payload.Contains("2026-12-07T09:00:00Z"),
+    "non-allowed field or non-UTC timestamp in the upload");
+
+var retry = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4688, 41, timestamp, fields, policy);
+Require(retry?.Id == process.Id, "replay changes identity");
+var otherDevice = WindowsEvents.Convert(Guid.NewGuid(), "Security", "Microsoft-Windows-Security-Auditing", 4688, 41, timestamp, fields, policy);
+Require(otherDevice is not null && otherDevice.Id != process.Id, "record ID collides between devices");
+var afterReset = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4688, 41, timestamp.AddSeconds(1), fields, policy);
+Require(afterReset is not null && afterReset.Id != process.Id, "log record reuse changed no identity");
+
+var unwanted = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4688, 50, timestamp, fields,
+    policy with { Applications = ["powershell.exe"] });
+Require(unwanted is null, "unlisted application was captured");
+Require(WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4688, 50, timestamp, fields,
+    policy with { Enabled = false }) is null, "disabled policy captured a process");
+Require(WindowsEvents.Convert(deviceId, "Security", "Wrong-Provider", 4688, 51, timestamp, fields, policy) is null,
+    "unexpected provider was accepted");
+
+var powershell = new Dictionary<string, string?>
+{
+    ["UserID"] = "S-1-5-21-1-2-3-1000",
+    ["ScriptBlockId"] = "e9bf9f30-42fe-433a-a855-81c99ee12097",
+    ["MessageNumber"] = "1",
+    ["MessageTotal"] = "2",
+    ["ScriptBlockText"] = secret,
+    ["Message"] = secret,
+    ["Path"] = secret
+};
+var script = WindowsEvents.Convert(deviceId, "PowerShellCore/Operational", "PowerShellCore", 4104, 54, timestamp, powershell, policy);
+Require(script is { Account: "S-1-5-21-1-2-3-1000", Source: "powershell-7", Action: "script-block-processed" } &&
+    script.Context.Count == 5 && !JsonSerializer.Serialize(script, options).Contains(secret), "PowerShell payload was unsafe");
+
+var adminFields = new Dictionary<string, string?>
+{
+    ["SubjectUserSid"] = "S-1-5-21-1-2-3-1000",
+    ["SubjectLogonId"] = "311",
+    ["TargetSid"] = "S-1-5-21-1-2-3-2000",
+    ["MemberSid"] = "malformed",
+    ["TaskContent"] = secret
+};
+var group = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4728, 42, timestamp, adminFields, policy);
+Require(group is { Session: "0x137", Action: "group-member-added" } &&
+    group.Context.ContainsKey("groupSid") && !group.Context.ContainsKey("memberSid"), "incorrect group SID allowlist");
+var clear = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Eventlog", 1102, 1, timestamp, adminFields, policy);
+Require(clear is { Account: "S-1-5-21-1-2-3-1000", Action: "audit-log-cleared" }, "audit clearing account missing");
+
+Console.WriteLine("DLPsimple Client: synthetic allowlists, deterministic replay IDs, and serialization passed.");
+
+if (OperatingSystem.IsWindows())
+{
+    var path = Path.Combine(Path.GetTempPath(), "DLPsimple-test-" + Guid.NewGuid().ToString("N"));
+    try
+    {
+        var spool = new Storage(path);
+        spool.WriteState("registration", new Enrollment(deviceId, secret));
+        Require(!Encoding.UTF8.GetString(File.ReadAllBytes(Path.Combine(path, "registration"))).Contains(secret),
+            "plaintext test registration token was persisted");
+        Require(spool.Add(process) && spool.Add(process) && spool.Count == 1, "duplicate queue entry was created");
+
+        spool = new Storage(path);
+        Require(spool.ReadState<Enrollment>("registration")?.DeviceToken == secret,
+            "registration did not survive re-open");
+        var pending = spool.Peek(50);
+        Require(pending.Count == 1 && pending[0].Event.Id == process.Id, "unacknowledged event was lost");
+        spool.Acknowledge(pending);
+        Require(new Storage(path).Count == 0, "queue acknowledgement did not survive re-open");
+
+        File.WriteAllText(Path.Combine(path, "queue", "corrupt.event"), "invalid test entry");
+        spool = new Storage(path);
+        Require(spool.Peek(50).Count == 0 && spool.Count == 0 && spool.HasQuarantinedEvents,
+            "corrupt event was not isolated");
+        Console.WriteLine("DLPsimple Client: Windows DPAPI, durable queue replay, acknowledgement, and quarantine passed.");
+    }
+    finally
+    {
+        Directory.Delete(path, recursive: true);
+    }
+}
+else if (args.Contains("--require-windows"))
+{
+    throw new PlatformNotSupportedException("Windows DPAPI smoke tests require Windows.");
+}
+
+static void Require(bool expected, string message)
+{
+    if (!expected)
+        throw new InvalidOperationException(message);
+}

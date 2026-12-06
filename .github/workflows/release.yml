@@ -1,0 +1,191 @@
+name: Signed release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag, for example v0.1.0
+        required: true
+        type: string
+      windows_signing:
+        description: Windows Authenticode signing mode
+        required: true
+        type: choice
+        default: unsigned
+        options:
+          - unsigned
+          - test-authenticode
+          - production-authenticode
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Validate release tag and VERSION
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.tag.outputs.commit }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          WINDOWS_SIGNING: ${{ inputs.windows_signing }}
+        shell: bash
+        run: |
+          [[ "${GITHUB_REPOSITORY,,}" == calleograph/dlpsimple ]]
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$WINDOWS_SIGNING" =~ ^(unsigned|test-authenticode|production-authenticode)$ ]]
+          commit=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          version=$(git show "$commit:VERSION")
+          [[ "$RELEASE_TAG" == "v$version" ]]
+          printf 'commit=%s\nversion=%s\n' "$commit" "$version" >>"$GITHUB_OUTPUT"
+
+  ci:
+    name: Test release commit
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.verify.outputs.commit }}
+      release-artifacts: true
+
+  authenticode:
+    name: Authenticode signing and signed installer smoke
+    if: inputs.windows_signing != 'unsigned'
+    needs: [verify, ci]
+    runs-on: windows-2022
+    environment: production-release
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-publish
+          path: client/artifacts/win-x64
+      - name: Install pinned Inno Setup compiler
+        shell: pwsh
+        run: ./scripts/release/windows-tooling.ps1
+      - name: Sign, package and verify Windows files
+        shell: pwsh
+        env:
+          DLP_WINDOWS_PFX_BASE64: ${{ secrets.DLP_WINDOWS_PFX_BASE64 }}
+          DLP_WINDOWS_PFX_PASSWORD: ${{ secrets.DLP_WINDOWS_PFX_PASSWORD }}
+          DLP_WINDOWS_TIMESTAMP_URL: ${{ vars.DLP_WINDOWS_TIMESTAMP_URL }}
+          WINDOWS_SIGNING: ${{ inputs.windows_signing }}
+        run: ./scripts/release/sign-windows.ps1 -TestOnly:($env:WINDOWS_SIGNING -eq 'test-authenticode')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-installer-signed
+          path: |
+            client/artifacts/installer/DLPsimple-Setup-win-x64.exe
+            client/artifacts/installer/dlpsimple-test-signer.cer
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish reviewed release files and OCI image
+    needs: [verify, ci, authenticode]
+    if: >-
+      ${{ !cancelled() && needs.verify.result == 'success' && needs.ci.result == 'success' &&
+          (needs.authenticode.result == 'success' || (inputs.windows_signing == 'unsigned' && needs.authenticode.result == 'skipped')) }}
+    runs-on: ubuntu-24.04
+    environment: production-release
+    timeout-minutes: 25
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-server-ci
+          path: artifacts/server-ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-client-ci
+          path: artifacts/windows-ci
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.windows_signing != 'unsigned'
+        with:
+          name: windows-installer-signed
+          path: artifacts/windows-signed
+      - name: Check release prerequisites and prepare files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
+          WINDOWS_SIGNING: ${{ inputs.windows_signing }}
+          DLP_RELEASE_SIGNING_KEY_PEM: ${{ secrets.DLP_RELEASE_SIGNING_KEY_PEM }}
+        run: |
+          : "${DLP_RELEASE_SIGNING_KEY_PEM:?Настройте ключ в production-release.}"
+          printf '%s\n' "$DLP_RELEASE_SIGNING_KEY_PEM" |
+            openssl pkey -passin pass: -check -noout >/dev/null
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" == "$RELEASE_COMMIT" ]]
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            printf '%s\n' 'Релиз этого тега уже существует.' >&2
+            exit 1
+          fi
+          mkdir -p artifacts/release
+          cp artifacts/server-ci/server.spdx.json artifacts/windows-ci/windows.spdx.json artifacts/release/
+          if [[ "$WINDOWS_SIGNING" != unsigned ]]; then
+            cp artifacts/windows-signed/DLPsimple-Setup-win-x64.exe artifacts/release/
+          else
+            cp artifacts/windows-ci/DLPsimple-Setup-win-x64.exe artifacts/release/
+          fi
+          if [[ "$WINDOWS_SIGNING" == test-authenticode ]]; then
+            cp artifacts/windows-signed/dlpsimple-test-signer.cer artifacts/release/
+          fi
+      - name: Push the tested Linux image
+        id: image
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_NUMBER: ${{ needs.verify.outputs.version }}
+        run: |
+          image="ghcr.io/calleograph/dlpsimple-server:$VERSION_NUMBER"
+          docker image load --input artifacts/server-ci/server-image.tar.gz
+          docker image tag dlpsimple-server:ci "$image"
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest.Digest}}' | jq -er .)
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'reference=ghcr.io/calleograph/dlpsimple-server@%s\n' "$digest" >>"$GITHUB_OUTPUT"
+      - name: Sign manifest and checksums
+        env:
+          IMAGE_REFERENCE: ${{ steps.image.outputs.reference }}
+          DLP_RELEASE_SIGNING_KEY_PEM: ${{ secrets.DLP_RELEASE_SIGNING_KEY_PEM }}
+        run: scripts/release/create-assets.sh "$IMAGE_REFERENCE" artifacts/release
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
+          WINDOWS_SIGNING: ${{ inputs.windows_signing }}
+        shell: bash
+        run: |
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)" == "$RELEASE_COMMIT" ]]
+          title="DLPsimple $RELEASE_TAG"
+          options=()
+          if [[ "$WINDOWS_SIGNING" == test-authenticode ]]; then
+            title+=" · тестовый выпуск"
+            options+=(--prerelease --notes 'Windows-установщик подписан отдельным самоподписанным тестовым сертификатом без доверенной отметки времени. Использовать на изолированном стенде. Публичный сертификат приложен для проверки.')
+          fi
+          gh release create "$RELEASE_TAG" artifacts/release/* --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "$title" --generate-notes --draft "${options[@]}"
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false

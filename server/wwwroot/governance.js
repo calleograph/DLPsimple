@@ -1,0 +1,175 @@
+import { api, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, id, link, list,
+  listDetails, metadata, mono, panel, pill, severityNames, table, title, val } from './ui.js';
+import { categoryName, commonCategories, deviceGroupForm } from './pages.js';
+
+const sourceTypes = { browser: 'Браузер', wef: 'Windows Event Forwarding', directory: 'Каталог',
+  corporate: 'Корпоративная система', security: 'Система информационной безопасности' };
+const supportedFields = {
+  action: 'Действие', result: 'Результат', source: 'Источник', account: 'Учётная запись', provider: 'Поставщик событий',
+  channel: 'Канал', domain: 'Домен', application: 'Имя приложения', processName: 'Имя процесса',
+  eventId: 'Идентификатор события источника', logonType: 'Тип входа', targetAccount: 'Целевая учётная запись',
+  status: 'Статус', reason: 'Причина', ruleId: 'Идентификатор правила', protocol: 'Протокол',
+  sha256: 'Контрольная сумма SHA-256', policyVersion: 'Версия политики', sourceState: 'Состояние источника',
+  messageText: 'Текст корпоративного сообщения', searchQuery: 'Поисковый запрос корпоративного источника',
+  commandText: 'Текст команды корпоративного источника',
+};
+const modes = { equals: 'Точное совпадение', contains: 'Содержит', regex: 'Регулярное выражение' };
+const statuses = { new: 'Новый', review: 'На рассмотрении', resolved: 'Решён' };
+const severity = { low: 'neutral', medium: 'info', high: 'warn', critical: 'bad' };
+const severityPill = (value) => pill(severityNames[value] || val(value), severity[value]);
+
+export async function sources(main, { refresh }) {
+  const items = list(await api('/sources'));
+  const feedback = h('div', { role: 'status' });
+  const create = form([field('Название источника', 'name', { required: true, maxlength: 120 }),
+    field('Тип источника', 'kind', { choices: sourceTypes, required: true })], 'Зарегистрировать источник', async (values) => {
+    const result = await api('/sources', { method: 'POST', body: Object.fromEntries(values) });
+    const copied = h('small', { role: 'status' });
+    create.replaceWith(h('section', { class: 'mfa-key' }, h('h3', {}, 'Данные зарегистрированного источника'),
+      h('p', {}, 'Сохраните ключ в защищённом месте. После закрытия значение больше не отображается.'),
+      listDetails([['Идентификатор', mono(result.deviceId)], ['Ключ доступа', h('span', { class: 'mfa-value' }, mono(result.deviceToken))]]),
+      h('div', { class: 'actions' }, button('Скопировать ключ', { onclick: () => copy(result.deviceToken, copied) }),
+        button('Ключ сохранён', { tone: 'primary', onclick: refresh })), copied));
+    main.querySelector('.mfa-key button').focus();
+  });
+  const rows = items.map((item) => {
+    const name = item.name || item.hostname || item.id;
+    const kind = item.sourceKind || item.kind || item.sourceStatus?.kind;
+    const lastContact = item.lastSeen === item.registeredAt ? null : item.lastSeen;
+    const revoke = !item.revoked && button('Отозвать', { tone: 'danger-text', onclick: async () => {
+      if (!await confirmAction('Отозвать источник?', `${name} больше не сможет отправлять события.`, 'Отозвать источник')) return;
+      try { await api(`/devices/${id(item.id)}/revoke`, { method: 'POST' }); await refresh(); }
+      catch (error) { feedback.replaceChildren(errorMessage(error)); }
+    } });
+    return [h('strong', {}, name), sourceTypes[kind] || val(kind), mono(item.id), date(lastContact),
+      pill(item.revoked ? 'Отозван' : 'Зарегистрирован', item.revoked ? 'bad' : 'good'),
+      disclosure('Сведения', [item.sourceStatus && metadata(item.sourceStatus), !item.revoked && deviceGroupForm(item, refresh), revoke])];
+  });
+  main.replaceChildren(title('Источники аудита', 'Зарегистрируйте внешнюю систему для передачи разрешённых событий.'), feedback,
+    disclosure('Новый источник', create), panel('Подключения', table('Источники аудита',
+      ['Название', 'Тип', 'Идентификатор', 'Последняя активность', 'Статус', 'Управление'], rows,
+      'Источники ещё не зарегистрированы.')));
+}
+
+function ruleCondition() {
+  return h('div', { class: 'rule-condition' }, field('Поле', 'field', { choices: supportedFields, required: true }),
+    field('Сравнение', 'mode', { choices: modes, value: 'contains' }),
+    field('Значение или шаблон', 'pattern', { required: true, maxlength: 256 }));
+}
+
+export async function rules(main, { refresh }) {
+  const items = list(await api('/rules'));
+  const feedback = h('div', { role: 'status' });
+  const extra = h('div', { class: 'stack' });
+  const add = button('Добавить условие', { symbol: 'plus', onclick: () => {
+    const remove = button('Убрать условие', { tone: 'quiet', onclick: () => {
+      group.remove();
+      add.disabled = false;
+      add.focus();
+    } });
+    const group = h('fieldset', { class: 'rule-group' }, h('legend', {}, 'Дополнительное условие'), ruleCondition(), remove);
+    extra.append(group);
+    group.querySelector('select').focus();
+    add.disabled = extra.children.length >= 7;
+  } });
+  const create = form([field('Название правила', 'label', { maxlength: 120, required: true }),
+    h('div', { class: 'field-row' }, field('Категория', 'category', { choices: { '': 'Все категории', ...commonCategories } }),
+      field('Критичность', 'severity', { choices: severityNames, value: 'medium' })),
+    h('fieldset', { class: 'rule-group' }, h('legend', {}, 'Основное условие'), ruleCondition()), extra,
+    h('div', { class: 'actions' }, add)], 'Создать правило', async (values) => {
+    const fields = values.getAll('field');
+    const comparisons = values.getAll('mode');
+    const patterns = values.getAll('pattern');
+    const [first, ...conditions] = fields.map((fieldName, index) => ({ field: fieldName, mode: comparisons[index], pattern: patterns[index] }));
+    await api('/rules', { method: 'POST', body: { ...first, conditions, label: values.get('label'), category: values.get('category'), severity: values.get('severity') } });
+    await refresh();
+  });
+  const rows = items.map((item) => {
+    const conditions = [item, ...list(item.conditions)].map((clause) => h('li', {}, `${supportedFields[clause.field] || clause.field} · ${modes[clause.mode]} · `, mono(clause.pattern)));
+    const disable = item.enabled && button('Отключить', { tone: 'danger-text', onclick: async () => {
+      if (!await confirmAction('Отключить правило?', `Новые события больше не будут проверяться правилом «${item.label}».`, 'Отключить правило')) return;
+      try { await api(`/rules/${id(item.id)}/disable`, { method: 'POST' }); await refresh(); }
+      catch (error) { feedback.replaceChildren(errorMessage(error)); }
+    } });
+    return [h('strong', {}, item.label), item.category ? categoryName(item.category) : 'Все категории', severityPill(item.severity),
+      pill(item.enabled ? 'Включено' : 'Выключено', item.enabled ? 'good' : 'neutral'), disclosure('Условия', [h('ul', { class: 'condition-list' }, conditions), disable])];
+  });
+  main.replaceChildren(title('Правила анализа', 'Инцидент возникает, когда событие соответствует всем условиям правила.'), feedback,
+    disclosure('Новое правило', create), panel('Условия выявления', table('Правила анализа',
+      ['Правило', 'Категория', 'Критичность', 'Статус', 'Настройка'], rows, 'Правила ещё не созданы.')));
+}
+
+export async function incidents(main, { refresh }) {
+  const items = list(await api('/incidents'));
+  const rows = items.map((item) => [date(item.createdAt), h('div', { class: 'cell-stack' }, h('strong', {}, val(item.label)), h('small', {}, val(item.action))),
+    severityPill(item.severity), pill(statuses[item.status] || val(item.status), item.status === 'resolved' ? 'good' : 'info'),
+    disclosure('Открыть', [listDetails([['Событие', mono(item.eventId)], ['Устройство', mono(item.deviceId)]]),
+      link('Хронология устройства', `#events?deviceId=${id(item.deviceId)}`, { tone: 'quiet', symbol: 'arrow' }),
+      form([field('Статус', 'status', { choices: statuses, value: item.status })], 'Сохранить статус', async (values) => {
+        await api(`/incidents/${id(item.id)}/status`, { method: 'POST', body: Object.fromEntries(values) });
+        await refresh();
+      })])]);
+  main.replaceChildren(title('Инциденты', 'Срабатывания правил на поступивших событиях.', button('Обновить', { symbol: 'refresh', onclick: refresh })),
+    panel('Срабатывания', table('Инциденты', ['Создан', 'Правило и событие', 'Критичность', 'Статус', 'Управление'], rows, 'Срабатываний правил пока нет.')));
+}
+
+const integrationTypes = { ldaps: 'Каталог AD / LDAPS', smtp: 'SMTP с STARTTLS', exchange: 'HTTPS-интерфейс Exchange',
+  syslog: 'Syslog по TLS', s3: 'S3-совместимое хранилище', ollama: 'Локальный API Ollama' };
+const schemes = { ldaps: 'ldaps', smtp: 'smtp', syslog: 'tls' };
+const integrationStatus = (value) => value === 'ok' ? pill('Связь подтверждена', 'good')
+  : value === 'error' ? pill('Ошибка проверки', 'bad') : pill('Не проверено');
+
+export async function integrations(main, { refresh }) {
+  const items = list(await api('/integrations'));
+  const liveFeedback = h('div', { role: 'status' });
+  const kindControl = field('Тип интеграции', 'kind', { choices: integrationTypes });
+  const parameters = h('div', { class: 'stack' });
+  const renderParameters = () => {
+    const kind = kindControl.querySelector('select').value;
+    const scheme = schemes[kind] || 'https';
+    const identity = kind !== 'syslog';
+    const needAuth = ['ldaps', 's3'].includes(kind);
+    parameters.replaceChildren(field('Адрес службы', 'endpoint', { type: 'url', required: true, maxlength: 800, placeholder: `${scheme}://server.example.org`,
+      hint: `Схема подключения ${scheme}://.` }), ...(identity ? [h('div', { class: 'field-row' },
+      field(kind === 's3' ? 'Ключ доступа' : 'Учётная запись', 'username', { required: needAuth, maxlength: 512, autocomplete: 'off' }),
+      field(kind === 's3' ? 'Секретный ключ' : 'Пароль или секрет', 'password', { type: 'password', required: needAuth, maxlength: 512, autocomplete: 'new-password' }))] : []),
+    ...(kind === 'ldaps' ? [field('Базовый DN', 'scope', { placeholder: 'DC=example,DC=org', maxlength: 512 })] : []),
+    ...(kind === 'smtp' ? [h('div', { class: 'field-row' }, field('Отправитель тестового письма', 'scope', { type: 'email', required: true, maxlength: 512 }),
+      field('Получатель тестового письма', 'target', { type: 'email', required: true, maxlength: 512 }))] : []),
+    ...(kind === 's3' ? [h('div', { class: 'field-row' }, field('Бакет', 'scope', { required: true, maxlength: 512 }),
+      field('Ключ тестового объекта', 'target', { maxlength: 512 }))] : []));
+  };
+  kindControl.addEventListener('change', renderParameters);
+  renderParameters();
+  const create = form([field('Название интеграции', 'name', { required: true, maxlength: 128 }), kindControl, parameters],
+    'Добавить интеграцию', async (values) => {
+      await api('/integrations', { method: 'POST', body: Object.fromEntries(values) });
+      await refresh();
+    });
+  const rows = items.map((item) => {
+    const status = h('span', {}, integrationStatus(item.status));
+    const tested = h('span', {}, date(item.testedAt));
+    const check = button('Проверить', { onclick: async (event) => {
+      const control = event.currentTarget;
+      if (['smtp', 'syslog'].includes(item.kind) && !await confirmAction('Проверить подключение?', item.kind === 'smtp'
+        ? 'Сервер отправит тестовое письмо указанному получателю.' : 'Сервер отправит синтетическое сообщение в Syslog.', 'Выполнить проверку')) return;
+      control.disabled = true;
+      try {
+        const result = await api(`/integrations/${id(item.id)}/test`, { method: 'POST' });
+        status.replaceChildren(integrationStatus(result.status));
+        tested.textContent = date(new Date());
+        liveFeedback.replaceChildren(h('p', { class: `notice ${result.status === 'ok' ? 'success' : 'error'}` }, item.name, '. ', result.message));
+      } catch (error) { liveFeedback.replaceChildren(errorMessage(error)); }
+      finally { control.disabled = false; }
+    } });
+    const remove = button('Удалить', { tone: 'danger-text', onclick: async () => {
+      if (!await confirmAction('Удалить интеграцию?', `Настройки «${item.name}» будут удалены.`, 'Удалить интеграцию')) return;
+      try { await api(`/integrations/${id(item.id)}`, { method: 'DELETE' }); await refresh(); }
+      catch (error) { liveFeedback.replaceChildren(errorMessage(error)); }
+    } });
+    return [h('strong', {}, item.name), integrationTypes[item.kind], mono(item.endpoint), status, tested, h('div', { class: 'actions' }, check, remove)];
+  });
+  main.replaceChildren(title('Интеграции', 'Проверка подключения и учётных данных внешних служб.'), liveFeedback,
+    disclosure('Новая интеграция', create), panel('Подключения', table('Интеграции', ['Название', 'Тип', 'Адрес', 'Состояние', 'Проверено', 'Управление'], rows,
+      'Интеграции ещё не настроены.')));
+}
