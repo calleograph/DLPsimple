@@ -37,15 +37,22 @@ internal static class TransportSmoke
         var deviceId = Guid.NewGuid();
         const int version = 7;
 
+        using var caKey = RSA.Create(2048);
+        var authority = new CertificateRequest("CN=DLPsimple HTTPS smoke CA", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        authority.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
+        authority.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        var now = DateTimeOffset.UtcNow;
+        using var rootCertificate = authority.CreateSelfSigned(now.AddMinutes(-2), now.AddMinutes(10));
         using var key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=DLPsimple HTTPS smoke fixture", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         var names = new SubjectAlternativeNameBuilder();
         names.AddIpAddress(IPAddress.Loopback);
         request.CertificateExtensions.Add(names.Build());
         request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
-        using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(10));
-        using var publicCertificate = X509CertificateLoader.LoadCertificate(certificate.RawData);
+        using var issued = request.Create(rootCertificate, now.AddMinutes(-1), now.AddMinutes(5), RandomNumberGenerator.GetBytes(16));
+        using var certificate = issued.CopyWithPrivateKey(key);
+        using var publicRootCertificate = X509CertificateLoader.LoadCertificate(rootCertificate.RawData);
         using var root = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
         root.Open(OpenFlags.ReadWrite);
 
@@ -53,10 +60,18 @@ internal static class TransportSmoke
         var configured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var heartbeat = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var unexpectedUpload = 0;
+        var enrollmentRequests = 0;
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate)));
         await using var api = builder.Build();
+        api.Use(async (http, next) =>
+        {
+            if (http.Request.Path == "/api/v1/enroll")
+                Interlocked.Increment(ref enrollmentRequests);
+            await next();
+        });
+        api.MapGet("/healthz", () => Results.NoContent());
         api.MapPost("/api/v1/enroll", (EnrollRequest enrollment) =>
         {
             if (enrollment.Token != token || string.IsNullOrWhiteSpace(enrollment.Hostname) ||
@@ -92,10 +107,19 @@ internal static class TransportSmoke
         });
 
         await api.StartAsync();
-        root.Add(publicCertificate);
+        root.Add(publicRootCertificate);
         try
         {
-            File.WriteAllText(config, JsonSerializer.Serialize(new { serverUrl = new Uri(api.Urls.Single()).AbsoluteUri }));
+            var origin = new Uri(api.Urls.Single());
+            using (var probe = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false })
+                   { Timeout = TimeSpan.FromSeconds(10) })
+            using (var response = await probe.GetAsync(new Uri(origin, "/healthz")))
+            {
+                if (response.StatusCode != HttpStatusCode.NoContent)
+                    throw new InvalidOperationException("The default .NET HTTPS health probe received an unexpected status.");
+            }
+
+            File.WriteAllText(config, JsonSerializer.Serialize(new { serverUrl = origin.AbsoluteUri }));
             Directory.CreateDirectory(profile);
             WriteToken(profile, token);
             using var running = Process.Start(new ProcessStartInfo(Path.GetFullPath(executable)) { UseShellExecute = false })
@@ -111,12 +135,12 @@ internal static class TransportSmoke
                 catch (TimeoutException)
                 {
                     throw new InvalidOperationException(
-                        $"Installed-client smoke timed out. Enrolled={enrolled.Task.IsCompleted}, policyRequested={configured.Task.IsCompleted}.");
+                        $"Installed-client smoke timed out. {Status(profile, running)}");
                 }
                 if (completed != heartbeat.Task || running.HasExited || Volatile.Read(ref unexpectedUpload) != 0 ||
                     !File.Exists(Path.Combine(profile, "registration")) ||
                     File.Exists(Path.Combine(profile, "enroll.token")) || File.Exists(Path.Combine(profile, "enroll.pending")))
-                    throw new InvalidOperationException("The installed client did not complete the expected enrollment and heartbeat.");
+                    throw new InvalidOperationException($"The installed client did not complete enrollment and heartbeat. {Status(profile, running)}");
 
                 Console.WriteLine("DLPsimple installed EXE: trusted loopback HTTPS, enrollment, policy, and heartbeat passed without event upload.");
             }
@@ -131,11 +155,18 @@ internal static class TransportSmoke
         }
         finally
         {
-            root.Remove(publicCertificate);
+            root.Remove(publicRootCertificate);
             File.WriteAllBytes(config, savedConfig);
             if (Directory.Exists(profile))
                 Directory.Delete(profile, recursive: true);
         }
+
+        string Status(string directory, Process process) =>
+            $"enrollmentRequests={Volatile.Read(ref enrollmentRequests)}, enrolled={enrolled.Task.IsCompleted}, " +
+            $"policyRequested={configured.Task.IsCompleted}, profileLock={File.Exists(Path.Combine(directory, "profile.lock"))}, " +
+            $"queue={Directory.Exists(Path.Combine(directory, "queue"))}, token={File.Exists(Path.Combine(directory, "enroll.token"))}, " +
+            $"pending={File.Exists(Path.Combine(directory, "enroll.pending"))}, persisted={File.Exists(Path.Combine(directory, "registration"))}, " +
+            $"processRunning={!process.HasExited}.";
     }
 
     private static void WriteToken(string profile, string token)
@@ -150,5 +181,9 @@ internal static class TransportSmoke
         permissions.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl, AccessControlType.Allow));
         file.SetAccessControl(permissions);
         File.WriteAllText(file.FullName, token);
+        var invitation = new EnrollmentFile(profile, sid.Value);
+        if (invitation.Claim() != token)
+            throw new InvalidOperationException("The synthetic token file failed the production ACL preflight.");
+        File.Move(Path.Combine(profile, "enroll.pending"), file.FullName);
     }
 }

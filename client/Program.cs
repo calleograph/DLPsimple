@@ -59,6 +59,7 @@ internal sealed class AgentContext : ApplicationContext
     private RegisteredClient? registeredClient;
     private RegisteredClient? pendingRegistration;
     private CachedPolicy? cachedPolicy;
+    private Uri? configuredOrigin;
     private Dictionary<string, string> sourceStatus = [];
     private bool syncing;
     private bool registering;
@@ -76,6 +77,7 @@ internal sealed class AgentContext : ApplicationContext
         this.enrollmentFile = enrollmentFile;
         this.account = account;
         registeredClient = storage.ReadState<RegisteredClient>("registration");
+        configuredOrigin = registeredClient?.Origin;
         cachedPolicy = storage.ReadState<CachedPolicy>("policy");
         collector = new EventCollector(storage, account);
 
@@ -105,20 +107,19 @@ internal sealed class AgentContext : ApplicationContext
 
         sampleTimer = new System.Windows.Forms.Timer { Interval = 2000, Enabled = true };
         sampleTimer.Tick += (_, _) => session.Observe(ActivePolicy);
-        syncTimer = new System.Windows.Forms.Timer { Interval = Random.Shared.Next(14000, 17000), Enabled = true };
-        syncTimer.Tick += async (_, _) => await SyncAsync();
-        Application.Idle += InitialSync;
+        var syncInterval = Random.Shared.Next(14000, 17000);
+        syncTimer = new System.Windows.Forms.Timer { Interval = 1 };
+        syncTimer.Tick += async (_, _) =>
+        {
+            syncTimer.Interval = syncInterval;
+            await SyncAsync();
+        };
+        syncTimer.Start();
     }
 
     private ClientPolicy? ActivePolicy => serverMatches && !credentialRejected && cachedPolicy is { } cached &&
         cached.DeviceId == registeredClient?.Credentials.DeviceId &&
         DateTime.UtcNow - cached.ReceivedAt < TimeSpan.FromHours(24) ? cached.Policy : null;
-
-    private async void InitialSync(object? sender, EventArgs args)
-    {
-        Application.Idle -= InitialSync;
-        await SyncAsync();
-    }
 
     private async Task SyncAsync()
     {
@@ -235,6 +236,7 @@ internal sealed class AgentContext : ApplicationContext
         try
         {
             var origin = Server.ReadAddress();
+            configuredOrigin = origin;
             serverMatches = registeredClient is not null && registeredClient.Origin == origin;
             fault = registeredClient is not null && !serverMatches ? "server-origin-changed" : null;
             return origin;
@@ -471,6 +473,7 @@ internal sealed class AgentContext : ApplicationContext
             sourceStatus.Select(item => item.Key + ": " + item.Value));
         MessageBox.Show(
             $"{display}\nУстройство: {registeredClient?.Credentials.DeviceId.ToString() ?? "не зарегистрировано"}\n" +
+            $"Версия клиента: {Program.Version}\nСервер: {configuredOrigin?.GetLeftPart(UriPartial.Authority) ?? "—"}\n" +
             $"Политика: {policy?.Version.ToString(CultureInfo.InvariantCulture) ?? "—"}\n" +
             $"Категории: {string.Join(", ", policy?.Categories ?? [])}\nВ очереди: {storage.Count}\n" +
             $"Состояние: {QueueState ?? "—"}\n{channels}\n\n" +
@@ -495,7 +498,6 @@ internal sealed class AgentContext : ApplicationContext
     {
         if (disposing)
         {
-            Application.Idle -= InitialSync;
             sampleTimer.Dispose();
             syncTimer.Dispose();
             session.Dispose();
