@@ -116,6 +116,8 @@ internal static class WindowsRolloutSmoke
             {
                 UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true
             };
+            // dotnet is a child of pwsh in CI. Let Windows PowerShell resolve its own system modules.
+            start.Environment.Remove("PSModulePath");
             foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-File", sync })
                 start.ArgumentList.Add(argument);
             using var running = Process.Start(start) ?? throw new InvalidOperationException("Windows PowerShell 5.1 could not start.");
