@@ -1,6 +1,7 @@
 import { api, button, errorMessage, field, form, h, icon, mfaKey, roleNames, root } from './ui.js';
-import { overview, devices, events, policies, diagnostics, audits, users, settings, releases, operations } from './pages.js';
+import { overview, events, policies, diagnostics, audits, users, settings, operations } from './pages.js';
 import { cases } from './cases.js';
+import { devices, releases, software } from './fleet.js';
 import { incidents, integrations, rules, sources } from './governance.js';
 
 const routes = [
@@ -12,6 +13,7 @@ const routes = [
   ]],
   ['Управление', [
     ['policies', 'Политики', policies, 'настройки сбора исключения'],
+    ['software', 'Приложения Windows', software, 'инвентаризация установленное ПО версии'],
     ['rules', 'Правила анализа', rules, 'события шаблоны контент условия'],
     ['sources', 'Источники аудита', sources, 'интеграции события корпоративные системы'],
     ['integrations', 'Интеграции', integrations, 'ldaps почта smtp exchange syslog siem s3 ollama'],
@@ -26,7 +28,7 @@ const routes = [
   ]],
 ];
 
-const adminOnly = ['devices', 'policies', 'settings', 'releases', 'diagnostics', 'operations', 'rules', 'sources', 'integrations'];
+const adminOnly = ['devices', 'policies', 'software', 'settings', 'releases', 'diagnostics', 'operations', 'rules', 'sources', 'integrations'];
 const ownerOnly = ['users', 'audit'];
 const analystOnly = ['events', 'cases', 'incidents'];
 const canManage = (role) => role === 'admin' || role === 'owner';
@@ -42,24 +44,26 @@ function available(key) {
 
 const nav = () => routes.map(([group, entries]) => [group, entries.filter(([key]) => available(key))]);
 
-function setTheme() {
-  let preference;
-  try { preference = localStorage.getItem('dlp-theme'); } catch { /* Defaults follow the browser. */ }
-  document.documentElement.dataset.theme = preference || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-}
-setTheme();
+const themeNames = { glass: 'Стекло', light: 'Светлая', dark: 'Тёмная', system: 'Как в системе' };
+const systemTheme = matchMedia('(prefers-color-scheme: dark)');
+let theme = 'glass';
+try {
+  const savedTheme = localStorage.getItem('dlp-theme');
+  if (Object.hasOwn(themeNames, savedTheme)) theme = savedTheme;
+} catch { /* Use the default theme if storage is unavailable. */ }
 
-function themeButton() {
-  const light = document.documentElement.dataset.theme === 'light';
-  const label = light ? 'Включить тёмную тему' : 'Включить светлую тему';
-  return h('button', { type: 'button', class: 'icon-button', title: label, 'aria-label': label, onclick: (event) => {
-    const next = light ? 'dark' : 'light';
-    document.documentElement.dataset.theme = next;
-    try { localStorage.setItem('dlp-theme', next); } catch { /* Theme remains available for the current page. */ }
-    const updated = themeButton();
-    event.currentTarget.replaceWith(updated);
-    updated.focus();
-  } }, icon(light ? 'moon' : 'sun', 18));
+function renderTheme() {
+  document.documentElement.dataset.theme = theme === 'system' ? (systemTheme.matches ? 'dark' : 'light') : theme;
+}
+renderTheme();
+systemTheme.addEventListener('change', renderTheme);
+
+function themeControl() {
+  return h('select', { class: 'theme-control', 'aria-label': 'Тема оформления', onchange: event => {
+    theme = event.currentTarget.value;
+    renderTheme();
+    try { localStorage.setItem('dlp-theme', theme); } catch { /* Keep the choice for the current page. */ }
+  } }, Object.entries(themeNames).map(([key, name]) => h('option', { value: key, selected: key === theme }, name)));
 }
 
 function brand() {
@@ -72,7 +76,7 @@ function showAuth(startup, username) {
     h('aside', { class: 'auth-rail' }, brand(), h('div', { class: 'auth-identification' },
       h('p', { class: 'auth-title' }, 'Мониторинг и расследования'),
       h('p', {}, 'Хронология событий и материалы расследований в корпоративном контуре.'))),
-    h('div', { class: 'auth-content' }, h('div', { class: 'auth-tools' }, themeButton()),
+    h('div', { class: 'auth-content' }, h('div', { class: 'auth-tools' }, themeControl()),
       h('div', { class: 'auth-form' })));
   root.replaceChildren(workspace);
   const body = workspace.querySelector('.auth-form');
@@ -82,7 +86,7 @@ function showAuth(startup, username) {
     hint: 'Ключ выдаётся при установке сервера.' }), field('Название организации', 'organization', { required: true, maxlength: 180 }), ...signInFields]
     : [...signInFields, field('Код аутентификатора', 'code', { required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: 6 })];
   body.append(h('h1', {}, setup ? 'Первичная настройка' : 'Вход в систему'), h('p', { class: 'auth-description' }, setup
-    ? 'Создайте учётную запись владельца сервера.' : startup.organization || 'Войдите под своей корпоративной учётной записью DLPsimple.'),
+    ? 'Создайте учётную запись владельца сервера.' : 'Используйте локальную учётную запись DLPsimple и код из приложения-аутентификатора.'),
   form(fields, setup ? 'Создать учётную запись' : 'Войти', async (data) => {
     const result = await api(setup ? '/setup' : '/login', { method: 'POST', body: Object.fromEntries(data) });
     if (setup) {
@@ -128,15 +132,23 @@ function shell(active) {
       } }, icon('exit', 19))));
   const toggle = h('button', { type: 'button', class: 'icon-button nav-toggle', 'aria-label': 'Меню разделов',
     'aria-controls': 'sidebar', 'aria-expanded': 'false', onclick: () => {
-      toggle.setAttribute('aria-expanded', String(sidebar.classList.toggle('is-open')));
+      const open = sidebar.classList.toggle('is-open');
+      toggle.setAttribute('aria-expanded', String(open));
+      if (open) (sidebar.querySelector('[aria-current]') || sidebar.querySelector('.nav-link')).focus();
     } }, icon('menu'));
+  sidebar.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !sidebar.classList.contains('is-open')) return;
+    sidebar.classList.remove('is-open');
+    toggle.setAttribute('aria-expanded', 'false');
+    toggle.focus();
+  });
   const main = h('main', { class: 'workspace', id: 'workspace', tabindex: '-1', 'aria-busy': 'true' },
     h('div', { class: 'loading', role: 'status' }, h('span', {}, 'Загрузка раздела…')));
   const sectionName = routes.flatMap(([, entries]) => entries).find(([key]) => key === active)?.[1];
   const toolbar = h('header', { class: 'toolbar' }, toggle,
     h('span', { class: 'toolbar-organization', title: session.organization }, session.organization || 'DLPsimple'),
     h('span', { class: 'toolbar-divider', 'aria-hidden': 'true' }), h('span', { class: 'toolbar-section' }, sectionName),
-    h('div', { class: 'toolbar-tools' }, button('Поиск', { tone: 'quiet', symbol: 'search', onclick: searchNav }), themeButton()));
+    h('div', { class: 'toolbar-tools' }, button('Поиск', { tone: 'quiet', symbol: 'search', onclick: searchNav }), themeControl()));
   root.replaceChildren(h('div', { class: 'layout' }, sidebar, h('div', { class: 'main-frame' }, toolbar, main)));
   return main;
 }
@@ -145,7 +157,17 @@ async function display({ focus = false } = {}) {
   if (!session?.authenticated) return;
   const [route, encoded] = location.hash.slice(1).split('?')[0].split('/');
   const entries = routes.flatMap(([, elements]) => elements);
-  const matching = entries.find(([key]) => key === route && available(key)) || entries[0];
+  const matching = route ? entries.find(([key]) => key === route) : entries[0];
+  if (!matching || !available(matching[0])) {
+    ++revision;
+    const main = shell();
+    main.removeAttribute('aria-busy');
+    main.replaceChildren(h('h1', { tabindex: '-1' }, matching ? 'Нет доступа к разделу' : 'Раздел не найден'),
+      h('p', {}, matching ? `Раздел «${matching[1]}» недоступен для текущей роли.` : 'Проверьте ссылку или выберите раздел в меню.'),
+      h('p', {}, h('a', { href: '#overview' }, 'Открыть обзор')));
+    if (focus) main.querySelector('h1').focus();
+    return;
+  }
   const [key, , render] = matching;
   const main = shell(key);
   const localRevision = ++revision;

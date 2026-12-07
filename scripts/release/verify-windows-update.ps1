@@ -64,10 +64,12 @@ try {
     $configHash = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
     Run-Package $releaseInstaller ('0' * 64) $releaseCert.Thumbprint '0.1.0' -ExpectedFailure verify-sha256
     Run-Package $releaseInstaller $releaseHash $oldSigner.Thumbprint '0.1.0' -ExpectedFailure verify-signer
+    Run-Package $oldInstaller $oldHash $oldSigner.Thumbprint '0.1.0' -ExpectedFailure verify-package-version
     Run-Package $releaseInstaller $releaseHash $releaseCert.Thumbprint '0.1.0'
     Run-Package $oldInstaller $oldHash $oldSigner.Thumbprint '0.0.9' -ExpectedFailure select-version
     Run-Package $oldInstaller $oldHash $oldSigner.Thumbprint '0.0.9' -Rollback
-    Run-Package $releaseInstaller $releaseHash $releaseCert.Thumbprint '0.1.0'
+    dotnet run --project client/tests/DLPsimple.Client.Tests.csproj -c Release -- --windows-rollout $releaseInstaller $releaseHash $releaseCert.Thumbprint
+    if ($LASTEXITCODE -ne 0) { throw 'The native Windows rollout smoke failed.' }
     if ($configHash -ne (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash) { throw 'Device configuration changed.' }
     Write-Output 'Central Windows update, downgrade guard, explicit rollback and preserved configuration passed.'
 }

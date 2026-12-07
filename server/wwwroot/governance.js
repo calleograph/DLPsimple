@@ -114,11 +114,12 @@ export async function incidents(main, { refresh }) {
     panel('Срабатывания', table('Инциденты', ['Создан', 'Правило и событие', 'Критичность', 'Статус', 'Управление'], rows, 'Срабатываний правил пока нет.')));
 }
 
-const integrationTypes = { ldaps: 'Каталог AD / LDAPS', smtp: 'SMTP с STARTTLS', exchange: 'HTTPS-интерфейс Exchange',
+const integrationTypes = { ldaps: 'Каталог AD по LDAPS', smtp: 'SMTP с STARTTLS', exchange: 'HTTPS-интерфейс Exchange',
   syslog: 'Syslog по TLS', s3: 'S3-совместимое хранилище', ollama: 'Локальный API Ollama' };
 const schemes = { ldaps: 'ldaps', smtp: 'smtp', syslog: 'tls' };
 const integrationStatus = (value) => value === 'ok' ? pill('Связь подтверждена', 'good')
   : value === 'error' ? pill('Ошибка проверки', 'bad') : pill('Не проверено');
+const probeStages = { address: 'Адрес каталога', bind: 'TLS и служебный вход', search: 'Чтение Base DN', complete: 'Чтение Base DN подтверждено' };
 
 export async function integrations(main, { refresh }) {
   const items = list(await api('/integrations'));
@@ -130,11 +131,14 @@ export async function integrations(main, { refresh }) {
     const scheme = schemes[kind] || 'https';
     const identity = kind !== 'syslog';
     const needAuth = ['ldaps', 's3'].includes(kind);
-    parameters.replaceChildren(field('Адрес службы', 'endpoint', { type: 'url', required: true, maxlength: 800, placeholder: `${scheme}://server.example.org`,
-      hint: `Схема подключения ${scheme}://.` }), ...(identity ? [h('div', { class: 'field-row' },
-      field(kind === 's3' ? 'Ключ доступа' : 'Учётная запись', 'username', { required: needAuth, maxlength: 512, autocomplete: 'off' }),
+    parameters.replaceChildren(field(kind === 'ldaps' ? 'Адрес контроллера домена' : 'Адрес службы', 'endpoint', { type: 'url', required: true, maxlength: 800,
+      placeholder: kind === 'ldaps' ? 'ldaps://dc01.example.org:636' : `${scheme}://server.example.org`,
+      hint: kind === 'ldaps' ? 'DNS-имя должно совпадать с именем в сертификате контроллера домена.' : `Схема подключения ${scheme}://.` }), ...(identity ? [h('div', { class: 'field-row' },
+      field(kind === 'ldaps' ? 'Служебное имя (Bind DN или UPN)' : kind === 's3' ? 'Ключ доступа' : 'Учётная запись',
+        'username', { required: needAuth, maxlength: 512, autocomplete: 'off' }),
       field(kind === 's3' ? 'Секретный ключ' : 'Пароль или секрет', 'password', { type: 'password', required: needAuth, maxlength: 512, autocomplete: 'new-password' }))] : []),
-    ...(kind === 'ldaps' ? [field('Базовый DN', 'scope', { placeholder: 'DC=example,DC=org', maxlength: 512 })] : []),
+    ...(kind === 'ldaps' ? [field('Base DN проверяемой области', 'scope', { placeholder: 'DC=example,DC=org', maxlength: 512, required: true,
+      hint: 'Укажите точную запись, на которую у служебной учётной записи есть право чтения.' })] : []),
     ...(kind === 'smtp' ? [h('div', { class: 'field-row' }, field('Отправитель тестового письма', 'scope', { type: 'email', required: true, maxlength: 512 }),
       field('Получатель тестового письма', 'target', { type: 'email', required: true, maxlength: 512 }))] : []),
     ...(kind === 's3' ? [h('div', { class: 'field-row' }, field('Бакет', 'scope', { required: true, maxlength: 512 }),
@@ -148,7 +152,9 @@ export async function integrations(main, { refresh }) {
       await refresh();
     });
   const rows = items.map((item) => {
-    const status = h('span', {}, integrationStatus(item.status));
+    const resultNote = (result) => [integrationStatus(result.status), result.stage && h('small', {}, probeStages[result.stage] || result.stage),
+      result.message && h('small', {}, result.message)];
+    const status = h('div', { class: 'cell-stack' }, resultNote(item));
     const tested = h('span', {}, date(item.testedAt));
     const check = button('Проверить', { onclick: async (event) => {
       const control = event.currentTarget;
@@ -157,7 +163,7 @@ export async function integrations(main, { refresh }) {
       control.disabled = true;
       try {
         const result = await api(`/integrations/${id(item.id)}/test`, { method: 'POST' });
-        status.replaceChildren(integrationStatus(result.status));
+        status.replaceChildren(...resultNote(result).filter(Boolean));
         tested.textContent = date(new Date());
         liveFeedback.replaceChildren(h('p', { class: `notice ${result.status === 'ok' ? 'success' : 'error'}` }, item.name, '. ', result.message));
       } catch (error) { liveFeedback.replaceChildren(errorMessage(error)); }
@@ -171,6 +177,7 @@ export async function integrations(main, { refresh }) {
     return [h('strong', {}, item.name), integrationTypes[item.kind], mono(item.endpoint), status, tested, h('div', { class: 'actions' }, check, remove)];
   });
   main.replaceChildren(title('Интеграции', 'Проверка подключения и учётных данных внешних служб.'), liveFeedback,
+    disclosure('Что проверяет LDAPS', h('p', { class: 'text-block' }, 'Сервер проверяет доверие к сертификату, служебный вход и чтение указанного Base DN. Пользователи консоли входят с локальным паролем и кодом аутентификатора.')),
     disclosure('Новая интеграция', create), panel('Подключения', table('Интеграции', ['Название', 'Тип', 'Адрес', 'Состояние', 'Проверено', 'Управление'], rows,
       'Интеграции ещё не настроены.')));
 }

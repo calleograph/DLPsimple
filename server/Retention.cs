@@ -34,8 +34,11 @@ internal sealed class Retention(Store store, ILogger<Retention> logger) : Backgr
             DELETE FROM events e USING expired WHERE e.id=expired.id
             """);
         await Store.Execute(db, "DELETE FROM enrollment_tokens WHERE expires_at<now()");
+        var software = await SoftwareInventory.Prune(db);
         if (deleted > 0)
             await Store.Audit(db, "system", "retention_delete_events", deleted.ToString());
+        if (software > 0)
+            await Store.Audit(db, "system", "retention_delete_software", software.ToString());
         await tx.CommitAsync(token);
     }
 }

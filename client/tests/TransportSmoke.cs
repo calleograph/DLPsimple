@@ -45,25 +45,9 @@ internal static class TransportSmoke
         var processStarted = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         var processExited = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        using var caKey = RSA.Create(2048);
-        var authority = new CertificateRequest("CN=DLPsimple HTTPS smoke CA", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        authority.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
-        authority.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
-        var now = DateTimeOffset.UtcNow;
-        using var rootCertificate = authority.CreateSelfSigned(now.AddMinutes(-2), now.AddMinutes(10));
-        using var key = RSA.Create(2048);
-        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        var names = new SubjectAlternativeNameBuilder();
-        names.AddIpAddress(IPAddress.Loopback);
-        request.CertificateExtensions.Add(names.Build());
-        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
-        request.CertificateExtensions.Add(new X509KeyUsageExtension(
-            X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
-        using var issued = request.Create(rootCertificate, now.AddMinutes(-1), now.AddMinutes(5), RandomNumberGenerator.GetBytes(16));
-        using var ephemeral = issued.CopyWithPrivateKey(key);
-        using var certificate = ImportServerCertificate(ephemeral);
-        using var publicRootCertificate = X509CertificateLoader.LoadCertificate(rootCertificate.RawData);
+        var (serverCertificate, publicCa) = CreateCertificates();
+        using var certificate = serverCertificate;
+        using var publicRootCertificate = publicCa;
         using var root = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
         root.Open(OpenFlags.ReadWrite);
 
@@ -239,6 +223,28 @@ internal static class TransportSmoke
             $"queue={Directory.Exists(Path.Combine(directory, "queue"))}, token={File.Exists(Path.Combine(directory, "enroll.token"))}, " +
             $"pending={File.Exists(Path.Combine(directory, "enroll.pending"))}, persisted={File.Exists(Path.Combine(directory, "registration"))}, " +
             $"processRunning={!process.HasExited}.";
+    }
+
+    internal static (X509Certificate2 Server, X509Certificate2 Root) CreateCertificates()
+    {
+        using var caKey = RSA.Create(2048);
+        var authority = new CertificateRequest("CN=DLPsimple HTTPS smoke CA", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        authority.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
+        authority.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        var now = DateTimeOffset.UtcNow;
+        using var root = authority.CreateSelfSigned(now.AddMinutes(-2), now.AddMinutes(12));
+        using var key = RSA.Create(2048);
+        var request = new CertificateRequest("CN=localhost", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddIpAddress(IPAddress.Loopback);
+        request.CertificateExtensions.Add(names.Build());
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(
+            X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
+        using var issued = request.Create(root, now.AddMinutes(-1), now.AddMinutes(10), RandomNumberGenerator.GetBytes(16));
+        using var ephemeral = issued.CopyWithPrivateKey(key);
+        return (ImportServerCertificate(ephemeral), X509CertificateLoader.LoadCertificate(root.RawData));
     }
 
     private static void VerifySecurityRecord(long recordId, int eventId, string probeName)

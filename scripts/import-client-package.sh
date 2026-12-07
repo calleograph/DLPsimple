@@ -25,11 +25,15 @@ done
     openssl dgst -sha256 -verify "$verify_key" -signature SHA256SUMS.sig SHA256SUMS >/dev/null
     openssl dgst -sha256 -verify "$verify_key" -signature server-release.json.sig server-release.json >/dev/null
 )
-entry=$(LC_ALL=C grep -Ex "[0-9a-f]{64}  DLPsimple-Setup-win-x64\.exe" "$temporary/SHA256SUMS")
-actual=$(sha256sum -- "$temporary/$filename")
-[[ "${entry%% *}" == "${actual%% *}" ]] || fail "Контрольная сумма установщика не совпадает."
+for item in "$filename" server-release.json server-release.json.sig; do
+    expected=$(awk -v name="$item" 'NF==2 && $2==name { print $1 }' "$temporary/SHA256SUMS")
+    actual=$(sha256sum -- "$temporary/$item")
+    [[ "$expected" =~ ^[0-9a-f]{64}$ && "$expected" == "${actual%% *}" ]] ||
+        fail "Контрольная сумма $item не соответствует подписанному комплекту."
+    if [[ "$item" == "$filename" ]]; then installer_sha256=$expected; fi
+done
 
-python3 - "$temporary" "$filename" "${entry%% *}" >"$temporary/catalog.json" <<'PY'
+python3 - "$temporary" "$filename" "$installer_sha256" >"$temporary/catalog.json" <<'PY'
 import datetime
 import json
 import pathlib
@@ -70,7 +74,7 @@ compose exec -T web sh -euc '
     else
         mv -T -- "$stage" "$1"
     fi
-' sh "$published" "${entry%% *}" <"$temporary/$filename"
+' sh "$published" "$installer_sha256" <"$temporary/$filename"
 
 # Publish the catalogue atomically after the immutable package is in place.
 current="$temporary/current.json"

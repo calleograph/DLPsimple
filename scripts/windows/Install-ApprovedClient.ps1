@@ -74,6 +74,13 @@ try {
         throw 'The Authenticode signature or signer does not match.'
     }
 
+    $stage = 'verify-package-version'
+    $setupInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($package)
+    if (([string]$setupInfo.ProductName).Trim() -cne 'DLPsimple' -or
+        ([string]$setupInfo.ProductVersion).Trim() -cne $target.ToString(3)) {
+        throw 'The signed installer product or version does not match.'
+    }
+
     $stage = 'snapshot-config'
     $before = if (Test-Path -LiteralPath $config) { (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash }
 

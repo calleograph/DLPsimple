@@ -19,93 +19,89 @@ ipc() {
     compose run --rm --no-deps -T operations "$@"
 }
 
-# Read only a bounded request with an expected filename from the read-only request mount.
+# Pass only pending bounded files to the host parser.
 # shellcheck disable=SC2016
 job=$(ipc '
     for path in /requests/*.json; do
         [ -f "$path" ] && [ ! -L "$path" ] || continue
         name=${path##*/}
-        echo "$name" | grep -Eq "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$" || continue
+        printf "%s\n" "$name" | grep -Eq "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$" || continue
+        state=new
+        marker="/requests/${name%.json}.cancel"
         if [ -e "/reports/$name" ]; then
             grep -q "\"status\":\"running\"" "/reports/$name" || continue
-            printf "%s interrupted\n" "$name"
-        else
-            printf "%s new\n" "$name"
+            state=interrupted
+        elif [ -f "$marker" ] && [ ! -L "$marker" ]; then
+            state=cancel
         fi
-        break
+        printf "%s\t%s\t" "${name%.json}" "$state"
+        timeout --signal=KILL 5 head -c 4097 -- "$path" | base64 -w0
+        printf "\t"
+        if [ "$state" = interrupted ]; then
+            head -c 4097 -- "/reports/$name" | base64 -w0
+        fi
+        printf "\n"
     done
-')
+' | python3 "$repo_root/scripts/operation-journal.py" select)
 [[ -n "$job" ]] || exit 0
-read -r name job_status <<<"$job"
-[[ "$name" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.json$ ]] || fail "Некорректное имя задания."
-id=${name%.json}
-started=$(date -u +%FT%TZ)
-backup_name=
-operation=unknown
+read -r id job_status operation release_id scheduled started <<<"$job"
+[[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || fail "Некорректное имя задания."
+[[ "$started" != '-' ]] || started=$(date -u +%FT%TZ)
+[[ "$release_id" != '-' ]] || release_id=''
+backup_name=''
+logs="$DLP_STATE_DIR/operation-logs"
+mkdir -p -- "$logs"
+events="$logs/$id.stages"
+archive="$archive_dir/dlpsimple-$id.gpg"
 
 report() {
-    local status=$1 message=$2
+    local status=$1
     # shellcheck disable=SC2016
-    python3 -c '
-import datetime
-import json
-import sys
-
-key, operation, status, started, message, backup = sys.argv[1:]
-result = dict(id=key, operation=operation, status=status, startedAt=started, message=message)
-if status != "running":
-    result["finishedAt"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-if backup:
-    result["backupName"] = backup
-print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))
-' "$id" "$operation" "$status" "$started" "$message" "$backup_name" |
+    python3 "$repo_root/scripts/operation-journal.py" report \
+        "$id" "$operation" "$status" "$started" "$backup_name" "$events" "${2:-}" |
         ipc '
             temp=$(mktemp /reports/.pending.XXXXXX)
-            trap "rm -f -- \"$temp\"" EXIT
+            last=
+            trap "rm -f -- \"\$temp\" \"\$last\"" EXIT
             cat >"$temp"
             chmod 0644 "$temp"
-            mv -f -- "$temp" "/reports/$1"
-        ' sh "$name"
+            if [ "$2" = failed ]; then
+                last=$(mktemp /reports/.error.XXXXXX)
+                cp -- "$temp" "$last"
+                chmod 0644 "$last"
+            fi
+            mv -f -- "$temp" "/reports/$1.json"
+            if [ -n "$last" ]; then
+                mv -f -- "$last" /reports/last-error.json
+            fi
+        ' sh "$id" "$status"
 }
 
-# shellcheck disable=SC2016
-if ! job_info=$(ipc '
-    [ -f "/requests/$1" ] && [ ! -L "/requests/$1" ]
-    timeout --signal=KILL 5 head -c 4097 -- "/requests/$1"
-' sh "$name" | python3 -c '
-import datetime
-import json
-import re
-import sys
+record_stage() {
+    printf '%s\t%s\n' "$(date -u +%FT%TZ)" "$1" >>"$events"
+}
 
-raw = sys.stdin.buffer.read(4097)
-if len(raw) > 4096:
-    raise SystemExit("Слишком большой запрос.")
-try:
-    value = json.loads(raw)
-    if not isinstance(value, dict) or set(value) - {"id", "operation", "createdAt", "releaseId"}:
-        raise ValueError()
-    if value["id"] != sys.argv[1] or value["operation"] not in {"backup", "update", "rollback"}:
-        raise ValueError()
-    created = datetime.datetime.fromisoformat(value["createdAt"].replace("Z", "+00:00"))
-    if created.tzinfo is None:
-        raise ValueError()
-    release = value.get("releaseId")
-    if value["operation"] == "update":
-        if not isinstance(release, str) or not re.fullmatch(r"v?[0-9]{1,9}(\.[0-9]{1,9}){2}", release):
-            raise ValueError()
-    elif release:
-        raise ValueError()
-except (AttributeError, KeyError, TypeError, ValueError):
-    raise SystemExit("Некорректный запрос операции.")
-print(value["operation"], release or "")
-' "$id"); then
-    report failed 'Хост отклонил некорректный запрос.'
+if [[ "$job_status" == invalid ]]; then
+    record_stage validation
+    report failed
     exit 1
 fi
-read -r operation release_id <<<"$job_info"
+if [[ "$job_status" == cancel ]]; then
+    record_stage cancelled
+    report cancelled
+    exit 0
+fi
 if [[ "$job_status" == interrupted ]]; then
-    if compose up --pull never --no-build -d && wait_https; then
+    record_stage recovering
+    report running
+    [[ ! -f "$archive" ]] || backup_name=${archive##*/}
+    if compose rm --force --stop proxy && compose up --pull never --no-build --force-recreate -d && wait_https; then
+        if [[ -n "$backup_name" && ( "$operation" == backup ||
+            ( "$operation" == update && "$DLP_APP_VERSION" == "${release_id#v}" ) ) ]]; then
+            record_stage completed
+            report succeeded 'Результат операции подтверждён после перезапуска обработчика.'
+            exit 0
+        fi
         report failed 'Предыдущий запуск прерван. Экземпляр снова доступен на сохранённой конфигурации.'
     else
         report failed 'Предыдущий запуск прерван. Проверьте состояние экземпляра и журнал операции перед повтором.'
@@ -113,22 +109,56 @@ if [[ "$job_status" == interrupted ]]; then
     exit 1
 fi
 
-logs="$DLP_STATE_DIR/operation-logs"
-mkdir -p -- "$logs"
-report running 'Операция запущена.'
-archive="$archive_dir/dlpsimple-$id.gpg"
+: >"$logs/$id.log"
 if [[ "$operation" == backup ]]; then
+    record_stage backup
     action=("$repo_root/scripts/backup.sh" "$DLP_STATE_DIR" "$archive" "$passphrase")
 else
+    if [[ "$operation" == update ]]; then
+        record_stage verifying
+    else
+        record_stage rollback
+    fi
     action=("$repo_root/scripts/apply-release.sh" "$DLP_STATE_DIR" "$operation" "$release_id" "$id" "$archive" "$passphrase" "$verification_key")
+    [[ "$scheduled" == no ]] || action+=(--staged-only)
 fi
-if "${action[@]}" >"$logs/$id.log" 2>&1; then
+report running
+if [[ "$scheduled" == yes ]]; then
+    # Check again after marking the job running, so an accepted cancellation cannot race with the action.
+    # shellcheck disable=SC2016
+    if ! claim=$(ipc '
+        if [ -f "/requests/$1.cancel" ] && [ ! -L "/requests/$1.cancel" ]; then
+            printf cancelled
+        else
+            printf ready
+        fi
+    ' sh "$id"); then
+        report failed 'Не удалось проверить отмену запланированного обновления.'
+        exit 1
+    fi
+    if [[ "$claim" == cancelled ]]; then
+        record_stage cancelled
+        report cancelled
+        exit 0
+    fi
+    [[ "$claim" == ready ]] || fail "Неизвестный ответ канала обслуживания."
+fi
+
+if DLP_RECORD_OPERATION_STAGES=1 "${action[@]}" 2>&1 | while IFS= read -r line || [[ -n "$line" ]]; do
+    case "$line" in
+        DLP_STAGE:backup|DLP_STAGE:restoring|DLP_STAGE:starting|DLP_STAGE:publishing|DLP_STAGE:rollback)
+            record_stage "${line#DLP_STAGE:}"
+            report running || printf '%s\n' 'Не удалось сохранить промежуточный статус.' >&2 ;;
+        *) printf '%s\n' "$line" >>"$logs/$id.log" ;;
+    esac
+done; then
     backup_name=${archive##*/}
-    report succeeded 'Операция завершена.'
+    record_stage completed
+    report succeeded
 else
     if [[ -f "$archive" ]]; then
         backup_name=${archive##*/}
     fi
-    report failed 'Операция завершилась ошибкой. Детали доступны оператору Linux в журнале задания.'
+    report failed
     exit 1
 fi

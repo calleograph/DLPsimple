@@ -155,16 +155,22 @@ internal static class Administration
         return Results.Ok(await Policy(db, group ?? ""));
     }
 
-    private static async Task<IResult> AuditLog(HttpContext http, Store store)
+    private static async Task<IResult> AuditLog(string? q, string? action, long? before, int? limit, HttpContext http, Store store)
     {
+        var term = Store.Require(q, "Исполнитель или объект", 160, 0);
+        var verb = Store.Require(action, "Действие", 80, 0);
+        var take = limit ?? 300;
+        if (before is < 1 || take is < 1 or > 300)
+            throw new RequestError("Укажите допустимую границу и размер журнала от 1 до 300.");
         await using var db = await store.Open();
-        await Store.Audit(db, Accounts.Actor(http), "view_audit", "audit");
+        if (before is null) await Store.Audit(db, Accounts.Actor(http), "view_audit", "audit");
         return Results.Ok(await Store.Json(db, """
             SELECT coalesce(jsonb_agg(x ORDER BY id DESC),'[]')::text FROM (
               SELECT id,jsonb_build_object('id',id,'occurredAt',occurred_at,'actor',actor,'action',action,'target',target) x
-              FROM audit ORDER BY id DESC LIMIT 300
+              FROM audit WHERE ($1='' OR strpos(lower(actor),lower($1))>0 OR strpos(lower(target),lower($1))>0)
+                AND ($2='' OR action=$2) AND ($3::bigint IS NULL OR id<$3) ORDER BY id DESC LIMIT $4
             ) a
-            """));
+            """, term, verb, before, take));
     }
 
     private static async Task<IResult> Diagnostics(HttpContext http, Store store, StorageLimits limits, bool? download)
@@ -213,17 +219,22 @@ internal static class Administration
     {
         var item = (await ReadReleases()).SingleOrDefault(x => x.Name == filename)
             ?? throw new RequestError("Пакет не найден в локальном доверенном каталоге.", 404);
+        await using var db = await store.Open();
+        return await Package(item, http.RequestAborted, () => Store.Audit(db, Accounts.Actor(http), "download_client", item.Name));
+    }
+
+    internal static async Task<IResult> Package(ClientRelease item, CancellationToken ct, Func<Task>? audit = null)
+    {
         var path = Path.Combine(ReleaseDir(), item.Name);
         var stream = File.OpenRead(path);
         try
         {
             if (stream.Length != item.Size ||
-                !string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(stream, http.RequestAborted)),
+                !string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)),
                     item.Sha256, StringComparison.OrdinalIgnoreCase))
                 throw new RequestError("Проверка контрольной суммы поставки не прошла.", 409);
             stream.Position = 0;
-            await using var db = await store.Open();
-            await Store.Audit(db, Accounts.Actor(http), "download_client", item.Name);
+            if (audit is not null) await audit();
             return Results.File(stream, "application/octet-stream", item.Name, enableRangeProcessing: false);
         }
         catch
@@ -236,7 +247,7 @@ internal static class Administration
     private static string ReleaseDir() => Store.Setting("DLP_RELEASE_DIR") is { Length: > 0 } path
         ? path : "/var/lib/dlpsimple/releases";
 
-    private static async Task<ClientRelease[]> ReadReleases()
+    internal static async Task<ClientRelease[]> ReadReleases()
     {
         var directory = ReleaseDir();
         var path = Path.Combine(directory, "client-releases.json");

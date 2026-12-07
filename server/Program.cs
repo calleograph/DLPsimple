@@ -1,5 +1,4 @@
 using System.Net;
-using System.Security.Claims;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.DataProtection;
@@ -66,19 +65,7 @@ builder.Services.AddAuthentication(CookieAuthenticationDefaults.AuthenticationSc
     {
         OnRedirectToLogin = ctx => Problem(ctx.Response, "Войдите в систему.", 401),
         OnRedirectToAccessDenied = ctx => Problem(ctx.Response, "Доступ запрещён.", 403),
-        OnValidatePrincipal = async ctx =>
-        {
-            if (!Guid.TryParse(ctx.Principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var id))
-            {
-                ctx.RejectPrincipal();
-                return;
-            }
-            var store = ctx.HttpContext.RequestServices.GetRequiredService<Store>();
-            await using var db = await store.Open(ctx.HttpContext.RequestAborted);
-            var activeRole = await Store.Scalar<string>(db, "SELECT role FROM users WHERE id=$1 AND active", id);
-            if (activeRole is null || !ctx.Principal!.IsInRole(activeRole))
-                ctx.RejectPrincipal();
-        }
+        OnValidatePrincipal = Accounts.ValidatePrincipal
     };
 });
 builder.Services.AddAuthorizationBuilder()
@@ -167,6 +154,8 @@ app.MapGet("/healthz", async (Store store, CancellationToken ct) =>
 var api = app.MapGroup("/api/v1");
 Accounts.Map(api);
 Devices.Map(api);
+WindowsRollouts.Map(api);
+SoftwareInventory.Map(api);
 Investigations.Map(api);
 Administration.Map(api);
 ContentRules.Map(api);

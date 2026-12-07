@@ -10,6 +10,7 @@ const icons = {
   audit: 'M7 3h10v3h3v15H4V6h3z M7 6h10 M8 11h8 M8 16h8',
   users: 'M8 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M2 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2 M16 5a3 3 0 1 1 0 6 M18 14a4 4 0 0 1 4 4v2',
   releases: 'M3 14v6h18v-6 M12 3v12 M8 11l4 4 4-4',
+  software: 'M3 4h18v16H3z M3 9h18 M7 6.5h1 M10 6.5h1 M8 14l2 2 4-4',
   settings: 'M3 6h18 M3 12h18 M3 18h18 M8 4v4 M16 10v4 M10 16v4',
   search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z M16 16l5 5',
   moon: 'M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10z',

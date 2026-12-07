@@ -56,6 +56,7 @@ internal sealed class AgentContext : ApplicationContext
     private readonly CancellationTokenSource stop = new();
     private readonly SessionMonitor session;
     private readonly EventCollector collector;
+    private readonly SoftwareInventory softwareInventory;
     private RegisteredClient? registeredClient;
     private RegisteredClient? pendingRegistration;
     private CachedPolicy? cachedPolicy;
@@ -80,6 +81,7 @@ internal sealed class AgentContext : ApplicationContext
         configuredOrigin = registeredClient?.Origin;
         cachedPolicy = storage.ReadState<CachedPolicy>("policy");
         collector = new EventCollector(storage, account);
+        softwareInventory = new SoftwareInventory(storage);
 
         mode = new ToolStripMenuItem { Enabled = false };
         register = new ToolStripMenuItem("Зарегистрировать профиль", null, async (_, _) => await RegisterAsync());
@@ -200,6 +202,9 @@ internal sealed class AgentContext : ApplicationContext
 
                 sourceStatus["session"] = ActivePolicy?.Allows("session") == true ? session.Status : "disabled";
                 sourceStatus["focus"] = ActivePolicy?.Allows("application") == true ? "ready" : "disabled";
+                if (ActivePolicy is { } inventoryPolicy)
+                    sourceStatus[SoftwareInventory.Category] =
+                        await softwareInventory.SyncAsync(inventoryPolicy, registered.Credentials, server, stop.Token);
                 await server.HeartbeatAsync(registered.Credentials, Program.Version, cachedPolicy?.Policy.Version ?? 0,
                     storage.Count, QueueState, sourceStatus, stop.Token);
             }

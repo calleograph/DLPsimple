@@ -53,7 +53,8 @@ internal sealed class ReleaseCatalog
                 releases.Add(new Release(tag, version.ToString(3), version > installed,
                     item.TryGetProperty("prerelease", out var prerelease) && prerelease.ValueKind == JsonValueKind.True,
                     item.TryGetProperty("published_at", out var published) && published.TryGetDateTimeOffset(out var stamp)
-                        ? stamp : null, notes[..Math.Min(notes.Length, 8000)], $"https://github.com/calleograph/DLPsimple/releases/tag/{tag}"));
+                        ? stamp : null, notes[..Math.Min(notes.Length, 8000)], $"https://github.com/calleograph/DLPsimple/releases/tag/{tag}",
+                    names.Contains("DLPsimple-Setup-win-x64.exe") && names.Contains("SHA256SUMS") && names.Contains("SHA256SUMS.sig")));
             }
             cache = new Catalog(Administration.Version, DateTimeOffset.UtcNow,
                 releases.OrderByDescending(r => Version.Parse(r.Version)).ToArray());
@@ -72,5 +73,5 @@ internal sealed class ReleaseCatalog
 
     private sealed record Catalog(string Installed, DateTimeOffset CheckedAt, Release[] Releases);
     private sealed record Release(string Tag, string Version, bool Upgrade, bool Prerelease, DateTimeOffset? PublishedAt,
-        string Notes, string Url);
+        string Notes, string Url, bool HasWindowsPackage);
 }

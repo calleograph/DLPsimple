@@ -72,6 +72,18 @@ request() {
     curl --noproxy '*' --fail --silent --show-error --retry 4 --retry-connrefused --retry-delay 1 \
         --cacert "$instance/tls-ca.pem" --connect-to "dlp.test:443:127.0.0.1:$port" "$@"
 }
+queue_job() {
+    request "$after" "$after_port" -b "$root/cookies" -H 'X-DLP-Request: 1' \
+        -H 'Content-Type: application/json' --data "$1" "$origin/api/v1/operations" |
+        python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'
+}
+operation_list() {
+    request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/operations"
+}
+check_job() {
+    operation_list |
+        python3 -c 'import json, sys; assert any(job["id"] == sys.argv[1] and job["status"] == sys.argv[2] for job in json.load(sys.stdin)["items"])' "$1" "$2"
+}
 
 install_test "$before" "$label-before" "$before_port"
 request "$before" "$before_port" -H 'X-Forwarded-Proto: http' "$origin/" >/dev/null
@@ -149,13 +161,19 @@ request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/session" |
     python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["authenticated"] and data["organization"] == "Synthetic backup trial"'
 
 mkdir -m 700 -- "$root/operation-archives"
-job_id=$(request "$after" "$after_port" -b "$root/cookies" -H 'X-DLP-Request: 1' \
-    -H 'Content-Type: application/json' --data '{"operation":"backup"}' "$origin/api/v1/operations" |
-    python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+future=$(date -u -d '+1 hour' +%FT%TZ)
+later_id=$(queue_job "$(printf '{"operation":"update","releaseId":"v999.0.0","scheduledAt":"%s"}' "$future")")
+check_job "$later_id" scheduled
+job_id=$(queue_job '{"operation":"backup"}')
 scripts/operations.sh "$after" "$root/operation-archives" "$root/passphrase"
 [[ -s "$root/operation-archives/dlpsimple-$job_id.gpg" ]]
-request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/operations" |
-    python3 -c 'import json, sys; assert any(job["id"] == sys.argv[1] and job["status"] == "succeeded" for job in json.load(sys.stdin)["items"])' "$job_id"
+check_job "$job_id" succeeded
+check_job "$later_id" scheduled
+request "$after" "$after_port" -b "$root/cookies" -H 'X-DLP-Request: 1' -X DELETE \
+    "$origin/api/v1/operations/$later_id" >/dev/null
+check_job "$later_id" cancellationRequested
+scripts/operations.sh "$after" "$root/operation-archives" "$root/passphrase"
+check_job "$later_id" cancelled
 
 installed=$(
     load_instance "$after"
@@ -207,15 +225,6 @@ verified_image=$(scripts/install-release.sh "v$next_version" --verify-key "$root
 [[ "$verified_image" =~ ^sha256:[0-9a-f]{64}$ ]]
 docker image rm "$fixture_image"
 
-queue_job() {
-    request "$after" "$after_port" -b "$root/cookies" -H 'X-DLP-Request: 1' \
-        -H 'Content-Type: application/json' --data "$1" "$origin/api/v1/operations" |
-        python3 -c 'import json, sys; print(json.load(sys.stdin)["id"])'
-}
-check_job() {
-    request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/operations" |
-        python3 -c 'import json, sys; assert any(job["id"] == sys.argv[1] and job["status"] == sys.argv[2] for job in json.load(sys.stdin)["items"])' "$1" "$2"
-}
 update_job=$(printf '{"operation":"update","releaseId":"v%s"}' "$next_version")
 wrong_id=$(queue_job "$update_job")
 if scripts/operations.sh "$after" "$root/operation-archives" "$root/passphrase" "$root/other-release.pem"; then
@@ -231,9 +240,23 @@ fi
     [[ -z "$DLP_DATA_SUFFIX" && "$DLP_APP_VERSION" == "$base_version" && $(compose ps -q web) == "$original_web" ]]
 )
 
-update_id=$(queue_job "$update_job")
+start_epoch=$(date -u -d '+12 seconds' +%s)
+scheduled=$(date -u -d "@$start_epoch" +%FT%TZ)
+update_id=$(queue_job "$(printf '{"operation":"update","releaseId":"v%s","scheduledAt":"%s"}' "$next_version" "$scheduled")")
+check_job "$update_id" scheduled
+while (( $(date -u +%s) < start_epoch )); do sleep 1; done
 scripts/operations.sh "$after" "$root/operation-archives" "$root/passphrase" "$root/release.pem"
 check_job "$update_id" succeeded
+operation_list | python3 -c '
+import json
+import sys
+
+result = json.load(sys.stdin)
+assert result["lastError"]["id"] == sys.argv[2] and result["lastError"]["stage"] == "verifying"
+job = next(item for item in result["items"] if item["id"] == sys.argv[1])
+assert job["scheduledAt"] is not None
+assert [entry["stage"] for entry in job["log"]] == ["verifying", "backup", "restoring", "starting", "publishing", "completed"]
+' "$update_id" "$wrong_id"
 [[ -s "$root/operation-archives/dlpsimple-$update_id.gpg" ]]
 (
     load_instance "$after"
@@ -260,5 +283,5 @@ scripts/operations.sh "$after" "$root/operation-archives" "$root/passphrase"
 request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/session" |
     python3 -c 'import json, sys; assert json.load(sys.stdin)["authenticated"]'
 check_job "$change_id" succeeded
-printf 'Проверены HTTPS, зашифрованная копия, данные и TOTP после восстановления, а также подписанное обновление %s → %s и откат.\n' \
+printf 'Проверены HTTPS, копия, данные и TOTP после восстановления, расписание и журнал подписанного обновления %s → %s и откат.\n' \
     "$base_version" "$next_version"

@@ -12,6 +12,9 @@
 AppId={{D45FBA6B-5C4E-4419-A8A6-EDB467B75509}
 AppName=DLPsimple
 AppVersion={#AppBuildVersion}
+VersionInfoVersion={#AppBuildVersion}
+VersionInfoProductVersion={#AppBuildVersion}
+VersionInfoProductTextVersion={#AppBuildVersion}
 DefaultDirName={autopf}\DLPsimple
 DisableProgramGroupPage=yes
 PrivilegesRequired=admin

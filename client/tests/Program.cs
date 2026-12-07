@@ -13,6 +13,15 @@ if (args is ["--transport" or "--transport-audit", var executable])
     return;
 }
 
+if (args is ["--windows-rollout", var installer, var sha256, var signer])
+{
+    if (!OperatingSystem.IsWindows())
+        throw new PlatformNotSupportedException("The Windows rollout smoke requires Windows.");
+
+    await WindowsRolloutSmoke.RunAsync(installer, sha256, signer);
+    return;
+}
+
 var timestamp = new DateTime(2026, 12, 7, 9, 0, 0, DateTimeKind.Utc);
 var deviceId = Guid.Parse("174ac79e-6b58-462b-b410-1dc85f93c52a");
 var policy = new ClientPolicy(2, true, ["process", "powershell", "administration"], ["notepad.exe"], null, null);

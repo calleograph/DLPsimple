@@ -111,12 +111,35 @@ def smoke(config):
         enrollment = dict(token=invitation, hostname="trial-client", os="Windows test", version="0.1.0")
         device = call("POST", "/enroll", data=enrollment)
         call("POST", "/enroll", data=enrollment, status=401)
+        call("GET", "/fleet/devices", actor="analyst", status=403)
+        page = call("GET", "/fleet/devices?status=pending&size=1", actor="admin")
+        expect(page["total"] == 1 and page["items"][0]["lastSeen"] is None, "enrollment is not a heartbeat")
+        call("PATCH", "/fleet/devices/group", actor="admin", status=409,
+             data=dict(ids=[device["deviceId"], str(uuid.uuid4())], group="Fleet Test"))
+        expect(call("GET", "/fleet/devices?group=", actor="admin")["total"] == 1, "bulk assignment is atomic")
+        call("PATCH", "/fleet/devices/group", actor="admin", data=dict(ids=[device["deviceId"]], group="Fleet Test"))
+        filtered = call("GET", "/fleet/devices?q=TRIAL&group=Fleet%20Test&version=0.1.0&page=1&size=1", actor="admin")
+        expect(filtered["total"] == 1 and filtered["items"][0]["group"] == "Fleet Test", "fleet filters")
+        call("GET", "/windows-deployment/assignment", status=401)
+        key_response = call("POST", "/fleet/windows-rollouts/key", actor="admin", data={"deviceId": device["deviceId"]})
+        call("GET", "/windows-deployment/assignment", key=key_response["token"], status=204)
+        next_key = call("POST", "/fleet/windows-rollouts/key", actor="admin", data={"deviceId": device["deviceId"]})
+        expect(next_key["token"] != key_response["token"], "group key rotation")
+        call("GET", "/windows-deployment/assignment", key=key_response["token"], status=401)
+        call("POST", "/fleet/windows-rollouts", actor="admin", status=400,
+             data={"group": "Fleet Test", "packageName": "unapproved.exe"})
         key = device["deviceToken"]
         current_policy = call("GET", "/device/policy", key=key)
         expect(current_policy["version"] == policy["version"], "policy delivered")
         call("POST", "/device/heartbeat", key=key, status=204,
              data=dict(version="0.1.0", policyVersion=policy["version"], queueDepth=1,
                        error="", sourceStatus={"session": "healthy"}))
+        counts = call("GET", "/fleet/versions", actor="admin")
+        expect(counts[0]["online"] == 1 and counts[0]["pending"] == 0, "heartbeat confirmed version")
+        audit = call("GET", "/audit?action=rotate_windows_deployment_key&q=" + device["deviceId"] + "&limit=1", actor="owner")
+        expect(len(audit) == 1 and audit[0]["target"] == device["deviceId"], "audit filters")
+        previous = call("GET", f"/audit?action=rotate_windows_deployment_key&before={audit[0]['id']}&limit=1", actor="owner")
+        expect(len(previous) == 1 and previous[0]["id"] < audit[0]["id"], "audit cursor")
         now = dt.datetime.now(dt.timezone.utc)
         event_id = str(uuid.uuid4())
         item = dict(id=event_id, occurredAt=now.isoformat(), category="application", source="synthetic-source",

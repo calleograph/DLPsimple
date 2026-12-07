@@ -1,4 +1,4 @@
-import { api, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, icon,
+import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, icon,
   id, link, list, listDetails, metadata, mfaKey, mono, panel, pill, roleNames, safeDownload, table, title, val } from './ui.js';
 import { calendarView, dayBounds, monthStart, timelineView } from './chronology.js';
 
@@ -7,11 +7,11 @@ export const commonCategories = {
   administration: 'Администрирование', diagnostic: 'Диагностика', browser: 'Браузер', directory: 'Каталог',
   corporate: 'Корпоративный источник', security: 'Безопасность', 'test-screenshot': 'Тестовый снимок',
 };
+const policyCategories = { ...commonCategories, 'software-inventory': 'Установленные приложения Windows' };
 
-export const categoryName = (value) => commonCategories[value] || val(value);
+export const categoryName = (value) => policyCategories[value] || val(value);
 const number = (value) => typeof value === 'number' ? value.toLocaleString('ru-RU') : val(value);
 const bytes = (value) => Number.isFinite(value) ? `${(value / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ` : '—';
-const errorColumn = (value) => value ? h('span', { class: 'problem-text' }, typeof value === 'string' ? value : JSON.stringify(value)) : '—';
 const groupLabel = (group) => group || 'Общая политика';
 
 export function deviceGroupForm(item, refresh) {
@@ -49,7 +49,7 @@ export async function overview(main, { canInvestigate, canManage, refresh }) {
     ['Расследования', data.cases, 'cases', 'Дела с вашим участием'],
   ].filter(([, amount]) => amount !== null && amount !== undefined);
   const metrics = h('dl', { class: statistics.length === 2 ? 'metrics metrics-two' : 'metrics' }, statistics.map(([label, amount, symbol, note]) =>
-    h('div', { class: 'metric' }, h('dt', {}, icon(symbol, 18), label), h('dd', {}, number(amount)), h('small', {}, note))));
+    h('div', { class: 'metric' }, h('dt', {}, icon(symbol, 18), label), h('dd', {}, number(amount), h('small', {}, note)))));
   const links = canManage ? [
     ['Устройства', '#devices', 'Состояние и регистрация клиентов', 'devices'],
     ['Пакеты Windows', '#releases', 'Версии и контрольные суммы', 'releases'],
@@ -71,43 +71,6 @@ export async function overview(main, { canInvestigate, canManage, refresh }) {
     canInvestigate ? panel('Последние события', recentStream, link('Открыть хронологию', '#events', { tone: 'quiet', symbol: 'arrow' }))
       : panel('Версия сервера', h('div', { class: 'panel-body' }, details)),
     h('div', { class: 'stack' }, panel('Быстрый доступ', shortcuts), canInvestigate && panel('Версия сервера', h('div', { class: 'panel-body' }, details)))));
-}
-
-export async function devices(main, { canManage, refresh }) {
-  const items = list(await api('/devices'));
-  const tokenForm = form([field('Срок действия, минут', 'minutes', { type: 'number', required: true, min: 1, max: 120, value: 30 }),
-    field('Группа нового устройства', 'group', { maxlength: 80, hint: 'Оставьте пустым для общей политики.' })],
-    'Выпустить ключ', async (data, message) => {
-      const token = await api('/enrollment-tokens', { method: 'POST', body: { minutes: Number(data.get('minutes')), group: data.get('group').trim() } });
-      const feedback = h('small', { role: 'status' });
-      message.replaceChildren(h('div', { class: 'notice success' }, h('p', {}, `Действует до ${date(token.expiresAt)}.`),
-        h('p', { class: 'mfa-value' }, mono(token.token)), button('Скопировать ключ', { onclick: () => copy(token.token, feedback) }), feedback));
-    });
-  const feedback = h('div', { role: 'status' });
-  const deviceState = (item) => {
-    if (item.revoked) return pill('Отозвано', 'bad');
-    if (!item.lastSeen) return pill('Ожидает связи');
-    if (Date.now() - new Date(item.lastSeen).valueOf() < 180000) return pill('На связи', 'good');
-    return pill('Вне сети', 'warn');
-  };
-  const rows = items.map((item) => {
-    const revoke = canManage && !item.revoked && button('Отозвать', { tone: 'danger-text', onclick: async () => {
-      if (!await confirmAction('Отозвать устройство?', `${item.hostname || item.id} потеряет доступ к серверу.`, 'Отозвать устройство')) return;
-      try { await api(`/devices/${id(item.id)}/revoke`, { method: 'POST' }); await refresh(); }
-      catch (error) { feedback.replaceChildren(errorMessage(error)); }
-    } });
-    return [h('div', { class: 'cell-stack' }, h('strong', {}, val(item.hostname)), h('small', {}, val(item.os))), deviceState(item),
-      mono(item.version), date(item.lastSeen), listDetails([['Группа', groupLabel(item.group)], ['Политика', item.policyVersion], ['В очереди', item.queueDepth]]),
-      disclosure('Сведения', [listDetails([['Идентификатор', mono(item.id)], ['Зарегистрировано', date(item.registeredAt)],
-        ['Источник', typeof item.sourceStatus === 'object' ? metadata(item.sourceStatus) : item.sourceStatus],
-        ['Ошибка', errorColumn(item.error)]]), canManage && !item.revoked && deviceGroupForm(item, refresh), revoke])];
-  });
-  main.replaceChildren(title('Устройства', 'Регистрация рабочих станций, статус подключения и состояние очередей.',
-    button('Обновить', { symbol: 'refresh', onclick: refresh })),
-    feedback, canManage && disclosure('Регистрация устройства', [
-      h('p', {}, 'Выпустите временный ключ и передайте его администратору рабочей станции через защищённый канал.'), tokenForm]),
-    panel('Зарегистрированные устройства', table('Рабочие станции', ['Устройство', 'Статус', 'Версия', 'Последнее подключение', 'Политика и очередь', 'Управление'], rows,
-      'Устройства ещё не зарегистрированы. Для подключения установите пакет Windows и выпустите ключ регистрации.'), h('span', { class: 'count' }, number(items.length))));
 }
 
 export async function events(main, { key, canManage }) {
@@ -251,7 +214,7 @@ export async function policies(main, { refresh }) {
   scopeControl.addEventListener('change', (event) => { location.hash = navigate(event.target.value); });
   const feedback = h('div', { role: 'status' });
   const categoriesControl = h('fieldset', { class: 'checkbox-set' }, h('legend', {}, 'Категории'),
-    Object.entries(commonCategories).map(([key, text]) => h('label', { class: 'checkbox' },
+    Object.entries(policyCategories).map(([key, text]) => h('label', { class: 'checkbox' },
       h('input', { type: 'checkbox', name: 'category', value: key, checked: list(current.categories).includes(key) }), text)));
   const contentControl = h('fieldset', { class: 'checkbox-set' }, h('legend', {}, 'Поля корпоративного источника'),
     Object.entries({ messageText: 'Текст сообщения', searchQuery: 'Поисковый запрос', commandText: 'Текст команды' }).map(([key, text]) =>
@@ -307,10 +270,13 @@ export async function diagnostics(main, { refresh }) {
 }
 
 export async function audits(main, { refresh }) {
-  const items = list(await api('/audit'));
+  const query = new URLSearchParams(location.hash.split('?')[1] || '');
+  const pageSize = 50;
+  query.set('limit', pageSize);
+  const items = list(await api(`/audit?${query}`));
   const names = {
     setup: 'Первичная настройка', login: 'Вход', logout: 'Выход', create_user: 'Создание учётной записи',
-    disable_user: 'Отключение учётной записи', create_case: 'Создание расследования', view_case: 'Просмотр расследования',
+    disable_user: 'Отключение учётной записи', update_user: 'Изменение полномочий', create_case: 'Создание расследования', view_case: 'Просмотр расследования',
     update_case: 'Изменение расследования', export_case: 'Экспорт расследования', add_case_member: 'Выдача доступа к делу',
     remove_case_member: 'Отзыв доступа к делу', create_case_comment: 'Запись по делу', link_event: 'Привязка события',
     upload_material: 'Загрузка материала', view_material: 'Просмотр материала', download_client: 'Загрузка пакета клиента',
@@ -321,12 +287,34 @@ export async function audits(main, { refresh }) {
     view_incidents: 'Просмотр инцидентов', update_incident: 'Изменение инцидента', update_settings: 'Изменение настроек',
     write_policy: 'Публикация политики', rollback_policy: 'Возврат политики', retention_delete_events: 'Удаление событий по сроку хранения',
     queue_backup: 'Запуск резервного копирования', queue_update: 'Запуск обновления', queue_rollback: 'Запуск отката',
+    cancel_scheduled_update: 'Отмена обновления', schedule_update: 'Обновление по расписанию',
+    schedule_windows_rollout: 'Назначение пакета Windows', stop_windows_rollout: 'Остановка развёртывания Windows',
+    rotate_windows_deployment_key: 'Выдача ключа обновления Windows', view_software_inventory: 'Просмотр приложений Windows',
+    retention_delete_software: 'Очистка сведений о приложениях',
     create_integration: 'Добавление интеграции', remove_integration: 'Удаление интеграции', test_integration: 'Проверка интеграции',
     export_configuration: 'Экспорт конфигурации', import_configuration: 'Импорт конфигурации',
   };
-  main.replaceChildren(title('Аудит действий', 'История операций в административной консоли.', button('Обновить', { symbol: 'refresh', onclick: refresh })),
-    panel('Журнал', table('Журнал аудита', ['Время', 'Исполнитель', 'Действие', 'Объект'], items.map((item) => [date(item.occurredAt),
-      val(item.actor), h('span', { title: item.action }, names[item.action] || val(item.action)), h('span', { class: 'break-word' }, val(item.target))]), 'Действия ещё не зарегистрированы.')));
+  const filters = form([h('div', { class: 'field-row' },
+    field('Исполнитель или объект', 'q', { type: 'search', maxlength: 160, value: query.get('q') }),
+    field('Действие', 'action', { choices: { '': 'Все действия', ...names }, value: query.get('action') }))],
+  'Найти записи', async values => change(new URLSearchParams([...values].filter(([, value]) => value.trim()))), { compact: true });
+  filters.querySelector('.form-actions').append(link('Сбросить', '#audit', { tone: 'quiet' }));
+  const pager = h('div', { class: 'fleet-pages' }, query.has('before') && button('К новым записям', { onclick: () => {
+    query.delete('before');
+    change(query);
+  } }), items.length === pageSize && button('Ранние записи', { symbol: 'arrow', onclick: () => {
+    query.set('before', items.at(-1).id);
+    change(query);
+  } }));
+  main.replaceChildren(title('Аудит действий', 'Кто входил в консоль, менял настройки, открывал дела и выносил материалы.', button('Обновить', { symbol: 'refresh', onclick: refresh })),
+    panel('Журнал', [h('div', { class: 'panel-body' }, filters), table('Журнал аудита', ['Время', 'Исполнитель', 'Действие', 'Объект'], items.map((item) => [date(item.occurredAt),
+      val(item.actor), h('span', { title: item.action }, names[item.action] || val(item.action)), h('span', { class: 'break-word' }, val(item.target))]),
+    'Записей по этим условиям нет.'), pager.children.length && pager]));
+
+  function change(params) {
+    params.delete('limit');
+    location.hash = params.size ? `audit?${params}` : 'audit';
+  }
 }
 
 export async function users(main, { refresh }) {
@@ -341,14 +329,37 @@ export async function users(main, { refresh }) {
     create.replaceWith(mfaKey(result, refresh));
     main.querySelector('.mfa-key button').focus();
   });
-  const disable = (item) => item.active && item.role !== 'owner' && button('Отключить', { tone: 'danger-text', onclick: async () => {
-    if (!await confirmAction('Отключить учётную запись?', `${item.username} потеряет доступ к консоли.`, 'Отключить доступ')) return;
-    try { await api(`/users/${id(item.id)}/disable`, { method: 'POST' }); await refresh(); }
-    catch (error) { feedback.replaceChildren(errorMessage(error)); }
-  } });
+  const accountControls = (item) => {
+    if (item.role === 'owner') return 'Защищённая запись';
+    const changeRole = form([field('Роль', 'role', { choices: { analyst: roleNames.analyst, admin: roleNames.admin }, value: item.role })],
+      'Сохранить роль', async (values, message) => {
+        const role = values.get('role');
+        if (role === item.role) { message.textContent = 'Эта роль уже назначена.'; return; }
+        if (!await confirmAction('Изменить роль?', `Назначить «${roleNames[role]}» пользователю ${item.username}. Действующие сеансы будут завершены.`, 'Изменить роль')) return;
+        await update(item, { role });
+      }, { compact: true });
+    const action = item.active ? 'Отключить доступ' : 'Включить доступ';
+    return disclosure('Управление', [changeRole, button(action, { tone: item.active ? 'danger-text' : undefined, onclick: async () => {
+      const description = item.active ? `${item.username} потеряет доступ к консоли. Действующие сеансы будут завершены.`
+        : `${item.username} сможет начать новый сеанс со своим паролем и кодом аутентификатора.`;
+      if (!await confirmAction(`${action}?`, description, action)) return;
+      try { await update(item, { active: !item.active }); }
+      catch (error) { feedback.replaceChildren(errorMessage(error)); }
+    } })]);
+  };
+  async function update(item, body) {
+    await api(`/users/${id(item.id)}`, { method: 'PATCH', body });
+    await refresh();
+  }
   main.replaceChildren(title('Учётные записи', 'Локальные пользователи консоли и их полномочия.'),
-    feedback, disclosure('Новая учётная запись', create), panel('Пользователи консоли', table('Учётные записи', ['Имя пользователя', 'Роль', 'Доступ', 'Управление'], items.map((item) => [
-      h('strong', {}, item.username), roleNames[item.role] || val(item.role), pill(item.active ? 'Активна' : 'Отключена', item.active ? 'good' : 'warn'), disable(item),
+    feedback, disclosure('Новая учётная запись', create), disclosure('Полномочия ролей', [table('Полномочия ролей',
+      ['Действие', 'Владелец', 'Администратор', 'Специалист ИБ'], [
+        ['Управлять пользователями и читать журнал администрирования', 'Да', '—', '—'],
+        ['Управлять устройствами, политиками и обслуживанием', 'Да', 'Да', '—'],
+        ['Читать хронологию и создавать расследования', 'Да', '—', 'Да'],
+        ['Открывать материалы дела', 'По членству в деле', '—', 'По членству в деле'],
+      ])]), panel('Пользователи консоли', table('Учётные записи', ['Имя пользователя', 'Роль', 'Доступ', 'Управление'], items.map((item) => [
+      h('strong', {}, item.username), roleNames[item.role] || val(item.role), pill(item.active ? 'Активна' : 'Отключена', item.active ? 'good' : 'warn'), accountControls(item),
     ]), 'На сервере нет учётных записей.')));
 }
 
@@ -413,75 +424,125 @@ function configuration(general, refresh) {
     disclosure('Экспорт конфигурации', exportForm), disclosure('Импорт конфигурации', importForm)));
 }
 
-export async function releases(main, { refresh }) {
-  const items = list(await api('/client-releases'));
-  main.replaceChildren(title('Пакеты Windows', 'Доступные версии клиента, контрольные суммы и файлы для установки.',
-    button('Обновить', { symbol: 'refresh', onclick: refresh })),
-    panel('Подготовленные пакеты', table('Пакеты Windows', ['Пакет', 'Версия', 'Совместимый сервер', 'Выпущен', 'Размер', 'SHA-256', 'Скачать'], items.map((item) => {
-      const href = safeDownload(item.downloadUrl);
-      return [h('div', { class: 'cell-stack' }, h('strong', {}, val(item.name)), item.notes && disclosure('Примечания', metadata(item.notes))),
-        mono(item.version), mono(item.compatibleServer), date(item.releasedAt), bytes(item.size), mono(item.sha256), href ? link('Скачать', href, { symbol: 'releases', download: true }) : 'Файл недоступен'];
-    }), 'На сервере нет опубликованных установочных пакетов Windows.')));
-}
-
-export async function operations(main, { refresh }) {
-  const data = await api('/operations');
+export async function operations(main) {
+  let snapshot = await api('/operations');
+  let loading = false;
   const operationNames = { backup: 'Резервная копия', update: 'Обновление', rollback: 'Откат' };
-  const states = { queued: ['В очереди', 'neutral'], running: ['Выполняется', 'info'], succeeded: ['Готово', 'good'],
-    completed: ['Готово', 'good'], failed: ['Ошибка', 'bad'], cancelled: ['Отменено', 'warn'] };
+  const states = { scheduled: ['Запланировано', 'info'], queued: ['В очереди', 'neutral'], running: ['Выполняется', 'info'],
+    succeeded: ['Готово', 'good'], completed: ['Готово', 'good'], failed: ['Ошибка', 'bad'], cancelled: ['Отменено', 'warn'],
+    cancellationRequested: ['Запрошена отмена', 'warn'] };
+  const stages = { verifying: 'Проверка комплекта', backup: 'Резервное копирование', restoring: 'Восстановление тестовой копии',
+    starting: 'Запуск и проверка версии', publishing: 'Переключение сервера', rollback: 'Откат сервера', recovering: 'Восстановление после сбоя',
+    validation: 'Проверка задания', completed: 'Завершено', cancelled: 'Отменено' };
+  const active = ['scheduled', 'queued', 'running', 'cancellationRequested'];
   const feedback = h('div', { role: 'status' });
-  const schedule = async (operation, releaseId) => {
-    if (operation !== 'backup' && !await confirmAction(operationNames[operation],
-      'Сервер может быть временно недоступен. Продолжить запуск операции?', 'Запустить')) return;
-    await api('/operations', { method: 'POST', body: { operation, releaseId: releaseId || undefined } });
-    await refresh();
-  };
+  const connection = h('div', { role: 'status' });
+  const history = h('div');
+  const lastError = h('div', { role: 'status' });
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const updateForm = form([field('Тег релиза', 'releaseId', { required: true, maxlength: 30, placeholder: 'v0.1.1' }),
+    field('Начало обновления', 'scheduledAt', { type: 'datetime-local',
+      hint: `Время браузера (${timeZone}). Оставьте поле пустым для запуска сейчас.` })], 'Подтвердить обновление', async values => {
+    const selected = values.get('scheduledAt');
+    const dateTime = selected ? new Date(selected) : null;
+    if (dateTime && (!Number.isFinite(dateTime.valueOf()) || dateTime <= new Date())) throw new Error('Выберите будущие дату и время.');
+    await submit('update', values.get('releaseId').trim(), dateTime?.toISOString());
+  });
+  const updatePanel = disclosure('Обновить сервер', [h('p', { class: 'text-block' },
+    'Для запуска по расписанию оператор Linux заранее проверяет и размещает подписанный комплект выбранного тега. Перед началом сервер повторяет проверку.'), updateForm]);
   const available = h('div', { class: 'stack', 'aria-live': 'polite' });
-  const catalog = button('Проверить версии на GitHub', { symbol: 'external', onclick: async (event) => {
+  const catalog = button('Проверить версии на GitHub', { symbol: 'external', onclick: async event => {
     const control = event.currentTarget;
     control.disabled = true;
     available.replaceChildren(h('p', { class: 'subtle' }, 'Проверяем каталог выпусков…'));
     try {
       const current = await api('/server-releases');
-      const rows = list(current.releases).map((release) => [mono(release.tag),
+      const rows = list(current.releases).map(release => [mono(release.tag),
         release.prerelease ? 'Тестовый' : 'Основной', date(release.publishedAt),
         disclosure('Изменения', h('p', { class: 'text-block' }, release.notes || 'Описание отсутствует.')),
-        data.enabled && release.upgrade ? button('Выбрать выпуск', { onclick: async (choose) => {
-          choose.currentTarget.disabled = true;
-          try { await schedule('update', release.tag); }
-          catch (error) { feedback.replaceChildren(errorMessage(error)); }
-          finally { choose.currentTarget.disabled = false; }
+        snapshot.enabled && release.upgrade ? button('Выбрать выпуск', { onclick: () => {
+          updatePanel.open = true;
+          const input = updateForm.elements.releaseId;
+          input.value = release.tag;
+          input.focus();
         } }) : '—']);
       available.replaceChildren(listDetails([['Установлено', mono(current.installed)], ['Проверено', date(current.checkedAt)]]),
-        table('Выпуски на GitHub', ['Тег', 'Канал', 'Выпущен', 'Примечания', 'Действие'], rows,
-          'Подписанные выпуски в каталоге не найдены.'));
-    } catch (error) {
-      available.replaceChildren(errorMessage(error));
-    } finally {
-      control.disabled = false;
-    }
+        table('Выпуски на GitHub', ['Тег', 'Канал', 'Выпущен', 'Примечания', 'Действие'], rows, 'Подписанные выпуски в каталоге не найдены.'));
+    } catch (error) { available.replaceChildren(errorMessage(error)); }
+    finally { control.disabled = false; }
   } });
-  const controls = data.enabled && panel('Управление сервером', h('div', { class: 'panel-body stack' },
-    h('div', { class: 'actions' }, button('Создать резервную копию', { symbol: 'document', onclick: async (event) => {
-      const control = event.currentTarget;
-      control.disabled = true;
-      try { await schedule('backup'); } catch (error) { feedback.replaceChildren(errorMessage(error)); }
-      finally { control.disabled = false; }
-    } }), button('Откатить версию', { tone: 'danger-text', onclick: async (event) => {
-      const control = event.currentTarget;
-      control.disabled = true;
-      try { await schedule('rollback'); } catch (error) { feedback.replaceChildren(errorMessage(error)); }
-      finally { control.disabled = false; }
-    } })),
-    disclosure('Обновить сервер', form([field('Идентификатор релиза', 'releaseId', { required: true })], 'Поставить обновление в очередь',
-      (values) => schedule('update', values.get('releaseId').trim())))));
-  const rows = list(data.items).map((item) => [operationNames[item.operation] || val(item.operation),
-    pill(...(states[item.status] || [val(item.status), 'neutral'])), date(item.createdAt), date(item.startedAt), date(item.finishedAt),
-    disclosure('Сведения', listDetails([['Идентификатор', mono(item.id)], ['Релиз', mono(item.releaseId)], ['Резервная копия', mono(item.backupName)], ['Результат', item.message]]))]);
-  main.replaceChildren(title('Обслуживание', 'Резервное копирование, обновление сервера и состояние операций.',
-    button('Обновить состояние', { symbol: 'refresh', onclick: refresh })), feedback,
-    data.enabled ? controls : h('p', { class: 'notice' }, 'Помощник обслуживания отключён на сервере.'),
+  const controls = panel('Управление сервером', h('div', { class: 'panel-body stack' }, h('div', { class: 'actions' },
+    runButton('Создать резервную копию', 'backup', { symbol: 'document' }),
+    runButton('Откатить версию', 'rollback', { tone: 'danger-text' })), updatePanel));
+  main.replaceChildren(title('Обслуживание', 'Запланируйте обновление, следите за этапами и проверяйте результат.',
+    button('Обновить состояние', { symbol: 'refresh', onclick: reload })), feedback, connection,
+    snapshot.enabled ? controls : h('p', { class: 'notice' }, 'Помощник обслуживания отключён на сервере.'),
     panel('Выпуски сервера', h('div', { class: 'panel-body stack' }, h('div', { class: 'actions' }, catalog), available)),
-    panel('Операции', table('Обслуживание', ['Операция', 'Статус', 'В очереди с', 'Начало', 'Окончание', 'Подробнее'], rows,
-      'Операции ещё не выполнялись.')));
+    panel('Операции', [lastError, history]));
+  draw();
+  if (main.isConnected && snapshot.enabled) setTimeout(tick, 6_000);
+
+  function runButton(label, kind, props) {
+    return button(label, { ...props, onclick: async (event) => {
+      const control = event.currentTarget;
+      control.disabled = true;
+      try { await submit(kind); }
+      catch (error) { feedback.replaceChildren(errorMessage(error)); }
+      finally { control.disabled = false; }
+    } });
+  }
+  async function submit(operation, releaseId, scheduledAt) {
+    if (operation !== 'backup' && !await confirmAction(operationNames[operation], scheduledAt
+      ? `Релиз ${releaseId}. Запуск после ${date(scheduledAt)}. Сервер может быть временно недоступен.`
+      : 'Сервер может быть временно недоступен. Продолжить запуск операции?', scheduledAt ? 'Запланировать' : 'Запустить')) return;
+    const result = await api('/operations', { method: 'POST', body: { operation, releaseId, scheduledAt } });
+    feedback.replaceChildren(h('p', { class: 'notice success' }, result.scheduledAt
+      ? `Обновление запланировано на ${date(result.scheduledAt)}.` : 'Операция поставлена в очередь.'));
+    await reload();
+  }
+  function draw() {
+    const open = new Set([...history.querySelectorAll('details[open]')].map(element => element.dataset.operation));
+    const rows = list(snapshot.items).map(item => {
+      const journal = list(item.log).map(entry => h('li', {}, h('time', { datetime: entry.at, class: 'tabular' }, date(entry.at)),
+        ' · ', h('strong', {}, stages[entry.stage] || states[entry.stage]?.[0] || val(entry.stage)), h('p', {}, entry.message)));
+      const more = disclosure('Журнал и результат', [listDetails([['Идентификатор', mono(item.id)],
+        ['Резервная копия', mono(item.backupName)], ['Результат', item.message], ['Ошибка', item.error]]),
+      journal.length ? h('ol', { class: 'operation-log' }, journal) : h('p', { class: 'subtle' }, 'Записи появятся после начала работы помощника.')]);
+      more.dataset.operation = item.id;
+      more.open = open.has(item.id);
+      return [h('div', { class: 'cell-stack' }, h('strong', {}, operationNames[item.operation] || val(item.operation)), item.releaseId && mono(item.releaseId)),
+        h('div', { class: 'cell-stack' }, pill(...(states[item.status] || [val(item.status), 'neutral'])),
+          stages[item.stage] && h('small', {}, stages[item.stage])), date(item.scheduledAt), date(item.startedAt), date(item.finishedAt),
+        [more, item.status === 'scheduled' && button('Отменить расписание', { tone: 'danger-text', onclick: async () => {
+          if (!await confirmAction('Отменить запланированное обновление?', 'Помощник обработает отмену до начала установки.', 'Отменить расписание')) return;
+          try { await api(`/operations/${id(item.id)}`, { method: 'DELETE' }); await reload(); }
+          catch (error) { feedback.replaceChildren(errorMessage(error)); }
+        } })]];
+    });
+    lastError.replaceChildren(snapshot.lastError ? h('div', { class: 'panel-body' }, h('p', { class: 'notice error' },
+      h('strong', {}, 'Последняя ошибка'), h('span', {}, `${date(snapshot.lastError.finishedAt || snapshot.lastError.createdAt)} · ${snapshot.lastError.error}`))) : '');
+    history.replaceChildren(table('Операции обслуживания', ['Операция', 'Статус и этап', 'Запланировано', 'Начало', 'Окончание', 'Подробнее'],
+      rows, 'Операции ещё не выполнялись.'));
+  }
+  async function reload() {
+    if (loading) return;
+    loading = true;
+    try {
+      const next = await api('/operations');
+      if (!main.isConnected) return;
+      const changed = JSON.stringify(next) !== JSON.stringify(snapshot);
+      snapshot = next;
+      connection.replaceChildren();
+      if (changed) draw();
+    } catch (error) {
+      if (!main.isConnected) return;
+      connection.replaceChildren(error.status === 401 || error.status === 403 ? errorMessage(error) : h('p', { class: 'notice' },
+        'Сервер временно недоступен. Состояние операции обновится после восстановления связи.'));
+    } finally { loading = false; }
+  }
+  async function tick() {
+    if (!main.isConnected) return;
+    if (!document.hidden && snapshot.items.some(item => active.includes(item.status))) await reload();
+    if (main.isConnected) setTimeout(tick, 6_000);
+  }
 }

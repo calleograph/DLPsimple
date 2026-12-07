@@ -189,20 +189,6 @@ check_local_image() {
     printf '%s\n' "$id"
 }
 
-for prerequisite in postgres:17 caddy:2-alpine; do
-    if ! docker image inspect "$prerequisite" >/dev/null 2>&1; then
-        [[ -z "$assets_dir" ]] || fail "Перед установкой из локальных файлов загрузите образ $prerequisite."
-        docker pull "$prerequisite" >&2
-    fi
-done
-if docker image inspect "$image" >/dev/null 2>&1; then
-    check_local_image >/dev/null || fail "Тег $image уже занят другим образом."
-else
-    docker image load --input "$stage/server-image.tar.gz" >&2
-fi
-verified_image=$(check_local_image) ||
-    fail "Загруженный образ не соответствует подписанному комплекту."
-
 staged_bundle="$stage/bundle"
 mkdir -- "$staged_bundle"
 (
@@ -221,7 +207,23 @@ if [[ -e "$destination" || -L "$destination" ]]; then
         fail "Каталог $destination недоступен."
     diff -qr -- "$staged_bundle" "$destination" >/dev/null ||
         fail "В каталоге $destination уже находится другой комплект."
+fi
+
+for prerequisite in postgres:17 caddy:2-alpine; do
+    if ! docker image inspect "$prerequisite" >/dev/null 2>&1; then
+        [[ -z "$assets_dir" ]] || fail "Перед установкой из локальных файлов загрузите образ $prerequisite."
+        docker pull "$prerequisite" >&2
+    fi
+done
+if docker image inspect "$image" >/dev/null 2>&1; then
+    check_local_image >/dev/null || fail "Тег $image уже занят другим образом."
 else
+    docker image load --input "$staged_bundle/.release/server-image.tar.gz" >&2
+fi
+verified_image=$(check_local_image) ||
+    fail "Загруженный образ не соответствует подписанному комплекту."
+
+if [[ ! -e "$destination" ]]; then
     mv -T --no-clobber -- "$staged_bundle" "$destination"
     [[ ! -e "$staged_bundle" ]] || fail "Каталог $destination уже создан другим процессом."
 fi

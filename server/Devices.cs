@@ -7,7 +7,7 @@ internal static partial class Devices
 {
     internal static readonly string[] Categories =
         ["session", "application", "process", "powershell", "administration", "diagnostic", "browser", "directory",
-         "corporate", "security", "test-screenshot"];
+         "corporate", "security", "test-screenshot", SoftwareInventory.Category];
     private static readonly HashSet<string> MetadataKeys = new(StringComparer.Ordinal)
     {
         "eventId", "recordId", "provider", "channel", "logonType", "processName", "application", "idleMs",
@@ -32,12 +32,83 @@ internal static partial class Devices
         api.MapPost("/sources", RegisterSource).RequireAuthorization("manage");
         api.MapPost("/devices/{id:guid}/revoke", Revoke).RequireAuthorization("manage");
         api.MapPatch("/devices/{id:guid}/group", ChangeGroup).RequireAuthorization("manage");
+        api.MapGet("/fleet/devices", Fleet).RequireAuthorization("manage");
+        api.MapPatch("/fleet/devices/group", ChangeFleetGroup).RequireAuthorization("manage");
+        api.MapGet("/fleet/versions", FleetVersions).RequireAuthorization("manage");
         api.MapGet("/events", Timeline).RequireAuthorization("investigate");
         api.MapGet("/events/activity", Activity).RequireAuthorization("investigate");
     }
 
     private static Task<IResult> List(Store store) => Inventory(store, false);
     private static Task<IResult> ListSources(Store store) => Inventory(store, true);
+
+    private static async Task<IResult> Fleet(string? q, string? group, string? status, string? version, int? page,
+        int? size, Store store)
+    {
+        var term = Store.Require(q, "Имя устройства", 128, 0);
+        var groupName = Store.Require(group, "Группа", 80, 0);
+        var clientVersion = Store.Require(version, "Версия клиента", 48, 0);
+        var state = status is null or "" ? "" : Store.EnumValue(status, "Статус", "online", "offline", "pending", "revoked");
+        var currentPage = page ?? 1;
+        var pageSize = size ?? 50;
+        if (currentPage is < 1 or > 100_000 || pageSize is < 1 or > 100)
+            throw new RequestError("Укажите допустимую страницу и размер выборки от 1 до 100.");
+
+        await using var db = await store.Open();
+        return Results.Ok(await Store.Json(db, """
+            WITH stations AS (
+                SELECT *, CASE WHEN revoked THEN 'revoked' WHEN last_seen IS NULL THEN 'pending'
+                    WHEN last_seen >= now() - interval '3 minutes' THEN 'online' ELSE 'offline' END state
+                FROM devices WHERE source_kind='windows'
+            ), filtered AS (
+                SELECT * FROM stations WHERE ($1='' OR strpos(lower(hostname),lower($1))>0)
+                    AND ($2 OR group_name=$3) AND ($4='' OR state=$4) AND ($5='' OR version=$5)
+            ), directory AS (
+                SELECT lower(hostname) sort, id, jsonb_build_object('id',id,'hostname',hostname,'os',os,'version',version,
+                    'registeredAt',registered_at,'lastSeen',last_seen,'policyVersion',policy_version,'queueDepth',queue_depth,
+                    'error',error,'sourceStatus',source_status,'status',state,'revoked',revoked,'group',group_name,
+                    'updateKeyIssued',EXISTS(SELECT 1 FROM windows_deployment_keys k WHERE k.device_id=filtered.id)) entry
+                FROM filtered ORDER BY lower(hostname),id OFFSET $6 LIMIT $7
+            )
+            SELECT jsonb_build_object('total',(SELECT count(*) FROM filtered), 'page',$8,'size',$7,
+                'groups', coalesce((SELECT jsonb_agg(name ORDER BY name) FROM (
+                    SELECT DISTINCT group_name name FROM stations UNION SELECT DISTINCT group_name FROM policies
+                ) g),'[]'::jsonb),
+                'versions', coalesce((SELECT jsonb_agg(version ORDER BY version) FROM (SELECT DISTINCT version FROM stations) v),'[]'::jsonb),
+                'items', coalesce((SELECT jsonb_agg(entry ORDER BY sort,id) FROM directory),'[]'::jsonb))::text
+            """, term, group is null, groupName, state, clientVersion, (currentPage - 1) * pageSize, pageSize, currentPage));
+    }
+
+    private static async Task<IResult> ChangeFleetGroup(FleetGroupInput input, HttpContext http, Store store)
+    {
+        if (input.Ids is not { Length: >= 1 and <= 100 } ids || ids.Contains(Guid.Empty) || ids.Distinct().Count() != ids.Length)
+            throw new RequestError("Выберите от 1 до 100 разных рабочих станций.");
+        var group = Store.Require(input.Group, "Группа", 80, 0);
+        await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        if (await Store.Execute(db, """
+            UPDATE devices SET group_name=$2 WHERE id=ANY($1) AND source_kind='windows' AND NOT revoked
+            """, ids, group) != ids.Length)
+            throw new RequestError("Часть выбранных станций стала недоступна. Обновите список и повторите выбор.", 409);
+        foreach (var id in ids)
+            await Store.Audit(db, Accounts.Actor(http), "assign_device_group", id.ToString());
+        await tx.CommitAsync();
+        return Results.Ok(new { updated = ids.Length });
+    }
+
+    private static async Task<IResult> FleetVersions(Store store)
+    {
+        await using var db = await store.Open();
+        return Results.Ok(await Store.Json(db, """
+            SELECT coalesce(jsonb_agg(to_jsonb(x) ORDER BY x."group",x.version),'[]')::text
+            FROM (SELECT group_name AS "group",version,count(*) total,
+                count(*) FILTER (WHERE last_seen >= now() - interval '3 minutes') online,
+                count(*) FILTER (WHERE last_seen IS NULL) pending
+                FROM devices WHERE source_kind='windows' AND NOT revoked GROUP BY group_name,version) x
+            """));
+    }
+
+    private sealed record FleetGroupInput(Guid[]? Ids, string? Group);
 
     private static async Task<IResult> Inventory(Store store, bool sources)
     {
@@ -149,6 +220,7 @@ internal static partial class Devices
         await using var tx = await db.BeginTransactionAsync();
         if (await Store.Execute(db, "UPDATE devices SET revoked=true WHERE id=$1 AND NOT revoked", id) != 1)
             throw new RequestError("Активное устройство не найдено.", 404);
+        await Store.Execute(db, "DELETE FROM windows_deployment_keys WHERE device_id=$1", id);
         await Store.Audit(db, Accounts.Actor(http), "revoke_device", id.ToString());
         await tx.CommitAsync();
         return Results.NoContent();
@@ -343,7 +415,7 @@ internal static partial class Devices
         return (start, end);
     }
 
-    private static async Task<Guid> Authenticate(NpgsqlConnection db, HttpContext http, bool lockRow = false)
+    internal static async Task<Guid> Authenticate(NpgsqlConnection db, HttpContext http, bool lockRow = false)
     {
         var auth = http.Request.Headers.Authorization.ToString();
         if (!auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))

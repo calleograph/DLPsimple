@@ -37,13 +37,20 @@ compose() {
 }
 
 project_is_empty() {
-    local containers volumes
+    local containers networks volumes
     containers=$(docker ps -aq --filter "label=com.docker.compose.project=$DLP_PROJECT") || return
+    networks=$(docker network ls --format '{{.Name}}' --filter "name=^${DLP_PROJECT}_default$") || return
     volumes=$(docker volume ls -q --filter "label=com.docker.compose.project=$DLP_PROJECT") || return
-    [[ -z "$volumes" ]] || return 1
+    [[ -z "$volumes$networks" ]] || return 1
     volumes=$(docker volume ls -q) || return
     [[ -z "$containers" && $'\n'"$volumes"$'\n' != *$'\n'"${DLP_PROJECT}_app"$'\n'* &&
         $'\n'"$volumes"$'\n' != *$'\n'"${DLP_PROJECT}_postgres"$'\n'* ]]
+}
+
+operation_stage() {
+    if [[ "${DLP_RECORD_OPERATION_STAGES:-}" == 1 ]]; then
+        printf 'DLP_STAGE:%s\n' "$1"
+    fi
 }
 
 wait_https() {

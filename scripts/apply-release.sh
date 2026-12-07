@@ -5,7 +5,8 @@ umask 077
 # shellcheck source=scripts/deployment-common.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/deployment-common.sh"
 
-[[ $# == 7 ]] || fail "Использование: $0 КАТАЛОГ update|rollback ВЕРСИЯ ID АРХИВ ФАЙЛ_ПАРОЛЬНОЙ_ФРАЗЫ ПУБЛИЧНЫЙ_КЛЮЧ"
+[[ $# == 7 || ( $# == 8 && $8 == --staged-only ) ]] ||
+    fail "Использование: $0 КАТАЛОГ update|rollback ВЕРСИЯ ID АРХИВ ФАЙЛ_ПАРОЛЬНОЙ_ФРАЗЫ ПУБЛИЧНЫЙ_КЛЮЧ [--staged-only]"
 load_instance "$1"
 operation=$2
 requested_version=${3#v}
@@ -32,6 +33,7 @@ cleanup() {
     trap - EXIT
     rm -rf -- "$stage"
     if "$quiesced" && ! "$committed"; then
+        operation_stage rollback
         DLP_DATA_SUFFIX=$original_suffix
         DLP_SERVER_IMAGE=$original_image
         if compose rm --force --stop proxy && compose up --pull never --no-build --force-recreate -d && wait_https; then
@@ -58,6 +60,8 @@ case "$operation" in
             [[ ! -L "$bundle_dir" && ! -L "$local_bundle" && ! -L "$local_bundle/.release" &&
                 -d "$local_bundle/.release" ]] || fail "Локальный комплект релиза недоступен."
             asset_args=(--assets-dir "$local_bundle/.release")
+        elif [[ "${8:-}" == --staged-only ]]; then
+            fail "Для обновления по расписанию подготовьте утверждённый подписанный комплект $local_bundle."
         fi
         base="https://github.com/calleograph/DLPsimple/releases/download/v$requested_version"
         for asset in server-release.json server-release.json.sig; do
@@ -124,14 +128,17 @@ if docker volume inspect "${DLP_PROJECT}_app$target_suffix" >/dev/null 2>&1 ||
     fail "Тома целевой версии уже существуют."
 fi
 
+operation_stage backup
 "$repo_root/scripts/backup.sh" "$DLP_STATE_DIR" "$backup" "$passphrase" --keep-stopped
 quiesced=true
 compose rm --force proxy
+operation_stage restoring
 unseal_backup "$backup" "$stage" "$original_version"
 
 DLP_DATA_SUFFIX=$target_suffix
 DLP_SERVER_IMAGE=$target_image
 restore_files "$stage"
+operation_stage starting
 compose up --pull never --no-build --force-recreate --no-deps -d web
 web_container=$(compose ps -q web)
 for (( attempt=1; ; attempt++ )); do
@@ -154,6 +161,7 @@ DLP_PREVIOUS_VERSION=$original_version
 CONFIG
 mv -f -- "$stage/new-release.env" "$DLP_STATE_DIR/release.env"
 committed=true
+operation_stage publishing
 compose up --pull never --no-build -d proxy
 wait_https || fail "Новая версия готова, но проверка опубликованного HTTPS не прошла. Проверьте прокси."
 printf 'Активная версия: %s\n' "$target_version"

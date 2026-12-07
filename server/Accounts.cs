@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Claims;
 using System.Security.Cryptography;
 using Microsoft.AspNetCore.Authentication;
@@ -8,6 +9,8 @@ using OtpNet;
 
 internal static class Accounts
 {
+    private const string AuthVersionClaim = "dlp:auth-version";
+
     internal static void Map(RouteGroupBuilder api)
     {
         api.MapGet("/session", Session);
@@ -16,6 +19,7 @@ internal static class Accounts
         api.MapPost("/logout", Logout).RequireAuthorization();
         api.MapGet("/users", Users).RequireAuthorization("owner");
         api.MapPost("/users", CreateUser).RequireAuthorization("owner");
+        api.MapPatch("/users/{id:guid}", UpdateUser).RequireAuthorization("owner");
         api.MapPost("/users/{id:guid}/disable", Disable).RequireAuthorization("owner");
     }
 
@@ -74,8 +78,9 @@ internal static class Accounts
         string role;
         string hash;
         byte[] encrypted;
+        long authVersion;
         await using (var command = Store.Command(db,
-            "SELECT id,role,password_hash,totp FROM users WHERE username=$1 AND active", username))
+            "SELECT id,role,password_hash,totp,auth_version FROM users WHERE username=$1 AND active", username))
         await using (var rows = await command.ExecuteReaderAsync())
         {
             if (!await rows.ReadAsync())
@@ -88,6 +93,7 @@ internal static class Accounts
             role = rows.GetString(1);
             hash = rows.GetString(2);
             encrypted = rows.GetFieldValue<byte[]>(3);
+            authVersion = rows.GetInt64(4);
         }
 
         if (hashes.VerifyHashedPassword(username, hash, input.Password) == PasswordVerificationResult.Failed)
@@ -100,7 +106,8 @@ internal static class Accounts
                 throw InvalidLogin();
             await using var tx = await db.BeginTransactionAsync();
             if (await Store.Execute(db,
-                    "UPDATE users SET last_totp_step=$2 WHERE id=$1 AND active AND last_totp_step<$2", id, step) != 1)
+                    "UPDATE users SET last_totp_step=$2 WHERE id=$1 AND active AND last_totp_step<$2 AND auth_version=$3",
+                    id, step, authVersion) != 1)
                 throw InvalidLogin();
             await Store.Audit(db, username, "login", username);
             await tx.CommitAsync();
@@ -113,11 +120,31 @@ internal static class Accounts
         {
             new Claim(ClaimTypes.NameIdentifier, id.ToString()),
             new Claim(ClaimTypes.Name, username),
-            new Claim(ClaimTypes.Role, role)
+            new Claim(ClaimTypes.Role, role),
+            new Claim(AuthVersionClaim, authVersion.ToString(CultureInfo.InvariantCulture))
         };
         var identity = new ClaimsIdentity(claims, CookieAuthenticationDefaults.AuthenticationScheme);
         await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity));
         return Results.Ok(new { username, role });
+    }
+
+    internal static async Task ValidatePrincipal(CookieValidatePrincipalContext context)
+    {
+        var principal = context.Principal;
+        if (!Guid.TryParse(principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var id))
+        {
+            context.RejectPrincipal();
+            return;
+        }
+
+        var store = context.HttpContext.RequestServices.GetRequiredService<Store>();
+        await using var db = await store.Open(context.HttpContext.RequestAborted);
+        var state = await Store.Scalar<string>(db,
+            "SELECT role || ':' || auth_version::text FROM users WHERE id=$1 AND active", id);
+        var role = principal!.FindFirstValue(ClaimTypes.Role);
+        var version = principal.FindFirstValue(AuthVersionClaim) ?? "0";
+        if (!string.Equals(state, $"{role}:{version}", StringComparison.Ordinal))
+            context.RejectPrincipal();
     }
 
     private static async Task<IResult> Logout(HttpContext http, Store store)
@@ -156,11 +183,39 @@ internal static class Accounts
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         var name = await Store.Scalar<string>(db, """
-            UPDATE users SET active=false WHERE id=$1 AND role<>'owner' AND active RETURNING username
+            UPDATE users SET active=false,auth_version=auth_version+1
+            WHERE id=$1 AND role<>'owner' AND active RETURNING username
             """, id);
         if (name is null)
             throw new RequestError("Действующая учётная запись не найдена или защищена.", 404);
         await Store.Audit(db, Actor(http), "disable_user", name);
+        await tx.CommitAsync();
+        return Results.NoContent();
+    }
+
+    private static async Task<IResult> UpdateUser(Guid id, UserUpdateInput input, HttpContext http, Store store)
+    {
+        if (input.Role is null && input.Active is null)
+            throw new RequestError("Укажите роль или состояние доступа.");
+        var role = input.Role is null ? null : Store.EnumValue(input.Role, "Роль", "admin", "analyst");
+        await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        var name = await Store.Scalar<string>(db, """
+            UPDATE users
+            SET role=coalesce($2::text,role),active=coalesce($3::boolean,active),auth_version=auth_version+1
+            WHERE id=$1 AND role<>'owner'
+              AND (role IS DISTINCT FROM coalesce($2::text,role) OR active IS DISTINCT FROM coalesce($3::boolean,active))
+            RETURNING username
+            """, id, role, input.Active);
+        if (name is null)
+        {
+            if (!await Store.Scalar<bool>(db, "SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND role<>'owner')", id))
+                throw new RequestError("Учётная запись не найдена или защищена.", 404);
+        }
+        else
+        {
+            await Store.Audit(db, Actor(http), "update_user", name);
+        }
         await tx.CommitAsync();
         return Results.NoContent();
     }
@@ -203,4 +258,5 @@ internal static class Accounts
     internal sealed record SetupInput(string? Token, string? Organization, string? Username, string? Password);
     internal sealed record LoginInput(string? Username, string? Password, string? Code);
     internal sealed record UserInput(string? Username, string? Password, string? Role);
+    internal sealed record UserUpdateInput(string? Role, bool? Active);
 }
