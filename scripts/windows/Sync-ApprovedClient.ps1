@@ -33,21 +33,29 @@ try {
     $privilegedWrites = [Security.AccessControl.FileSystemRights]::Write -bor
         [Security.AccessControl.FileSystemRights]::Delete -bor [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor [Security.AccessControl.FileSystemRights]::TakeOwnership
+    $sections = [Security.AccessControl.AccessControlSections]::Owner -bor [Security.AccessControl.AccessControlSections]::Access
+    $sidType = [Security.Principal.SecurityIdentifier]
     foreach ($name in $paths.Keys) {
         $path = $paths[$name]
         $stage = "check-path-$name"
-        if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        $attributes = [IO.File]::GetAttributes($path)
+        if ($attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw 'The Windows deployment requires local paths without reparse points.'
         }
-        $stage = "read-acl-$name"
-        $acl = Get-Acl -LiteralPath $path
-        $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
-        $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        $stage = "read-security-descriptor-$name"
+        $acl = if ($attributes -band [IO.FileAttributes]::Directory) {
+            [IO.Directory]::GetAccessControl($path, $sections)
+        }
+        else {
+            [IO.File]::GetAccessControl($path, $sections)
+        }
         $stage = "check-owner-$name"
+        $owner = $acl.GetOwner($sidType)
         if (!$owner -or $owner.Value -notin $administrators) {
             throw 'A deployment path must belong to SYSTEM or Administrators.'
         }
         $stage = "check-acl-$name"
+        $rules = $acl.GetAccessRules($true, $true, $sidType)
         if ($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $administrators -and
                 ($path -eq $configuration -or ($_.FileSystemRights -band $privilegedWrites)) }) {
             throw 'Restrict the deployment directory and scripts to privileged writers and deployment.json to privileged readers.'
@@ -155,7 +163,8 @@ try {
     $exitCode = $LASTEXITCODE
 }
 catch {
-    Write-Output "DLPsimple status=failed stage=$stage"
+    $errorType = $_.Exception.GetBaseException().GetType().Name
+    Write-Output "DLPsimple status=failed stage=$stage error=$errorType"
 }
 finally {
     if ($deadline) { $deadline.Dispose() }
