@@ -82,6 +82,7 @@ internal static class WindowsRolloutSmoke
             var permissions = new DirectorySecurity();
             SetAdminOwner(permissions, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit);
             deployment.Create(permissions);
+            deployment.SetAccessControl(permissions);
             File.WriteAllText(Path.Combine(deployment.FullName, "deployment.json"), JsonSerializer.Serialize(new
             {
                 serverUrl = new Uri(api.Urls.Single()).AbsoluteUri,

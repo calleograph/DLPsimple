@@ -224,6 +224,7 @@ def smoke(config):
         call("GET", path, actor="analyst", status=404)
         call("POST", "/devices/" + device["deviceId"] + "/revoke", actor="admin", status=204)
         call("GET", "/device/policy", key=key, status=401)
+        call("GET", "/windows-deployment/assignment", key=next_key["token"], status=401)
         audit = call("GET", "/audit", actor="owner")
         expect({"view_material", "export_case", "revoke_device"} <= {row["action"] for row in audit},
                "administrative and evidence audit")
@@ -235,6 +236,20 @@ def smoke(config):
              data=dict(restore, passphrase="Synthetic incorrect passphrase"))
         restored = call("POST", "/configuration/import", actor="owner", data=restore)
         expect(restored["organization"] == "Synthetic trials" and restored["policies"] == 2, "portable configuration")
+        group = "Inventory Trial"
+        token = call("POST", "/enrollment-tokens", actor="admin", data={"group": group})["token"]
+        inventory_device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname="inventory-client"))
+        inventory_key = inventory_device["deviceToken"]
+        snapshot = dict(snapshotId=str(uuid.uuid4()), collectedAt=dt.datetime.now(dt.timezone.utc).isoformat(),
+                        items=[dict(name="Synthetic Editor", publisher="Synthetic Publisher", version="1.2.3")])
+        call("POST", "/device/software-inventory", key=inventory_key, data=snapshot, status=403)
+        call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["software-inventory"],
+             group=group, applications=[], description="Explicit synthetic inventory policy"))
+        expect(call("POST", "/device/software-inventory", key=inventory_key, data=snapshot)["accepted"], "opt-in inventory")
+        expect(call("POST", "/device/software-inventory", key=inventory_key, data=snapshot)["duplicate"], "inventory retry")
+        call("GET", "/fleet/software", actor="analyst", status=403)
+        inventory = call("GET", "/fleet/software?q=editor&group=Inventory%20Trial", actor="admin")
+        expect(inventory["total"] == 1 and inventory["items"][0]["devices"] == 1, "software inventory filters")
         print("DLPsimple API: setup/MFA, registration, policy, authorized timeline, case isolation, OCR and exports passed.")
 
 

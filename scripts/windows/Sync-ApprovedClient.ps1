@@ -13,7 +13,7 @@ $trustedDirectory = Join-Path $programFiles 'DLPsimple-Deployment'
 $configuration = Join-Path $trustedDirectory 'deployment.json'
 $installerScript = Join-Path $trustedDirectory 'Install-ApprovedClient.ps1'
 $client = Join-Path $programFiles 'DLPsimple\DLPsimple.Client.exe'
-$stage = 'local-configuration'
+$stage = 'check-windows-powershell'
 $work = $null
 $http = $null
 $deadline = $null
@@ -22,32 +22,48 @@ try {
     if ($PSVersionTable.PSEdition -ne 'Desktop' -or ![Environment]::Is64BitProcess -or $PSScriptRoot -ne $trustedDirectory) {
         throw 'Deploy both scripts to the protected Program Files directory and use 64-bit PowerShell.'
     }
-    foreach ($path in $trustedDirectory, $PSCommandPath, $configuration, $installerScript) {
-        if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw 'The Windows deployment requires local paths without reparse points.'
-        }
+    $paths = [ordered]@{
+        'deployment-directory' = $trustedDirectory
+        'sync-script' = $PSCommandPath
+        'installer-script' = $installerScript
+        'deployment-config' = $configuration
     }
+    $stage = 'check-acl-mask'
     $administrators = @('S-1-5-18', 'S-1-5-32-544')
     $privilegedWrites = [Security.AccessControl.FileSystemRights]::Write -bor
         [Security.AccessControl.FileSystemRights]::Delete -bor [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor
         [Security.AccessControl.FileSystemRights]::ChangePermissions -bor [Security.AccessControl.FileSystemRights]::TakeOwnership
-    foreach ($path in $trustedDirectory, $PSCommandPath, $configuration, $installerScript) {
+    foreach ($name in $paths.Keys) {
+        $path = $paths[$name]
+        $stage = "check-path-$name"
+        if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'The Windows deployment requires local paths without reparse points.'
+        }
+        $stage = "read-acl-$name"
         $acl = Get-Acl -LiteralPath $path
+        $owner = $acl.GetOwner([Security.Principal.SecurityIdentifier])
         $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-        if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $administrators -or
-            ($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $administrators -and
-                ($path -eq $configuration -or ($_.FileSystemRights -band $privilegedWrites)) })) {
+        $stage = "check-owner-$name"
+        if (!$owner -or $owner.Value -notin $administrators) {
+            throw 'A deployment path must belong to SYSTEM or Administrators.'
+        }
+        $stage = "check-acl-$name"
+        if ($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $administrators -and
+                ($path -eq $configuration -or ($_.FileSystemRights -band $privilegedWrites)) }) {
             throw 'Restrict the deployment directory and scripts to privileged writers and deployment.json to privileged readers.'
         }
     }
-    $settings = Get-Content -LiteralPath $configuration -Raw | ConvertFrom-Json
-    $origin = $null
-    if (![Uri]::TryCreate($settings.serverUrl, [UriKind]::Absolute, [ref]$origin) -or
+    $stage = 'read-deployment-config'
+    $settings = Get-Content -LiteralPath $configuration -Encoding UTF8 -Raw | ConvertFrom-Json
+    $stage = 'check-deployment-config'
+    [Uri]$origin = $null
+    if (![Uri]::TryCreate([string]$settings.serverUrl, [UriKind]::Absolute, [ref]$origin) -or
         $origin.Scheme -ne 'https' -or $origin.AbsolutePath -ne '/' -or $origin.UserInfo -or $origin.Query -or $origin.Fragment -or
         "$($settings.deviceUpdateToken)" -notmatch '^[A-Za-z0-9_-]{32,128}$' -or
         "$($settings.signerThumbprint)" -notmatch '^[0-9A-Fa-f]{40}$') {
         throw 'Invalid HTTPS origin, device update key or Authenticode pin.'
     }
+    $stage = 'read-installed-version'
     if (!(Test-Path -LiteralPath $client -PathType Leaf)) {
         Write-Output 'DLPsimple status=client-not-installed'
         exit 1
