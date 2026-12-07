@@ -106,7 +106,7 @@ async function caseDetail(main, key, refresh, currentUser) {
         })),
           material.ocrText && disclosure(material.contentType === 'image/png' ? 'Распознанный текст' : 'Извлечённый текст',
             h('p', { class: 'text-block' }, material.ocrText))),
-    ]), query ? 'В материалах дела совпадений нет. Измените запрос или очистите поиск.' : 'Подтверждающие материалы пока не загружены.'));
+    ]), query ? 'В материалах дела совпадений нет. Измените запрос или очистите поиск.' : 'Подтверждающие материалы пока не загружены.', { stacked: true }));
   };
   renderMaterials('');
   const materialSearch = h('div', { class: 'panel-body limited', oninput: (event) => renderMaterials(event.target.value) },

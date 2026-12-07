@@ -139,9 +139,10 @@ export async function events(main, { key }) {
   activityPanel.addEventListener('toggle', async () => {
     if (activityPanel.open && !activity.hasChildNodes()) await loadActivity(state);
   });
-  const subjectPanel = !caseId && panel('Поиск компьютера или пользователя', h('div', { class: 'panel-body' }, subjectSearch({
+  const subjectPanel = !caseId && h('section', { class: 'surface filters', id: 'timeline-subject-search',
+    hidden: Boolean(subject.deviceId || subject.account), 'aria-label': 'Поиск компьютера или пользователя' }, subjectSearch({
     period: () => currentPeriod(), destination: forSubject,
-  })));
+  }));
   const head = caseId ? title('Хронология дела', 'Связанные события и подтверждающие материалы.',
     link('К расследованию', `#cases/${id(caseId)}`, { tone: 'quiet', symbol: 'back' }))
     : title('Хронология', 'События рабочих станций и подключённых источников аудита.');
@@ -172,8 +173,18 @@ export async function events(main, { key }) {
     scope.hidden = !subject.account && !subject.deviceId;
     if (scope.hidden) return;
     const label = items.find(event => event.deviceId === subject.deviceId)?.hostname || subject.deviceId;
+    const change = subjectPanel && button('Выбрать другой объект', { tone: 'quiet', onclick: () => {
+      subjectPanel.hidden = !subjectPanel.hidden;
+      change.setAttribute('aria-expanded', String(!subjectPanel.hidden));
+      if (!subjectPanel.hidden) subjectPanel.querySelector('input[type="search"]').focus();
+    } });
+    if (change) {
+      change.setAttribute('aria-controls', subjectPanel.id);
+      change.setAttribute('aria-expanded', String(!subjectPanel.hidden));
+    }
     scope.replaceChildren(h('div', {}, h('strong', {}, 'Выбранный объект'), h('p', {},
-      [label, subject.account].filter(Boolean).join(' · '))), link('Все объекты', forSubject({}), { tone: 'quiet' }));
+      [label, subject.account].filter(Boolean).join(' · '))),
+    h('div', { class: 'actions' }, change, link('Все объекты', forSubject({}), { tone: 'quiet' })));
   }
   function render() {
     if (!state) return;

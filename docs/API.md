@@ -47,3 +47,11 @@
 `POST /device/software-inventory` принимает `snapshotId`, `collectedAt` и массив `items` с `name`, `publisher` и `version`. Снимок требует ключ регистрации Windows и разрешение политики `software-inventory`. `GET /fleet/software` с правом `manage` агрегирует версии приложений. Поддерживаются `q`, `group`, `page`, `size`. `devices` считает зарегистрированные профили Windows.
 
 `PATCH /users/{id}` с правом владельца принимает `role` и `active`. Фактическое изменение отзывает прежние сеансы. `GET /audit` с правом владельца поддерживает `q`, `action`, `before` и `limit`.
+
+## Поиск и хронология расследования
+
+`GET /events/subjects` доступен владельцу и специалисту ИБ. Передайте `q` от двух символов и при необходимости `from`, `to`, `limit`. Ответ содержит `devices` (`deviceId`, `hostname`, `sourceKind`, `lastSeenAt`) и `accounts` (`account`, `lastSeenAt`). Поиск совпадает с началом имени или логина без учёта регистра. Выдаются только объекты с принятыми событиями за выбранный период. При поиске WEF имя относится к зарегистрированному коллектору. Исходная машина может быть указана в `context.originHost` самого события.
+
+`GET /events` и `GET /events/activity` принимают `from`, `to`, `deviceId`, `account`, `category`, `q`, `origin`, `caseId`, `material`. Поле `origin` относится к каналу сбора и принимает `browser`, `windows-security`, `powershell`, `wef`, `windows`, `directory`, `corporate`, `security`. При `caseId` сервер проверяет членство и выдаёт связанные события. `material` допускает `png`, `pdf` и `text` в выбранном деле. Для связанных материалов используется существующий защищённый URL `/cases/{id}/materials/{materialId}`. Без `caseId` список вложений отсутствует.
+
+Для `GET /events` задайте `before` равным ID последнего полученного события, чтобы получить более ранние строки с теми же фильтрами и периодом. При смене любого фильтра передавайте запрос без курсора. Порядок стабилен при одинаковом времени событий. Сводка `/events/activity` рассчитывается по полному срезу, а время суток учитывается по UTC.

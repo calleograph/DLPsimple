@@ -6,8 +6,8 @@ export function timelineHref(values) {
 }
 
 export function subjectSearch({ period = () => ({}), destination = timelineHref, onSelect } = {}) {
-  return form([field('Компьютер или учётная запись', 'subject', {
-    type: 'search', placeholder: 'Имя компьютера или начало логина', required: true,
+  const search = form([field('Компьютер или учётная запись', 'subject', {
+    type: 'search', placeholder: 'Имя ПК или логин', required: true,
     minlength: 2, maxlength: 160, autocomplete: 'off', spellcheck: 'false',
   })], 'Найти', async (values, message) => {
     const term = values.get('subject').trim();
@@ -40,4 +40,6 @@ export function subjectSearch({ period = () => ({}), destination = timelineHref,
       throw error;
     }
   }, { compact: true });
+  search.classList.add('subject-form');
+  return search;
 }
