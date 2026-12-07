@@ -48,18 +48,27 @@ try {
         throw 'The selected target does not match the requested operation.'
     }
 
-    $stage = 'stage-package'
+    $stage = 'create-private-staging'
     $work = (New-Item -ItemType Directory -Path (Join-Path $programFiles ('DLPsimple-Setup-' + [Guid]::NewGuid().ToString('N')))).FullName
     # The verified copy is writable only by trusted machine administrators and SYSTEM.
+    $stage = 'build-staging-acl'
     $acl = [Security.AccessControl.DirectorySecurity]::new()
     $acl.SetAccessRuleProtection($true, $false)
+    $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit
     foreach ($sid in 'S-1-5-18', 'S-1-5-32-544') {
         $rule = [Security.AccessControl.FileSystemAccessRule]::new(
-            [Security.Principal.SecurityIdentifier]::new($sid), 'FullControl',
-            'ContainerInherit,ObjectInherit', 'None', 'Allow')
+            [Security.Principal.SecurityIdentifier]::new($sid), [Security.AccessControl.FileSystemRights]::FullControl,
+            $inherit, [Security.AccessControl.PropagationFlags]::None, [Security.AccessControl.AccessControlType]::Allow)
         $acl.AddAccessRule($rule)
     }
-    Set-Acl -LiteralPath $work -AclObject $acl
+    $stage = 'apply-staging-acl'
+    if ($PSVersionTable.PSEdition -eq 'Desktop') {
+        [IO.Directory]::SetAccessControl($work, $acl)
+    }
+    else {
+        Set-Acl -LiteralPath $work -AclObject $acl
+    }
+    $stage = 'copy-package'
     $package = Join-Path $work 'package.exe'
     Copy-Item -LiteralPath $source.FullName -Destination $package
 
@@ -112,7 +121,8 @@ try {
     }
 }
 catch {
-    Write-Output "DLPsimple status=failed stage=$stage target=$ExpectedVersion installerExitCode=$installerExit"
+    $errorType = $_.Exception.GetBaseException().GetType().Name
+    Write-Output "DLPsimple status=failed stage=$stage target=$ExpectedVersion installerExitCode=$installerExit error=$errorType"
 }
 finally {
     if ($work) {
