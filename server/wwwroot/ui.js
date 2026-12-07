@@ -126,12 +126,13 @@ export function panel(heading, content, action) {
   return h('section', { class: 'panel' }, h('header', { class: 'panel-header' }, h('h2', {}, heading), action), content);
 }
 
-export function table(caption, heads, rows, emptyMessage) {
+export function table(caption, heads, rows, emptyMessage, { stacked = false } = {}) {
   if (!rows.length) return h('p', { class: 'empty' }, emptyMessage);
-  return h('div', { class: 'table-scroll', role: 'region', 'aria-label': caption, tabindex: '0' }, h('table', {},
+  return h('div', { class: `table-scroll${stacked ? ' table-responsive' : ''}`, role: 'region', 'aria-label': caption, tabindex: '0' }, h('table', { role: 'table' },
     h('caption', { class: 'sr-only' }, caption),
-    h('thead', {}, h('tr', {}, heads.map((label) => h('th', { scope: 'col' }, label)))),
-    h('tbody', {}, rows.map((row) => h('tr', {}, row.map((cell) => h('td', {}, cell)))))));
+    h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' }, heads.map((label) => h('th', { scope: 'col', role: 'columnheader' }, label)))),
+    h('tbody', { role: 'rowgroup' }, rows.map((row) => h('tr', { role: 'row' }, row.map((cell, index) => h('td', { role: 'cell' },
+      stacked ? [h('span', { class: 'table-cell-label', 'aria-hidden': 'true' }, heads[index]), h('div', { class: 'table-cell-value' }, cell)] : cell)))))));
 }
 
 export function field(label, name, options = {}) {

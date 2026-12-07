@@ -58,7 +58,7 @@ export function eventsTable(items, options) {
     h('time', { datetime: item.occurredAt, class: 'tabular' }, date(item.occurredAt)),
     h('div', { class: 'cell-stack' }, h('strong', {}, val(item.action)), h('small', {}, categoryName(item.category))),
     val(item.hostname || item.deviceId), val(item.account), eventOrigins[item.origin] || val(item.source), eventDescription(item, options),
-  ]), 'События ещё не поступили или отсутствуют в выбранном диапазоне.');
+  ]), 'События ещё не поступили или отсутствуют в выбранном диапазоне.', { stacked: true });
 }
 
 export async function overview(main, { canInvestigate, canManage, refresh }) {

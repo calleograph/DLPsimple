@@ -139,6 +139,7 @@ internal static class TransportSmoke
 
         await api.StartAsync();
         root.Add(publicRootCertificate);
+        var changedConfig = false;
         try
         {
             var origin = new Uri(api.Urls.Single());
@@ -150,9 +151,11 @@ internal static class TransportSmoke
                     throw new InvalidOperationException("The default .NET HTTPS health probe received an unexpected status.");
             }
 
-            File.WriteAllText(config, JsonSerializer.Serialize(new { serverUrl = origin.AbsoluteUri, managedUi = !auditProcess }));
+            var fixtureConfig = JsonSerializer.Serialize(new { serverUrl = origin.AbsoluteUri, managedUi = !auditProcess });
+            File.WriteAllText(config, fixtureConfig);
+            changedConfig = true;
             if (!auditProcess)
-                VerifyManagedConfiguration(config, origin);
+                VerifyManagedConfiguration(config, origin, fixtureConfig);
             Directory.CreateDirectory(profile);
             WriteToken(profile, token);
             using var running = Process.Start(new ProcessStartInfo(Path.GetFullPath(executable)) { UseShellExecute = false })
@@ -216,7 +219,8 @@ internal static class TransportSmoke
         finally
         {
             root.Remove(publicRootCertificate);
-            File.WriteAllBytes(config, savedConfig);
+            if (changedConfig)
+                File.WriteAllBytes(config, savedConfig);
             await DeleteProfileAsync(profile);
         }
 
@@ -263,41 +267,35 @@ internal static class TransportSmoke
             throw new InvalidOperationException("The delivered record did not match the native Windows Security log.");
     }
 
-    private static void VerifyManagedConfiguration(string path, Uri origin)
+    private static void VerifyManagedConfiguration(string path, Uri origin, string fixtureConfig)
     {
-        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
-        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
-        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
-        var directory = new DirectoryInfo(Path.GetDirectoryName(path)!);
-        var file = new FileInfo(path);
-        var directoryAcl = new DirectorySecurity();
-        var fileAcl = new FileSecurity();
-        foreach (var acl in new FileSystemSecurity[] { directoryAcl, fileAcl })
-        {
-            acl.SetOwner(admins);
-            acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
-            acl.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, AccessControlType.Allow));
-            acl.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
-            acl.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
-        }
-        directory.SetAccessControl(directoryAcl);
-        var unsafeWriter = new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
-            FileSystemRights.WriteData, AccessControlType.Allow);
-        fileAcl.AddAccessRule(unsafeWriter);
-        file.SetAccessControl(fileAcl);
-        try
-        {
-            _ = ClientConfiguration.Read(path);
-            throw new InvalidOperationException("Managed configuration allowed a standard user to write the file.");
-        }
-        catch (InvalidDataException)
-        {
-            // The product must reject the writable configuration before use.
-        }
-        fileAcl.RemoveAccessRuleSpecific(unsafeWriter);
-        file.SetAccessControl(fileAcl);
         if (ClientConfiguration.Read(path) != new ClientConfiguration(origin, true))
             throw new InvalidOperationException("The product did not accept the protected managed configuration.");
+
+        var testFile = new FileInfo(Path.Combine(Path.GetDirectoryName(path)!, $"acl-test-{Guid.NewGuid():N}.json"));
+        File.WriteAllText(testFile.FullName, fixtureConfig);
+        try
+        {
+            if (ClientConfiguration.Read(testFile.FullName) != new ClientConfiguration(origin, true))
+                throw new InvalidOperationException("The product did not accept the managed test file before the ACL change.");
+            var testAcl = testFile.GetAccessControl();
+            testAcl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+                FileSystemRights.WriteData, AccessControlType.Allow));
+            testFile.SetAccessControl(testAcl);
+            try
+            {
+                _ = ClientConfiguration.Read(testFile.FullName);
+                throw new InvalidOperationException("Managed configuration allowed a standard user to write the file.");
+            }
+            catch (InvalidDataException)
+            {
+                // The product must reject the writable configuration before use.
+            }
+        }
+        finally
+        {
+            testFile.Delete();
+        }
     }
 
     private static async Task DeleteProfileAsync(string profile)

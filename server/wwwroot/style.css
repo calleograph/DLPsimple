@@ -305,6 +305,20 @@ td .key-values div { grid-template-columns: auto minmax(42px, 1fr); }
 .table-scroll .disclosure { min-width: 92px; }
 .table-scroll .disclosure > summary { padding: 3px 6px; font-size: .8rem; }
 .table-scroll .disclosure .disclosure-body { min-width: 260px; }
+.table-responsive { container: event-table / inline-size; }
+.table-cell-label { display: none; }
+@container event-table (max-width: 44rem) {
+  table, tbody, tbody > tr { display: block; }
+  thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  tbody > tr { padding: 8px 0; border-top: 1px solid var(--border); }
+  tbody > tr > td { display: grid; grid-template-columns: minmax(0, .68fr) minmax(0, 1.32fr); gap: 8px;
+    padding: 4px 16px; border: 0; }
+  .table-cell-label { display: block; font-size: .82rem; font-weight: 660; color: var(--muted); overflow-wrap: anywhere; }
+  .table-cell-value { min-width: 0; overflow-wrap: anywhere; }
+  .table-cell-value :is(.tabular, .cell-stack, .disclosure, .disclosure .disclosure-body) { min-width: 0; white-space: normal; }
+  .table-cell-value .disclosure-body { padding-inline: 5px; }
+  .table-cell-value .key-values div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
 .text-block { color: var(--ink); max-width: 70ch; white-space: pre-wrap; overflow-wrap: anywhere; }
 .metadata { margin: 0; max-width: 65ch; max-height: 18rem; overflow: auto; padding: 8px; border: 1px solid var(--border); border-radius: 6px;
   background: var(--muted-surface); color: var(--ink); font-size: .83rem; white-space: pre-wrap; overflow-wrap: anywhere; }
