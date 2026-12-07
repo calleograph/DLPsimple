@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Text.Json;
 
 namespace DLPsimple.Client;
 
@@ -20,18 +19,6 @@ internal sealed class Server(Uri baseAddress) : IDisposable
         Timeout = TimeSpan.FromSeconds(15),
         MaxResponseContentBufferSize = 1024 * 1024
     };
-
-    public static Uri ReadAddress()
-    {
-        var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DLPsimple", "client.json");
-        using var document = JsonDocument.Parse(File.ReadAllText(path));
-        var configured = document.RootElement.GetProperty("serverUrl").GetString();
-        if (!Uri.TryCreate(configured, UriKind.Absolute, out var address) ||
-            address.Scheme != Uri.UriSchemeHttps || address.UserInfo.Length != 0 ||
-            address.Query.Length != 0 || address.Fragment.Length != 0 || address.AbsolutePath != "/")
-            throw new InvalidDataException("serverUrl must be an HTTPS origin");
-        return address;
-    }
 
     public async Task<Enrollment> EnrollAsync(string token, string version, CancellationToken cancellationToken)
     {

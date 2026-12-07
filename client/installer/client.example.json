@@ -1,3 +1,4 @@
 {
-  "serverUrl": "https://dlp.example.invalid/"
+  "serverUrl": "https://dlp.example.invalid/",
+  "managedUi": true
 }

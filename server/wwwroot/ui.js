@@ -109,8 +109,8 @@ export async function api(path, { method = 'GET', body, binary = false } = {}) {
   return payload;
 }
 
-export function button(text, { tone = '', symbol, onclick, type = 'button', title } = {}) {
-  return h('button', { type, class: `button${tone ? ` ${tone}` : ''}`, onclick, title }, symbol && icon(symbol, 17), text);
+export function button(text, { tone = '', symbol, onclick, type = 'button', title, disabled } = {}) {
+  return h('button', { type, class: `button${tone ? ` ${tone}` : ''}`, onclick, title, disabled }, symbol && icon(symbol, 17), text);
 }
 
 export function link(text, href, { tone = '', symbol, download } = {}) {

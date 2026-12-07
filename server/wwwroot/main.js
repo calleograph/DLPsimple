@@ -2,6 +2,7 @@ import { api, button, errorMessage, field, form, h, icon, mfaKey, roleNames, roo
 import { overview, events, policies, diagnostics, audits, users, settings, operations } from './pages.js';
 import { cases } from './cases.js';
 import { devices, releases, software } from './fleet.js';
+import { subjectSearch } from './subject-search.js';
 import { incidents, integrations, rules, sources } from './governance.js';
 
 const routes = [
@@ -100,9 +101,24 @@ function searchNav() {
   const results = h('div', { class: 'search-results' });
   const input = h('input', { type: 'search', placeholder: 'Найти раздел', 'aria-label': 'Найти раздел' });
   const label = h('label', { class: 'search-field' }, icon('search', 20), input);
+  const sections = h('section', { class: 'stack' }, label, results);
+  const showObjects = canInvestigate(session.role);
+  const objects = showObjects && h('section', {}, subjectSearch({ onSelect: () => dialog.close() }));
   const dialog = h('dialog', { class: 'dialog search-dialog', 'aria-labelledby': 'search-title' },
-    h('div', { class: 'dialog-body' }, h('h2', { id: 'search-title' }, 'Поиск по разделам'), label, results,
+    h('div', { class: 'dialog-body' }, h('h2', { id: 'search-title' }, 'Поиск'),
+      showObjects && h('div', { class: 'search-switch actions', role: 'group', 'aria-label': 'Область поиска' },
+        h('button', { type: 'button', class: 'button quiet', 'aria-pressed': 'true', onclick: () => switchTo(true) }, 'Компьютеры и пользователи'),
+        h('button', { type: 'button', class: 'button quiet', 'aria-pressed': 'false', onclick: () => switchTo(false) }, 'Разделы')),
+      objects, sections,
       h('div', { class: 'actions' }, button('Закрыть', { onclick: () => dialog.close() }))));
+  function switchTo(useObjects) {
+    const switches = dialog.querySelectorAll('.search-switch button');
+    switches[0].setAttribute('aria-pressed', String(useObjects));
+    switches[1].setAttribute('aria-pressed', String(!useObjects));
+    objects.hidden = !useObjects;
+    sections.hidden = useObjects;
+    (useObjects ? objects.querySelector('input') : input).focus();
+  }
   const update = () => {
     const query = input.value.toLocaleLowerCase('ru').trim();
     const matches = nav().flatMap(([, entries]) => entries).filter(([, name, , keywords]) =>
@@ -115,7 +131,8 @@ function searchNav() {
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   document.body.append(dialog);
   dialog.showModal();
-  input.focus();
+  if (showObjects) switchTo(true);
+  else input.focus();
 }
 
 function shell(active) {

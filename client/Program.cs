@@ -44,13 +44,16 @@ internal sealed record CachedPolicy(Guid DeviceId, ClientPolicy Policy, DateTime
 
 internal sealed class AgentContext : ApplicationContext
 {
+    private static readonly string ConfigurationPath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DLPsimple", "client.json");
+
     private readonly Storage storage;
     private readonly EnrollmentFile enrollmentFile;
     private readonly string account;
     private readonly NotifyIcon icon;
-    private readonly ToolStripMenuItem mode;
-    private readonly ToolStripMenuItem register;
-    private readonly ToolStripMenuItem screenshot;
+    private ToolStripMenuItem? mode;
+    private ToolStripMenuItem? register;
+    private ToolStripMenuItem? screenshot;
     private readonly System.Windows.Forms.Timer sampleTimer;
     private readonly System.Windows.Forms.Timer syncTimer;
     private readonly CancellationTokenSource stop = new();
@@ -71,6 +74,7 @@ internal sealed class AgentContext : ApplicationContext
     private string? enrollmentFault;
     private DateTime retryEnrollmentAt;
     private string display = "";
+    private bool minimalUi = true;
 
     public AgentContext(Storage storage, EnrollmentFile enrollmentFile, string account)
     {
@@ -83,28 +87,15 @@ internal sealed class AgentContext : ApplicationContext
         collector = new EventCollector(storage, account);
         softwareInventory = new SoftwareInventory(storage);
 
-        mode = new ToolStripMenuItem { Enabled = false };
-        register = new ToolStripMenuItem("Зарегистрировать профиль", null, async (_, _) => await RegisterAsync());
-        screenshot = new ToolStripMenuItem("Тестовый снимок", null, (_, _) => TestScreenshot());
-        var menu = new ContextMenuStrip();
-        menu.Items.AddRange([
-            mode,
-            new ToolStripMenuItem("О мониторинге", null, (_, _) => ShowStatus()),
-            register,
-            screenshot,
-            new ToolStripSeparator(),
-            new ToolStripMenuItem("Выход", null, (_, _) => ExitThread())
-        ]);
         icon = new NotifyIcon
         {
             Icon = SystemIcons.Shield,
-            ContextMenuStrip = menu,
             Text = "DLPsimple",
             Visible = true
         };
-        icon.DoubleClick += (_, _) => ShowStatus();
 
         session = new SessionMonitor(Record);
+        _ = GetOrigin();
         UpdateTray();
 
         sampleTimer = new System.Windows.Forms.Timer { Interval = 2000, Enabled = true };
@@ -240,24 +231,27 @@ internal sealed class AgentContext : ApplicationContext
     {
         try
         {
-            var origin = Server.ReadAddress();
+            var configuration = ClientConfiguration.Read(ConfigurationPath);
+            SetMinimalUi(configuration.ManagedUi);
+            var origin = configuration.Origin;
             configuredOrigin = origin;
             serverMatches = registeredClient is not null && registeredClient.Origin == origin;
             fault = registeredClient is not null && !serverMatches ? "server-origin-changed" : null;
             return origin;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or
                                           JsonException or KeyNotFoundException or InvalidOperationException)
         {
             serverMatches = false;
             fault = "client-configuration-invalid";
+            SetMinimalUi(true);
             return null;
         }
     }
 
     private async Task RegisterAsync()
     {
-        if (registeredClient is not null || pendingRegistration is not null || registering || syncing)
+        if (minimalUi || registeredClient is not null || pendingRegistration is not null || registering || syncing)
             return;
         var origin = GetOrigin();
         if (origin is null)
@@ -283,11 +277,12 @@ internal sealed class AgentContext : ApplicationContext
         form.Controls.AddRange([help, input, submit, cancel]);
         form.AcceptButton = submit;
         form.CancelButton = cancel;
-        if (form.ShowDialog() != DialogResult.OK || string.IsNullOrWhiteSpace(input.Text))
+        if (form.ShowDialog() != DialogResult.OK || minimalUi || string.IsNullOrWhiteSpace(input.Text))
             return;
 
         registering = true;
-        register.Enabled = false;
+        if (register is { } registerItem)
+            registerItem.Enabled = false;
         var token = input.Text.Trim();
         input.Clear();
         try
@@ -407,7 +402,7 @@ internal sealed class AgentContext : ApplicationContext
 
     private void TestScreenshot()
     {
-        if (ActivePolicy?.Allows("test-screenshot") != true)
+        if (minimalUi || ActivePolicy?.Allows("test-screenshot") != true)
             return;
 
         using var form = new Form
@@ -430,7 +425,7 @@ internal sealed class AgentContext : ApplicationContext
         };
         using var save = new Button { Text = "Сохранить PNG", DialogResult = DialogResult.OK, Location = new Point(128, 93), Width = 132 };
         form.Controls.AddRange([image, save]);
-        if (form.ShowDialog() != DialogResult.OK || ActivePolicy?.Allows("test-screenshot") != true)
+        if (form.ShowDialog() != DialogResult.OK || minimalUi || ActivePolicy?.Allows("test-screenshot") != true)
             return;
 
         try
@@ -440,7 +435,7 @@ internal sealed class AgentContext : ApplicationContext
             using var buffer = new MemoryStream();
             bitmap.Save(buffer, System.Drawing.Imaging.ImageFormat.Png);
             using var dialog = new SaveFileDialog { Filter = "PNG (*.png)|*.png", FileName = "dlpsimple-test.png", DefaultExt = "png" };
-            if (dialog.ShowDialog() != DialogResult.OK || ActivePolicy?.Allows("test-screenshot") != true)
+            if (dialog.ShowDialog() != DialogResult.OK || minimalUi || ActivePolicy?.Allows("test-screenshot") != true)
                 return;
 
             var png = buffer.ToArray();
@@ -458,6 +453,40 @@ internal sealed class AgentContext : ApplicationContext
         }
     }
 
+    private void SetMinimalUi(bool enabled)
+    {
+        if (minimalUi == enabled)
+            return;
+
+        minimalUi = enabled;
+        if (enabled)
+        {
+            icon.DoubleClick -= OpenStatus;
+            var menu = icon.ContextMenuStrip;
+            icon.ContextMenuStrip = null;
+            menu?.Dispose();
+            mode = register = screenshot = null;
+            return;
+        }
+
+        mode = new ToolStripMenuItem { Enabled = false };
+        register = new ToolStripMenuItem("Зарегистрировать профиль", null, async (_, _) => await RegisterAsync());
+        screenshot = new ToolStripMenuItem("Тестовый снимок", null, (_, _) => TestScreenshot());
+        var fullMenu = new ContextMenuStrip();
+        fullMenu.Items.AddRange([
+            mode,
+            new ToolStripMenuItem("О мониторинге", null, (_, _) => ShowStatus()),
+            register,
+            screenshot,
+            new ToolStripSeparator(),
+            new ToolStripMenuItem("Выход", null, (_, _) => ExitThread())
+        ]);
+        icon.ContextMenuStrip = fullMenu;
+        icon.DoubleClick += OpenStatus;
+    }
+
+    private void OpenStatus(object? sender, EventArgs args) => ShowStatus();
+
     private void UpdateTray()
     {
         display = ActivePolicy?.Enabled == true ? "Мониторинг активен" : "Мониторинг неактивен";
@@ -465,14 +494,24 @@ internal sealed class AgentContext : ApplicationContext
             display += " (автономно)";
         else if (fault is not null && ActivePolicy?.Enabled == true)
             display += " (сбой связи)";
-        mode.Text = display;
+        else if (minimalUi && fault == "client-configuration-invalid")
+            display += " (настройки)";
+        else if (minimalUi && registeredClient is null)
+            display += " (нет регистрации)";
         icon.Text = "DLPsimple — " + display;
-        register.Enabled = registeredClient is null && pendingRegistration is null && !registering;
-        screenshot.Enabled = ActivePolicy?.Allows("test-screenshot") == true;
+        if (mode is { } modeItem)
+            modeItem.Text = display;
+        if (register is { } registerItem)
+            registerItem.Enabled = registeredClient is null && pendingRegistration is null && !registering;
+        if (screenshot is { } screenshotItem)
+            screenshotItem.Enabled = ActivePolicy?.Allows("test-screenshot") == true;
     }
 
     private void ShowStatus()
     {
+        if (minimalUi)
+            return;
+
         var policy = ActivePolicy;
         var channels = sourceStatus.Count == 0 ? "—" : string.Join(Environment.NewLine,
             sourceStatus.Select(item => item.Key + ": " + item.Value));

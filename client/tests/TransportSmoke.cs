@@ -32,8 +32,9 @@ internal static class TransportSmoke
         var profile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DLPsimple");
         var config = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DLPsimple", "client.json");
         var savedConfig = File.ReadAllBytes(config);
-        using var configDocument = JsonDocument.Parse(File.ReadAllText(config));
-        if (Directory.Exists(profile) || configDocument.RootElement.GetProperty("serverUrl").GetString() != "https://dlp-ci.example.invalid/")
+        var initialConfig = ClientConfiguration.Read(config);
+        var expectedOrigin = new Uri(auditProcess ? "https://dlp-ci.example.invalid/" : "https://dlp.example.invalid/");
+        if (Directory.Exists(profile) || initialConfig != new ClientConfiguration(expectedOrigin, !auditProcess))
             throw new InvalidOperationException("The smoke needs a clean runner profile and the installer smoke configuration.");
 
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
@@ -149,7 +150,9 @@ internal static class TransportSmoke
                     throw new InvalidOperationException("The default .NET HTTPS health probe received an unexpected status.");
             }
 
-            File.WriteAllText(config, JsonSerializer.Serialize(new { serverUrl = origin.AbsoluteUri }));
+            File.WriteAllText(config, JsonSerializer.Serialize(new { serverUrl = origin.AbsoluteUri, managedUi = !auditProcess }));
+            if (!auditProcess)
+                VerifyManagedConfiguration(config, origin);
             Directory.CreateDirectory(profile);
             WriteToken(profile, token);
             using var running = Process.Start(new ProcessStartInfo(Path.GetFullPath(executable)) { UseShellExecute = false })
@@ -198,7 +201,7 @@ internal static class TransportSmoke
                 }
                 else
                 {
-                    Console.WriteLine("DLPsimple installed EXE: trusted loopback HTTPS, enrollment, policy, and heartbeat passed without event upload.");
+                    Console.WriteLine("DLPsimple installed EXE: managed configuration, trusted loopback HTTPS, enrollment, policy, and heartbeat passed.");
                 }
             }
             finally
@@ -258,6 +261,43 @@ internal static class TransportSmoke
         if (record?.ProviderName != "Microsoft-Windows-Security-Auditing" ||
             !string.Equals(Path.GetFileName(nativePath), probeName, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The delivered record did not match the native Windows Security log.");
+    }
+
+    private static void VerifyManagedConfiguration(string path, Uri origin)
+    {
+        var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+        var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+        var users = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+        var directory = new DirectoryInfo(Path.GetDirectoryName(path)!);
+        var file = new FileInfo(path);
+        var directoryAcl = new DirectorySecurity();
+        var fileAcl = new FileSecurity();
+        foreach (var acl in new FileSystemSecurity[] { directoryAcl, fileAcl })
+        {
+            acl.SetOwner(admins);
+            acl.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            acl.AddAccessRule(new FileSystemAccessRule(admins, FileSystemRights.FullControl, AccessControlType.Allow));
+            acl.AddAccessRule(new FileSystemAccessRule(system, FileSystemRights.FullControl, AccessControlType.Allow));
+            acl.AddAccessRule(new FileSystemAccessRule(users, FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+        }
+        directory.SetAccessControl(directoryAcl);
+        var unsafeWriter = new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+            FileSystemRights.WriteData, AccessControlType.Allow);
+        fileAcl.AddAccessRule(unsafeWriter);
+        file.SetAccessControl(fileAcl);
+        try
+        {
+            _ = ClientConfiguration.Read(path);
+            throw new InvalidOperationException("Managed configuration allowed a standard user to write the file.");
+        }
+        catch (InvalidDataException)
+        {
+            // The product must reject the writable configuration before use.
+        }
+        fileAcl.RemoveAccessRuleSpecific(unsafeWriter);
+        file.SetAccessControl(fileAcl);
+        if (ClientConfiguration.Read(path) != new ClientConfiguration(origin, true))
+            throw new InvalidOperationException("The product did not accept the protected managed configuration.");
     }
 
     private static async Task DeleteProfileAsync(string profile)

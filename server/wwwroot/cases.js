@@ -1,6 +1,7 @@
 import { api, apiPath, button, confirmAction, date, disclosure, errorMessage, field, form, h, id, inputTime, isoTime, link, list,
   listDetails, mono, panel, pill, roleNames, severityNames, statusNames, table, title, val } from './ui.js';
 import { eventsTable } from './pages.js';
+import { timelineHref } from './subject-search.js';
 
 const statusTone = { open: 'info', review: 'warn', closed: 'good' };
 const severityTone = { low: 'neutral', medium: 'info', high: 'warn', critical: 'bad' };
@@ -126,7 +127,9 @@ async function caseDetail(main, key, refresh, currentUser) {
       h('div', { class: 'stack' }, panel('Сведения', h('div', { class: 'panel-body' }, summary)),
         panel('Отчёт по делу', h('div', { class: 'panel-body' }, reports)))),
     panel('Хронология дела', [eventsTable(caseEvents), h('div', { class: 'panel-body' }, disclosure('Добавить событие', eventForm))],
-      link('Открыть журнал', '#events', { tone: 'quiet', symbol: 'arrow' })),
+      h('div', { class: 'actions' },
+        link('Фильтры и снимки', timelineHref({ caseId: item.id, from: item.from, to: item.to }), { tone: 'quiet', symbol: 'arrow' }),
+        link('Все события', timelineHref({ from: item.from, to: item.to }), { tone: 'quiet' }))),
     panel('Подтверждающие материалы', [caseMaterials.length > 0 && materialSearch, materialList,
       h('div', { class: 'panel-body' }, disclosure('Загрузить материал', materialForm))], matchedCount),
     h('div', { class: 'equal-grid' },

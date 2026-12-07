@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Npgsql;
 
@@ -36,6 +37,7 @@ internal static partial class Devices
         api.MapPatch("/fleet/devices/group", ChangeFleetGroup).RequireAuthorization("manage");
         api.MapGet("/fleet/versions", FleetVersions).RequireAuthorization("manage");
         api.MapGet("/events", Timeline).RequireAuthorization("investigate");
+        api.MapGet("/events/subjects", SearchSubjects).RequireAuthorization("investigate");
         api.MapGet("/events/activity", Activity).RequireAuthorization("investigate");
     }
 
@@ -343,52 +345,12 @@ internal static partial class Devices
         return values;
     }
 
-    private static async Task<IResult> Timeline(HttpContext http, Store store, Secrets secrets, DateTimeOffset? from,
-        DateTimeOffset? to, string? category, Guid? deviceId, string? q, string? account, int? limit)
-    {
-        (var start, var end) = Period(from, to);
-        var search = Store.Require(q, "Поиск", 120, 0);
-        if (search.Length > 0)
-            search = "%" + search.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_") + "%";
-        var categoryFilter = string.IsNullOrEmpty(category) ? "" : Store.EnumValue(category, "Категория", Categories);
-        var accountFilter = Store.Require(account, "Учётная запись", 160, 0);
-        var count = Math.Clamp(limit ?? 200, 1, 1000);
-        await using var db = await store.Open();
-        await Store.Audit(db, Accounts.Actor(http), "view_timeline", deviceId?.ToString() ?? "all");
-        return Results.Ok(await ReadEvents(db, secrets, """
-            WHERE e.occurred_at >= $1 AND e.occurred_at <= $2 AND ($3='' OR e.category=$3)
-              AND ($4='00000000-0000-0000-0000-000000000000'::uuid OR e.device_id=$4)
-              AND ($5='' OR (e.action || ' ' || coalesce(e.result,'')) ILIKE $5)
-              AND ($6='' OR lower(e.account)=lower($6))
-            ORDER BY e.occurred_at DESC,e.id LIMIT $7
-            """, start, end, categoryFilter, deviceId ?? Guid.Empty, search, accountFilter, count));
-    }
-
-    private static async Task<IResult> Activity(HttpContext http, Store store, DateTimeOffset? from, DateTimeOffset? to,
-        Guid? deviceId, string? account)
-    {
-        (var start, var end) = Period(from, to);
-        var user = Store.Require(account, "Учётная запись", 160, 0);
-        await using var db = await store.Open();
-        await Store.Audit(db, Accounts.Actor(http), "view_activity", deviceId?.ToString() ?? "all");
-        var data = await Store.Json(db, """
-            SELECT coalesce(jsonb_agg(s ORDER BY s->>'day'),'[]')::text FROM (
-              SELECT jsonb_build_object('day',(occurred_at AT TIME ZONE 'UTC')::date,
-                       'category',category,'count',count(*)) s
-              FROM events WHERE occurred_at>=$1 AND occurred_at<=$2
-                AND ($3='00000000-0000-0000-0000-000000000000'::uuid OR device_id=$3)
-                AND ($4='' OR lower(account)=lower($4))
-              GROUP BY (occurred_at AT TIME ZONE 'UTC')::date,category) x
-            """, start, end, deviceId ?? Guid.Empty, user);
-        return Results.Ok(data);
-    }
-
     internal static async Task<IReadOnlyList<AuditEvent>> ReadEvents(NpgsqlConnection db, Secrets secrets,
         string tail, params object?[] values)
     {
-        await using var command = Store.Command(db, """
+        await using var command = Store.Command(db, $$"""
             SELECT e.id,e.device_id,d.hostname,e.occurred_at,e.received_at,e.category,e.source,e.account,
-                   e.session,e.action,e.result,e.context::text,e.context_protected
+                   e.session,e.action,e.result,e.context::text,e.context_protected,{{TimelineOrigin}}
             FROM events e JOIN devices d ON d.id=e.device_id
             """ + "\n" + tail, values);
         await using var rows = await command.ExecuteReaderAsync();
@@ -401,7 +363,7 @@ internal static partial class Devices
             using var json = JsonDocument.Parse(context);
             events.Add(new AuditEvent(id, rows.GetGuid(1), rows.GetString(2), rows.GetDateTime(3), rows.GetDateTime(4),
                 rows.GetString(5), rows.GetString(6), NullableString(rows, 7), NullableString(rows, 8),
-                rows.GetString(9), NullableString(rows, 10), json.RootElement.Clone()));
+                rows.GetString(9), NullableString(rows, 10), json.RootElement.Clone(), rows.GetString(13)));
         }
         return events;
     }
@@ -445,5 +407,12 @@ internal static partial class Devices
     internal sealed record EventInput(Guid Id, DateTimeOffset OccurredAt, string? Category, string? Source,
         string? Account, string? Session, string? Action, string? Result, JsonElement Context);
     internal sealed record AuditEvent(Guid Id, Guid DeviceId, string Hostname, DateTime OccurredAt, DateTime ReceivedAt,
-        string Category, string Source, string? Account, string? Session, string Action, string? Result, JsonElement Context);
+        string Category, string Source, string? Account, string? Session, string Action, string? Result, JsonElement Context,
+        string Origin)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<TimelineMaterial>? Materials { get; init; }
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool MoreMaterials { get; init; }
+    }
 }

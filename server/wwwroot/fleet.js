@@ -1,12 +1,13 @@
 import { api, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, id,
   link, listDetails, metadata, mono, panel, pill, safeDownload, table, title, val } from './ui.js';
 import { deviceGroupForm } from './pages.js';
+import { timelineHref } from './subject-search.js';
 
 const deviceStates = { online: ['На связи', 'good'], offline: ['Вне сети', 'warn'],
   pending: ['Ожидает первого сигнала', 'neutral'], revoked: ['Отозвано', 'bad'] };
 const number = (value) => value.toLocaleString('ru-RU');
 
-export async function devices(main, { refresh }) {
+export async function devices(main, { refresh, canInvestigate }) {
   const query = new URLSearchParams(location.hash.split('?')[1] || '');
   const data = await api(`/fleet/devices?${query}`);
   const items = data.items;
@@ -71,7 +72,9 @@ export async function devices(main, { refresh }) {
         else selected.delete(item.id);
         updateSelection();
       } });
-    return [checkbox, h('div', { class: 'cell-stack' }, h('strong', {}, val(item.hostname)), h('small', {}, val(item.os))),
+    return [checkbox, h('div', { class: 'cell-stack' }, canInvestigate
+      ? h('a', { class: 'table-link', href: timelineHref({ deviceId: item.id }) }, val(item.hostname))
+      : h('strong', {}, val(item.hostname)), h('small', {}, val(item.os))),
       item.group || 'Без группы', pill(...(deviceStates[item.status] || [val(item.status), 'neutral'])), mono(item.version),
       date(item.lastSeen), listDetails([['Политика', item.policyVersion], ['В очереди', item.queueDepth]]),
       disclosure('Сведения', [listDetails([['Идентификатор', mono(item.id)], ['Зарегистрировано', date(item.registeredAt)],

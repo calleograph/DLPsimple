@@ -25,6 +25,10 @@ def expect(condition, message):
         raise AssertionError(message)
 
 
+def params(path, **values):
+    return path + "?" + urllib.parse.urlencode(values)
+
+
 def code(seed):
     key = base64.b32decode(seed + "=" * (-len(seed) % 8))
     digest = hmac.digest(key, (int(time.time()) // 30).to_bytes(8, "big"), "sha1")
@@ -78,6 +82,84 @@ class Api:
         return json.loads(body)
 
 
+def verify_timeline(call, device_id, device_key, item, portal_event, now):
+    invitation = call("POST", "/enrollment-tokens", actor="admin", data={"minutes": 5})["token"]
+    call("POST", "/enroll", data=dict(token=invitation, hostname="trial-unobserved", os="Windows test", version="0.1.0"))
+    call("GET", "/devices", actor="analyst", status=403)
+    call("GET", "/events/subjects?q=trial", actor="admin", status=403)
+    call("GET", "/events/subjects?q=x", actor="analyst", status=400)
+    call("GET", "/events/subjects?q=trial&from=2020-01-01&to=2025-01-01", actor="analyst", status=400)
+    expect(call("GET", params("/events/subjects", q="%_"), actor="analyst") == {"devices": [], "accounts": []},
+           "subject wildcard characters are literal")
+    past = call("GET", params("/events/subjects", q="trial", to=(now - dt.timedelta(seconds=1)).isoformat()),
+                actor="analyst")
+    expect(past == {"devices": [], "accounts": []}, "subject search respects the time window")
+    subjects = call("GET", "/events/subjects?q=TRIAL", actor="analyst")
+    expect([entry["deviceId"] for entry in subjects["devices"]] == [device_id], "devices require observed events")
+    expect(set(subjects["devices"][0]) == {"deviceId", "hostname", "sourceKind", "lastSeenAt"},
+           "subject lookup excludes fleet management data")
+    expect([entry["account"] for entry in subjects["accounts"]] == [item["account"]], "lookup includes observed accounts")
+
+    windows_events = [
+        dict(item, id=str(uuid.uuid4()), category="administration", source="windows-security",
+             action="group-member-added", account="trial-profile-backup", context={"eventId": "4732"}),
+        dict(item, id=str(uuid.uuid4()), category="powershell", source="windows-powershell",
+             action="script-block-processed", account=item["account"].upper(), context={"eventId": "4104"}),
+        dict(item, id=str(uuid.uuid4()), category="powershell", source="powershell-7",
+             action="script-block-processed", context={"eventId": "4104"}),
+    ]
+    pushed = call("POST", "/device/events", key=device_key, data={"events": windows_events})
+    expect(pushed["accepted"] == len(windows_events), "synthetic Windows event sources")
+    deduplicated = call("GET", "/events/subjects?q=trial-profile", actor="analyst")["accounts"]
+    expect(sorted(row["account"].lower() for row in deduplicated) == ["trial-profile", "trial-profile-backup"],
+           "account lookup preserves distinct observed identities while folding case")
+    bounded = [dict(item, id=str(uuid.uuid4()), account=f"bounded-fixture-{index:02}") for index in range(52)]
+    expect(call("POST", "/device/events", key=device_key, data={"events": bounded})["accepted"] == len(bounded),
+           "synthetic subject limit fixtures")
+    expect(len(call("GET", "/events/subjects?q=bounded-fixture&limit=100", actor="analyst")["accounts"]) == 50,
+           "account lookup upper bound")
+    call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["browser", "powershell"],
+        applications=[], group="timeline-collectors", description="Synthetic registered sources"))
+    for kind, name, category, source, metadata in (
+            ("browser", "Synthetic browser", "browser", "managed-browser", {"domain": "support.example.test"}),
+            ("wef", "Synthetic WEF collector", "powershell", "windows-powershell", {"originHost": "original.example.test"})):
+        registered = call("POST", "/sources", actor="owner", data={"name": name, "kind": kind})
+        call("PATCH", "/devices/" + registered["deviceId"] + "/group", actor="owner", status=204,
+             data={"group": "timeline-collectors"})
+        observation = dict(item, id=str(uuid.uuid4()), category=category, source=source, account=None, context=metadata)
+        accepted = call("POST", "/device/events", key=registered["deviceToken"], data={"events": [observation]})
+        expect(accepted["accepted"] == 1, f"synthetic {kind} event accepted")
+        filtered = call("GET", params("/events", origin=kind), actor="analyst")
+        expect(len(filtered) == 1 and filtered[0]["id"] == observation["id"] and filtered[0]["origin"] == kind and
+               filtered[0]["context"] == metadata, f"{kind} uses the registered origin and preserves allowed metadata")
+        if kind == "wef":
+            lookup = call("GET", "/events/subjects?q=Synthetic+WEF", actor="analyst")
+            expect(len(lookup["devices"]) == 1 and lookup["devices"][0]["sourceKind"] == "wef" and
+                   lookup["devices"][0]["hostname"] == name, "registered WEF source identified as a collector")
+
+    matching = call("GET", params("/events", account=item["account"].upper()), actor="analyst")
+    expect({row["id"] for row in matching} == {item["id"], portal_event["id"], *(e["id"] for e in windows_events[1:])},
+           "exact case-insensitive account across sources")
+    expect(all("materials" not in row for row in matching), "general timeline hides case material metadata")
+    expect(call("GET", "/events?account=trial-prof", actor="analyst") == [], "partial account is only a lookup")
+    security = call("GET", "/events?origin=windows-security", actor="analyst")
+    expect([row["id"] for row in security] == [windows_events[0]["id"]], "Windows Security origin uses event source")
+    powershell = params("/events", deviceId=device_id, category="powershell", origin="powershell", limit=1)
+    first = call("GET", powershell, actor="analyst")
+    second = call("GET", powershell + "&before=" + first[0]["id"], actor="analyst")
+    expect([first[0]["id"], second[0]["id"]] == sorted(e["id"] for e in windows_events[1:]) and
+           first[0]["occurredAt"] == second[0]["occurredAt"], "cursor sorts UUIDs at the same event time")
+    expect(call("GET", powershell + "&before=" + second[0]["id"], actor="analyst") == [], "cursor exhaustion")
+    call("GET", powershell + "&before=" + portal_event["id"], actor="analyst", status=404)
+    call("GET", "/events?origin=invalid-origin", actor="analyst", status=400)
+    call("GET", "/events?material=png", actor="analyst", status=400)
+    call("GET", "/events/activity?material=png", actor="analyst", status=400)
+    totals = call("GET", params("/events/activity", deviceId=device_id, origin="powershell", q="block-processed"),
+                  actor="analyst")
+    expect(len(totals) == 1 and totals[0]["category"] == "powershell" and totals[0]["count"] == 2,
+           "activity uses the same device, origin and text search")
+
+
 def smoke(config):
     with tempfile.TemporaryDirectory(prefix="dlpsimple-api-test-") as directory:
         api = Api(config, directory)
@@ -103,7 +185,8 @@ def smoke(config):
 
         old_policy = call("GET", "/policies", actor="owner")[0]
         policy = call("POST", "/policies", actor="owner", data=dict(enabled=True,
-            categories=["session", "application"], applications=["synthetic.exe"], contact="support@example.test",
+            categories=["session", "application", "powershell", "administration"],
+            applications=["synthetic.exe"], contact="support@example.test",
             description="Synthetic audit on allowlisted applications"))
         assert policy["version"] > old_policy["version"]
 
@@ -168,7 +251,8 @@ def smoke(config):
         rule = call("POST", "/rules", actor="admin", data=dict(label="Synthetic rule", category="corporate",
             field="searchQuery", mode="dictionary", pattern="different word\nsupport", severity="medium",
             conditions=[{"field": "result", "mode": "equals", "pattern": "ok"}]))
-        portal_event = dict(item, id=str(uuid.uuid4()), category="corporate", source="synthetic-corporate",
+        portal_event = dict(item, id=str(uuid.uuid4()), occurredAt=(now + dt.timedelta(milliseconds=1)).isoformat(),
+                            category="corporate", source="synthetic-corporate",
                             action="search-executed", result="ok",
                             context={"searchQuery": "support portal", "commandText": "excluded by policy"})
         accepted = call("POST", "/device/events", key=source["deviceToken"], data={"events": [portal_event]})
@@ -179,14 +263,21 @@ def smoke(config):
         expect(any(row["ruleId"] == rule["id"] and row["eventId"] == portal_event["id"] for row in triggered),
                "content rule created incident")
         call("POST", "/rules/" + rule["id"] + "/disable", actor="admin", status=204)
+        verify_timeline(call, device["deviceId"], key, item, portal_event, now)
+
         case = call("POST", "/cases", actor="owner", status=201,
                     data=dict(title="Синтетическое расследование", description="Проверка хронологии",
                               basis="Synthetic test", severity="medium",
-                              **{"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": now.isoformat()}))
+                              **{"from": (now - dt.timedelta(minutes=1)).isoformat(),
+                                 "to": (now + dt.timedelta(seconds=1)).isoformat()}))
         path = "/cases/" + case["id"]
+        case_timeline = params("/events", caseId=case["id"], material="png", limit=1)
         call("GET", path, actor="admin", status=403)
         call("GET", path, actor="analyst", status=404)
+        call("GET", case_timeline, actor="analyst", status=404)
+        call("GET", params("/events/activity", caseId=case["id"], material="png"), actor="analyst", status=404)
         call("POST", path + "/events", actor="owner", status=204, data={"eventId": event_id})
+        call("POST", path + "/events", actor="owner", status=204, data={"eventId": portal_event["id"]})
         call("POST", path + "/comments", actor="owner", data={"text": "Тестовый факт", "kind": "fact"})
         call("PATCH", path, actor="owner", status=204, data={"status": "review", "findings": "Вывод на проверке"})
         image = png()
@@ -201,13 +292,35 @@ def smoke(config):
         document.write_bytes(text)
         added = call("POST", path + "/materials", actor="owner", status=201, upload=(document, event_id))
         expect(added["ocrText"] == text.decode(), "UTF-8 document extraction")
+        unlinked = call("POST", path + "/materials", actor="owner", status=201, upload=(document, ""))
         call("GET", material_path, actor="analyst", status=404)
         call("POST", path + "/members", actor="owner", status=204, data={"username": analyst["username"]})
         accessible = call("GET", path, actor="analyst")
-        expect(len(accessible["events"]) == 1 and len(accessible["materials"]) == 2, "case links")
+        expect(len(accessible["events"]) == 2 and len(accessible["materials"]) == 3, "case links")
+        screenshots = call("GET", case_timeline, actor="analyst")
+        expect([row["id"] for row in screenshots] == [event_id], "PNG filter runs before the timeline limit")
+        expect([{key: row[key] for key in ("id", "contentType", "filename")} for row in screenshots[0]["materials"]] ==
+               [{"id": material["id"], "contentType": "image/png", "filename": file.name}], "only linked PNG metadata")
+        expect(call("GET", material_path, actor="analyst", binary=True) == image, "member can open timeline image")
+        scoped = call("GET", params("/events", caseId=case["id"], origin="windows"), actor="analyst")
+        expect(len(scoped) == 1 and scoped[0]["id"] == event_id, "case subject slice contains linked events only")
+        expect({row["id"] for row in scoped[0]["materials"]} == {material["id"], added["id"]} and
+               unlinked["id"] not in {row["id"] for row in scoped[0]["materials"]}, "unlinked case material excluded")
+        totals = call("GET", params("/events/activity", caseId=case["id"], material="png", origin="windows",
+                                    category="application", q="foreground"), actor="analyst")
+        expect(len(totals) == 1 and totals[0]["count"] == 1, "activity uses the same case, origin and material filters")
+        other_case = call("POST", "/cases", actor="owner", status=201,
+                          data=dict(title="Other synthetic investigation", description="Separate membership",
+                                    basis="Synthetic test", severity="low"))
+        other_path = "/cases/" + other_case["id"]
+        call("POST", other_path + "/events", actor="owner", status=204, data={"eventId": event_id})
+        other_material = call("POST", other_path + "/materials", actor="owner", status=201, upload=(document, event_id))
+        call("GET", other_path + "/materials/" + other_material["id"], actor="analyst", status=404)
+        follow_up = call("GET", params("/events", caseId=case["id"], material="text"), actor="analyst")
+        expect([row["id"] for row in follow_up[0]["materials"]] == [added["id"]], "one case cannot expose another's materials")
         report = path + "/report?format="
         comma = call("GET", report + "csv", actor="analyst", binary=True).decode("utf-8-sig")
-        expect(len(list(csv.reader(io.StringIO(comma)))) == 2, "CSV includes event")
+        expect(len(list(csv.reader(io.StringIO(comma)))) == 3, "CSV includes linked events")
         with zipfile.ZipFile(io.BytesIO(call("GET", report + "xlsx", actor="analyst", binary=True))) as sheet:
             expect("xl/worksheets/events.xml" in sheet.namelist(), "XLSX structure")
         with zipfile.ZipFile(io.BytesIO(call("GET", report + "zip", actor="analyst", binary=True))) as bundle:
@@ -222,11 +335,12 @@ def smoke(config):
         expect("DLPsimple" in parsed["ocrText"], "local PDF text extraction")
         call("DELETE", path + "/members/" + analyst["username"], actor="owner", status=204)
         call("GET", path, actor="analyst", status=404)
+        call("GET", case_timeline, actor="analyst", status=404)
         call("POST", "/devices/" + device["deviceId"] + "/revoke", actor="admin", status=204)
         call("GET", "/device/policy", key=key, status=401)
         call("GET", "/windows-deployment/assignment", key=next_key["token"], status=401)
         audit = call("GET", "/audit", actor="owner")
-        expect({"view_material", "export_case", "revoke_device"} <= {row["action"] for row in audit},
+        expect({"view_material", "export_case", "revoke_device", "search_timeline_subjects"} <= {row["action"] for row in audit},
                "administrative and evidence audit")
         phrase = "Synthetic configuration archive passphrase"
         config = call("POST", "/configuration/export", actor="owner", data={"passphrase": phrase}, binary=True)
@@ -235,7 +349,7 @@ def smoke(config):
         call("POST", "/configuration/import", actor="owner", status=400,
              data=dict(restore, passphrase="Synthetic incorrect passphrase"))
         restored = call("POST", "/configuration/import", actor="owner", data=restore)
-        expect(restored["organization"] == "Synthetic trials" and restored["policies"] == 2, "portable configuration")
+        expect(restored["organization"] == "Synthetic trials" and restored["policies"] == 3, "portable configuration")
         group = "Inventory Trial"
         token = call("POST", "/enrollment-tokens", actor="admin", data={"group": group})["token"]
         inventory_device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname="inventory-client"))
@@ -250,7 +364,7 @@ def smoke(config):
         call("GET", "/fleet/software", actor="analyst", status=403)
         inventory = call("GET", "/fleet/software?q=editor&group=Inventory%20Trial", actor="admin")
         expect(inventory["total"] == 1 and inventory["items"][0]["devices"] == 1, "software inventory filters")
-        print("DLPsimple API: setup/MFA, registration, policy, authorized timeline, case isolation, OCR and exports passed.")
+        print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 
 
 if __name__ == "__main__":

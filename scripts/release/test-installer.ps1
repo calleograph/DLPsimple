@@ -28,9 +28,13 @@ Assert-ExpectedSigner $installer
 if ((Test-Path -LiteralPath $program) -or (Test-Path -LiteralPath $configDir)) {
     throw 'Тесту установки требуется чистый Windows runner.'
 }
-New-Item -ItemType Directory -Path $configDir | Out-Null
-'{ "serverUrl": "https://dlp-ci.example.invalid/" }' | Set-Content -LiteralPath $config -Encoding utf8
-$fixtureHash = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
+$legacyConfig = '{ "serverUrl": "https://dlp-ci.example.invalid/" }'
+$fixtureHash = $null
+if (!$VerifyTransport) {
+    New-Item -ItemType Directory -Path $configDir | Out-Null
+    $legacyConfig | Set-Content -LiteralPath $config -Encoding utf8
+    $fixtureHash = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
+}
 
 try {
     foreach ($attempt in 1, 2) {
@@ -39,7 +43,7 @@ try {
             throw "Установка Windows клиента завершилась ошибкой при попытке $attempt."
         }
         Assert-ExpectedSigner $executable
-        if ((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -ne $fixtureHash) {
+        if ($fixtureHash -and (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -ne $fixtureHash) {
             throw 'Установка заменила конфигурацию администратора.'
         }
         $command = (Get-ItemProperty -LiteralPath $startup -Name DLPsimple).DLPsimple
@@ -51,6 +55,10 @@ try {
             $mode = if ($VerifyAudit) { '--transport-audit' } else { '--transport' }
             dotnet run --project $tests -c Release -- $mode $executable
             if ($LASTEXITCODE -ne 0) { throw 'Проверка HTTPS установленного клиента завершилась ошибкой.' }
+            if ($VerifyTransport) {
+                $legacyConfig | Set-Content -LiteralPath $config -Encoding utf8
+                $fixtureHash = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
+            }
         }
     }
 
