@@ -45,6 +45,15 @@ jobs:
               }
               if (!$record) { throw 'No genuine PrintService 307 was emitted for the NUL queue.' }
               $docXml = ([xml]$record.ToXml()).Event.UserData.DocumentPrinted
+              $base = 'Event/UserData/DocumentPrinted/'
+              $selector = [System.Diagnostics.Eventing.Reader.EventLogPropertySelector]::new(
+                  [string[]]@(($base + 'Param1'), ($base + 'Param5'), ($base + 'Param8'), ($base + 'Param4')))
+              try { $selected = $record.GetPropertyValues($selector) } finally { $selector.Dispose() }
+              if ($selected.Count -ne 4 -or $selected[0] -ne $docXml.Param1 -or $selected[1] -ne $docXml.Param5 -or
+                  $selected[2] -ne $docXml.Param8 -or $selected[3] -ne $docXml.Param4) {
+                  throw 'The packaged collector property selectors do not match the primary event.'
+              }
+              Write-Host "Projection field selector verified without reading title, port, spool bytes or user name."
               $owner = [Security.Principal.WindowsIdentity]::GetCurrent()
               $printEvidence = @{ Primary=$record.RecordId; MatchingSecuritySid=($record.UserId -eq $owner.User); FullOwnerMatches=($docXml.Param3 -eq $owner.Name); ShortOwnerMatches=($docXml.Param3 -eq $env:USERNAME); LocalComputerMatches=($docXml.Param4.TrimStart('\') -eq $env:COMPUTERNAME); Job=$docXml.Param1; Printer=$docXml.Param5; Pages=$docXml.Param8 }
               Write-Host ('DLP_NATIVE_PRINT ' + ($printEvidence | ConvertTo-Json -Compress))
