@@ -7,90 +7,114 @@ namespace DLPsimple.Client;
 
 internal sealed class SessionMonitor : NativeWindow, IDisposable
 {
-    private readonly Action<string, string, string, Dictionary<string, string>> publish;
+    private const int WtsSessionInfoEx = 25;
+    private const int WtsActive = 0;
     private readonly int sessionId;
     private readonly bool registered;
-    private string? foreground;
-    private string? foregroundTitle;
-    private long focusSince;
-    private bool? idle;
-    private bool unavailable;
+    private readonly ActivityObservation observation;
+    private readonly Action<string, string, DateTime, Dictionary<string, string>> publish;
+    private int? policyVersion;
+    private long? lastGap;
+    private string sessionStatus = "waiting-for-sample";
+    private string focusStatus = "waiting-for-sample";
 
-    public SessionMonitor(Action<string, string, string, Dictionary<string, string>> publish)
+    public SessionMonitor(Action<string, string, DateTime, Dictionary<string, string>> publish)
     {
         this.publish = publish;
+        observation = new ActivityObservation(publish);
         using var process = Process.GetCurrentProcess();
         sessionId = process.SessionId;
         CreateHandle(new CreateParams());
         registered = WTSRegisterSessionNotification(Handle, 0);
     }
 
-    public string Status => registered ? "ready" : "notifications-unavailable";
+    public string SessionStatus => CurrentStatus(sessionStatus);
+    public string FocusStatus => CurrentStatus(focusStatus);
     public string Session => sessionId.ToString(CultureInfo.InvariantCulture);
 
     public void Observe(ClientPolicy? policy)
     {
-        if (unavailable || policy is null)
+        if (policyVersion != policy?.Version)
+            Boundary(flush: false);
+        policyVersion = policy?.Version;
+        var monitorSession = policy?.Allows("session") == true;
+        var monitorFocus = policy?.Allows("application") == true;
+        if (!monitorSession && !monitorFocus)
+        {
+            sessionStatus = focusStatus = "disabled";
             return;
+        }
 
-        if (policy.Allows("session"))
+        var state = Availability();
+        if (state != "ready")
+        {
+            Break(state);
+            return;
+        }
+
+        string? activity = null;
+        if (monitorSession)
         {
             var input = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
             if (GetLastInputInfo(ref input))
+                activity = unchecked((uint)Environment.TickCount - input.Tick) >= 300_000 ? "idle" : "active";
+        }
+        var (foreground, available) = monitorFocus ? ForegroundApplication(policy!) : (null, false);
+        sessionStatus = !monitorSession ? "disabled" : activity is null ? "input-state-unavailable" : "ready";
+        focusStatus = !monitorFocus ? "disabled" : !available ? "foreground-unavailable"
+            : foreground is null ? "outside-application-policy" : "ready";
+        if (observation.Observe(new ActivityObservation.Sample(DateTime.UtcNow, Stopwatch.GetTimestamp(), activity,
+                foreground, available)))
+            lastGap = Stopwatch.GetTimestamp();
+    }
+
+    public void Boundary(bool flush)
+    {
+        observation.Reset(flush);
+        policyVersion = null;
+        lastGap = null;
+        sessionStatus = focusStatus = "waiting-for-sample";
+    }
+
+    private string CurrentStatus(string status) =>
+        status == "ready" && lastGap is long at && Stopwatch.GetElapsedTime(at) < TimeSpan.FromSeconds(30)
+            ? "sampling-gap" : status;
+
+    private void Break(string status)
+    {
+        observation.Reset(flush: true);
+        sessionStatus = focusStatus = status;
+    }
+
+    private string Availability()
+    {
+        if (sessionId == 0)
+            return "non-interactive-session";
+        if (!registered)
+            return "notifications-unavailable";
+        if (!WTSQuerySessionInformation(IntPtr.Zero, sessionId, WtsSessionInfoEx, out var buffer, out var bytes))
+            return "session-state-unavailable";
+        try
+        {
+            if (bytes < Marshal.SizeOf<WtsSessionInfo>() || buffer == IntPtr.Zero)
+                return "session-state-unavailable";
+            var info = Marshal.PtrToStructure<WtsSessionInfo>(buffer);
+            if (info.Level != 1 || info.State.Id != sessionId)
+                return "session-state-unavailable";
+            if (info.State.Connection != WtsActive)
+                return "session-disconnected";
+            return info.State.LockFlag switch
             {
-                var currentIdle = unchecked((uint)Environment.TickCount - input.Tick) >= 300_000;
-                if (idle != currentIdle)
-                    publish("session", "windows-session", currentIdle ? "idle" : "active", []);
-                idle = currentIdle;
-            }
+                1 => "ready",
+                0 => "session-locked",
+                _ => "session-state-unavailable"
+            };
         }
-        else
+        finally
         {
-            idle = null;
+            if (buffer != IntPtr.Zero)
+                WTSFreeMemory(buffer);
         }
-
-        if (!policy.Allows("application"))
-        {
-            foreground = null;
-            foregroundTitle = null;
-            return;
-        }
-
-        if (!policy.AllowsApplication(foreground))
-            foreground = null;
-        if (policy.ApprovedWindowTitle(foreground, foregroundTitle) is null)
-            foregroundTitle = null;
-
-        var (current, caption) = ForegroundApplication(policy);
-        if (foreground == current && foregroundTitle == caption)
-            return;
-
-        FocusEnd();
-        foreground = current;
-        foregroundTitle = caption;
-        focusSince = Stopwatch.GetTimestamp();
-        if (current is not null)
-            publish("application", "windows-session", "foreground-entered", Context(current, caption));
-    }
-
-    private void FocusEnd()
-    {
-        if (foreground is not null)
-        {
-            var seconds = (long)Stopwatch.GetElapsedTime(focusSince).TotalSeconds;
-            var context = Context(foreground, foregroundTitle);
-            context["seconds"] = seconds.ToString(CultureInfo.InvariantCulture);
-            publish("application", "windows-session", "foreground-left", context);
-            foreground = null;
-            foregroundTitle = null;
-        }
-    }
-
-    private static Dictionary<string, string> Context(string application, string? title)
-    {
-        var result = new Dictionary<string, string> { ["application"] = application };
-        if (title is not null) result["windowTitle"] = title;
-        return result;
     }
 
     protected override void WndProc(ref Message message)
@@ -113,19 +137,20 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
             };
             if (action is not null)
             {
-                unavailable = reason is 2 or 4 or 6 or 7;
-                if (unavailable)
+                Break(reason switch
                 {
-                    FocusEnd();
-                    idle = null;
-                }
-                publish("session", "windows-session", action, []);
+                    2 or 4 => "session-disconnected",
+                    6 => "session-logged-off",
+                    7 => "session-locked",
+                    _ => "waiting-for-sample"
+                });
+                publish("session", action, DateTime.UtcNow, []);
             }
         }
         base.WndProc(ref message);
     }
 
-    private static (string? Application, string? Caption) ForegroundApplication(ClientPolicy policy)
+    private static (ActivityObservation.Window? Window, bool Available) ForegroundApplication(ClientPolicy policy)
     {
         var foregroundWindow = GetForegroundWindow();
         if (foregroundWindow == IntPtr.Zero)
@@ -139,11 +164,19 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
         {
             using var process = Process.GetProcessById((int)processId);
             var app = WindowsEvents.ApplicationName(process.ProcessName + ".exe");
-            if (app is null || !policy.AllowsApplication(app)) return default;
-            if (!policy.HasWindowTitles(app)) return (app, null);
-            var buffer = new StringBuilder(162);
-            var count = GetWindowText(foregroundWindow, buffer, buffer.Capacity);
-            return (app, count is > 0 and <= 160 ? policy.ApprovedWindowTitle(app, buffer.ToString()) : null);
+            if (app is null || !policy.AllowsApplication(app))
+                return (null, true);
+            string? title = null;
+            if (policy.HasWindowTitles(app))
+            {
+                var buffer = new StringBuilder(162);
+                var count = GetWindowText(foregroundWindow, buffer, buffer.Capacity);
+                if (count is > 0 and <= 160)
+                    title = policy.ApprovedWindowTitle(app, buffer.ToString());
+            }
+            return GetForegroundWindow() == foregroundWindow
+                ? (new ActivityObservation.Window(app, title, foregroundWindow), true)
+                : default;
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
@@ -156,6 +189,23 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
         if (registered)
             _ = WTSUnRegisterSessionNotification(Handle);
         DestroyHandle();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WtsSessionInfo
+    {
+        public uint Level;
+        public WtsSessionState State;
+    }
+
+    // The WTSINFOEX union uses 8-byte alignment because its native level contains LARGE_INTEGER fields.
+    [StructLayout(LayoutKind.Explicit)]
+    private struct WtsSessionState
+    {
+        [FieldOffset(0)] public int Id;
+        [FieldOffset(4)] public int Connection;
+        [FieldOffset(8)] public int LockFlag;
+        [FieldOffset(16)] private long alignment;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -177,6 +227,14 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
+
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSQuerySessionInformation(IntPtr server, int session, int information,
+        out IntPtr buffer, out int bytes);
+
+    [DllImport("wtsapi32.dll")]
+    private static extern void WTSFreeMemory(IntPtr buffer);
 
     [DllImport("wtsapi32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

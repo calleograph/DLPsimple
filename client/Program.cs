@@ -96,7 +96,7 @@ internal sealed class AgentContext : ApplicationContext
             Visible = true
         };
 
-        session = new SessionMonitor(Record);
+        session = new SessionMonitor((category, action, at, fields) => Record(category, "windows-session", action, fields, at));
         _ = GetOrigin();
         UpdateTray();
 
@@ -113,8 +113,11 @@ internal sealed class AgentContext : ApplicationContext
     }
 
     private ClientPolicy? ActivePolicy => serverMatches && !credentialRejected && cachedPolicy is { } cached &&
-        cached.DeviceId == registeredClient?.Credentials.DeviceId &&
-        DateTime.UtcNow - cached.ReceivedAt < TimeSpan.FromHours(24) ? cached.Policy : null;
+        cached.DeviceId == registeredClient?.Credentials.DeviceId && PolicyIsFresh(DateTime.UtcNow, cached.ReceivedAt)
+            ? cached.Policy : null;
+
+    private static bool PolicyIsFresh(DateTime now, DateTime received) =>
+        received <= now && now - received < TimeSpan.FromHours(24);
 
     private async Task SyncAsync()
     {
@@ -147,18 +150,19 @@ internal sealed class AgentContext : ApplicationContext
             try
             {
                 var policy = await server.PolicyAsync(registered.Credentials, stop.Token);
-                credentialRejected = false;
                 var now = DateTime.UtcNow;
-                if (cachedPolicy is { } previous && previous.DeviceId == registered.Credentials.DeviceId &&
-                    now - previous.ReceivedAt < TimeSpan.FromHours(24) &&
+                if (!credentialRejected && cachedPolicy is { } previous && previous.DeviceId == registered.Credentials.DeviceId &&
+                    PolicyIsFresh(now, previous.ReceivedAt) &&
                     previous.Policy.Version == policy.Version)
                 {
                     cachedPolicy = previous with { Policy = policy, ReceivedAt = now };
                 }
                 else
                 {
+                    session.Boundary(flush: ActivePolicy is not null);
                     cachedPolicy = new CachedPolicy(registered.Credentials.DeviceId, policy, now, now);
                 }
+                credentialRejected = false;
                 storage.WriteState("policy", cachedPolicy);
                 received = true;
             }
@@ -193,8 +197,8 @@ internal sealed class AgentContext : ApplicationContext
                     fault = "event-upload-failed";
                 }
 
-                sourceStatus["session"] = ActivePolicy?.Allows("session") == true ? session.Status : "disabled";
-                sourceStatus["focus"] = ActivePolicy?.Allows("application") == true ? "ready" : "disabled";
+                sourceStatus["session"] = ActivePolicy?.Allows("session") == true ? session.SessionStatus : "disabled";
+                sourceStatus["focus"] = ActivePolicy?.Allows("application") == true ? session.FocusStatus : "disabled";
                 if (ActivePolicy is { } inventoryPolicy)
                 {
                     sourceStatus[SoftwareInventory.Category] =
@@ -212,6 +216,7 @@ internal sealed class AgentContext : ApplicationContext
         catch (HttpRequestException exception) when (Rejected(exception))
         {
             credentialRejected = true;
+            session.Boundary(flush: false);
             fault = "registration-rejected";
         }
         catch (Exception exception) when (NetworkFailure(exception))
@@ -242,6 +247,8 @@ internal sealed class AgentContext : ApplicationContext
             var origin = configuration.Origin;
             configuredOrigin = origin;
             serverMatches = registeredClient is not null && registeredClient.Origin == origin;
+            if (!serverMatches)
+                session.Boundary(flush: false);
             fault = registeredClient is not null && !serverMatches ? "server-origin-changed" : null;
             return origin;
         }
@@ -249,6 +256,7 @@ internal sealed class AgentContext : ApplicationContext
                                           JsonException or KeyNotFoundException or InvalidOperationException)
         {
             serverMatches = false;
+            session.Boundary(flush: false);
             fault = "client-configuration-invalid";
             SetMinimalUi(true);
             return null;
@@ -385,7 +393,7 @@ internal sealed class AgentContext : ApplicationContext
         }
     }
 
-    private void Record(string category, string source, string action, Dictionary<string, string> details)
+    private void Record(string category, string source, string action, Dictionary<string, string> details, DateTime? observedAt = null)
     {
         var policy = ActivePolicy;
         if (policy?.Allows(category) != true ||
@@ -394,7 +402,7 @@ internal sealed class AgentContext : ApplicationContext
 
         try
         {
-            var entry = new ClientEvent(Guid.NewGuid(), DateTime.UtcNow, category, source, account,
+            var entry = new ClientEvent(Guid.NewGuid(), observedAt ?? DateTime.UtcNow, category, source, account,
                 session.Session, action, "observed", details);
             if (!storage.Add(entry))
                 queueFault = "queue-full-events-missed";
@@ -539,6 +547,7 @@ internal sealed class AgentContext : ApplicationContext
 
     protected override void ExitThreadCore()
     {
+        session.Boundary(flush: ActivePolicy is not null);
         stop.Cancel();
         icon.Visible = false;
         base.ExitThreadCore();

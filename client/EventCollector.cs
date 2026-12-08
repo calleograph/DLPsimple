@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.Json;
+using System.Xml.Linq;
 
 namespace DLPsimple.Client;
 
@@ -22,24 +23,26 @@ internal sealed class EventCollector(Storage storage, string account)
             securityIds.Add("EventID=4688 or EventID=4689");
         if (policy.Allows("administration"))
             securityIds.Add("EventID=1102 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701 or EventID=4702 or " +
+                "EventID=4720 or EventID=4722 or EventID=4724 or EventID=4725 or EventID=4726 or " +
                 "EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4756 or EventID=4757");
 
         return new()
         {
             ["windows-security"] = securityIds.Count > 0
-                ? ReadChannel(deviceId, Security, string.Join(" or ", securityIds), "security.cursor", policy, since, cancellationToken)
+                ? ReadChannel(deviceId, Security, securityIds, "security.cursor", policy, since, cancellationToken)
                 : "disabled",
             ["windows-powershell"] = policy.Allows("powershell")
-                ? ReadChannel(deviceId, WindowsPowerShell, PowerShellEvents, "powershell.cursor", policy, since, cancellationToken)
+                ? ReadChannel(deviceId, WindowsPowerShell, [PowerShellEvents], "powershell.cursor", policy, since, cancellationToken)
                 : "disabled",
             ["powershell-7"] = policy.Allows("powershell")
-                ? ReadChannel(deviceId, PowerShellCore, PowerShellEvents, "powershell-core.cursor", policy, since, cancellationToken)
+                ? ReadChannel(deviceId, PowerShellCore, [PowerShellEvents], "powershell-core.cursor", policy, since, cancellationToken)
                 : "disabled"
         };
     }
 
     private string ReadChannel(
-        Guid deviceId, string channel, string ids, string stateFile, ClientPolicy policy, DateTime since, CancellationToken cancellationToken)
+        Guid deviceId, string channel, IReadOnlyList<string> ids, string stateFile, ClientPolicy policy, DateTime since,
+        CancellationToken cancellationToken)
     {
         if (storage.Count >= Storage.MaxQueue)
             return "queue-full";
@@ -79,10 +82,14 @@ internal sealed class EventCollector(Storage storage, string account)
     }
 
     private string ReadBatch(
-        Guid deviceId, string channel, string ids, string stateFile, ClientPolicy policy, DateTime since,
+        Guid deviceId, string channel, IReadOnlyList<string> ids, string stateFile, ClientPolicy policy, DateTime since,
         string? bookmark, CancellationToken cancellationToken)
     {
-        var query = FormattableString.Invariant($"*[System[({ids}) and TimeCreated[@SystemTime >= '{since:O}']]]");
+        // Structured selectors keep each Security query below the Event Log compound XPath limit.
+        var query = new XElement("QueryList", new XElement("Query", new XAttribute("Id", 0), new XAttribute("Path", channel),
+            ids.Select(selector => new XElement("Select", new XAttribute("Path", channel),
+                FormattableString.Invariant($"*[System[({selector}) and TimeCreated[@SystemTime >= '{since:O}']]]")))))
+            .ToString(SaveOptions.DisableFormatting);
         using var reader = new EventLogReader(new EventLogQuery(channel, PathType.LogName, query),
             bookmark is null ? null : new EventBookmark(bookmark));
         LogCursor? next = null;
@@ -98,9 +105,10 @@ internal sealed class EventCollector(Storage storage, string account)
 
             var utc = created.ToUniversalTime();
             var fields = ReadFields(record, account);
-            var auditSuccess = ((record.Keywords ?? 0) & (long)StandardEventKeywords.AuditSuccess) != 0;
+            var keywords = (StandardEventKeywords)(record.Keywords ?? 0);
             var entry = fields is null ? null :
-                WindowsEvents.Convert(deviceId, channel, provider, record.Id, recordId, utc, fields, policy, auditSuccess);
+                WindowsEvents.Convert(deviceId, channel, provider, record.Id, recordId, utc, fields, policy,
+                    keywords.HasFlag(StandardEventKeywords.AuditSuccess), keywords.HasFlag(StandardEventKeywords.AuditFailure));
             // The profile collector covers its own account. WEC or a separately approved system collector covers machine-wide administration.
             if (entry?.Account == account && !storage.Add(entry))
             {
@@ -122,6 +130,7 @@ internal sealed class EventCollector(Storage storage, string account)
             4688 => ["SubjectLogonId", "NewProcessName", "NewProcessId", "ProcessId"],
             4689 => ["SubjectLogonId", "ProcessName", "ProcessId", "Status"],
             >= 4697 and <= 4702 => ["SubjectLogonId"],
+            4720 or 4722 or 4724 or 4725 or 4726 => ["SubjectLogonId", "TargetSid"],
             4728 or 4729 or 4732 or 4733 or 4756 or 4757 => ["SubjectLogonId", "TargetSid", "MemberSid"],
             1102 => ["SubjectLogonId"],
             4104 => ["ScriptBlockId", "MessageNumber", "MessageTotal"],
