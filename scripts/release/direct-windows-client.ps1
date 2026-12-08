@@ -102,6 +102,60 @@ function Write-EnrollmentToken([string]$Token) {
     Move-Item -LiteralPath $pending -Destination (Join-Path $profile 'enroll.token')
 }
 
+function Read-WorkstationInBrowser([string]$DeviceId) {
+    $driverFile = Join-Path $env:EDGEWEBDRIVER 'msedgedriver.exe'
+    $driver = Start-Process -FilePath $driverFile -ArgumentList '--port=19515' -PassThru
+    $driverBase = 'http://127.0.0.1:19515'
+    $browser = $driverBase
+    try {
+        function Browser-Post([string]$Path, $Body) {
+            $request = @{
+                Method = 'Post'; Uri = "$browser$Path"; ContentType = 'application/json; charset=utf-8'
+                Body = ($Body | ConvertTo-Json -Depth 10 -Compress); TimeoutSec = 20
+            }
+            Invoke-RestMethod @request
+        }
+        $null = Wait-For 'local Edge WebDriver' {
+            try { (Invoke-RestMethod "$driverBase/status" -TimeoutSec 3).value.ready }
+            catch { $false }
+        } 30
+        $browserSession = Browser-Post '/session' @{
+            capabilities = @{ alwaysMatch = @{ browserName = 'MicrosoftEdge'; 'ms:edgeOptions' = @{
+                args = @('--headless=new', '--window-size=1440,1080', '--disable-features=msEdgeSidebarV2')
+            } } }
+        }
+        $browser = "$driverBase/session/$($browserSession.value.sessionId)"
+        $null = Browser-Post '/url' @{ url = $Origin }
+        foreach ($cookie in $session.Cookies.GetCookies([uri]$Origin)) {
+            $null = Browser-Post '/cookie' @{ cookie = @{
+                name = $cookie.Name; value = $cookie.Value; path = $cookie.Path; secure = $cookie.Secure; httpOnly = $cookie.HttpOnly
+            } }
+        }
+        $null = Browser-Post '/url' @{ url = "$Origin/#events?subjectDeviceId=$DeviceId" }
+        # A browser can handle a hash-only navigation without reloading the authenticated application.
+        $null = Browser-Post '/refresh' @{}
+        $check = @'
+const text = document.body.innerText;
+const coverage = [...document.querySelectorAll('details')].find((item) => item.querySelector('summary')?.innerText.includes('Покрытие источников'));
+if (coverage) coverage.open = true;
+return text.includes('Добавление участника группы') && text.includes('Удаление участника группы') &&
+    coverage?.innerText.includes('Администрирование Windows Security');
+'@
+        $null = Wait-For 'both native operations rendered in the workstation card' {
+            (Browser-Post '/execute/sync' @{ script = $check; args = @() }).value
+        } 45
+        $screen = (Invoke-RestMethod "$browser/screenshot" -TimeoutSec 15).value
+        [IO.File]::WriteAllBytes((Join-Path $Output 'direct-windows-linux-workstation.png'), [Convert]::FromBase64String($screen))
+        Write-Host 'Native operations and coverage rendered in the workstation card'
+    }
+    finally {
+        if ($browser -ne $driverBase) {
+            try { $null = Invoke-RestMethod -Method Delete -Uri $browser -TimeoutSec 10 } catch { }
+        }
+        Stop-Process -Id $driver.Id -ErrorAction SilentlyContinue
+    }
+}
+
 if ((Test-Path -LiteralPath $exe) -or (Test-Path -LiteralPath $profile) -or (Test-Path -LiteralPath $config)) {
     throw 'The runner already has DLPsimple state.'
 }
@@ -225,6 +279,15 @@ try {
     if (@($csv).Count -ne 2 -or $csv.Идентификатор -notcontains $online.id -or $csv.Идентификатор -notcontains $offline.id) {
         throw 'The PDF/CSV case path did not contain both verified records.'
     }
+    $pdf = Join-Path $Output 'direct-windows-linux-report.pdf'
+    $linuxPdf = (& wsl.exe --distribution $Distro --user root -- wslpath -au $pdf.Replace('\', '/')).Trim()
+    Linux-Docker cp $linuxPdf 'dlpdirect-web-1:/tmp/direct-acceptance.pdf'
+    $pdfLines = & wsl.exe --distribution $Distro --user root -- docker exec dlpdirect-web-1 pdftotext /tmp/direct-acceptance.pdf -
+    $pdfText = $pdfLines -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0 -or $pdfText -notmatch [regex]::Escape($added.recordId) -or
+        $pdfText -notmatch [regex]::Escape($removed.recordId)) {
+        throw 'The generated management PDF did not contain both original native Event Log record numbers.'
+    }
     @{
         release = 'v0.4.0'; windowsVersion = [Environment]::OSVersion.VersionString
         linuxKernel = (wsl.exe --distribution $Distro --user root -- uname -r).Trim()
@@ -233,6 +296,7 @@ try {
         offline = @{ windows = $removed; linux = $offline; replayPreservedReceivedAt = $true }
     } | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $Output 'direct-windows-linux-evidence.json') -Encoding UTF8
     Write-Host "Verified actual Linux investigation, report PDF and CSV, and native Windows records $($added.recordId) and $($removed.recordId)"
+    Read-WorkstationInBrowser $device.id
 }
 finally {
     if ($null -ne $installed) { Stop-Process -Id $installed.Id -ErrorAction SilentlyContinue }
