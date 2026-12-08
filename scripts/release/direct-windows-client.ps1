@@ -35,7 +35,8 @@ function Call-Api([string]$Method, [string]$Path, $Body) {
         $request.ContentType = 'application/json; charset=utf-8'
         $request.Body = $Body | ConvertTo-Json -Depth 10 -Compress
     }
-    Invoke-RestMethod @request
+    $result = Invoke-RestMethod @request
+    $result
 }
 
 function Wait-For([string]$Description, [scriptblock]$Check, [int]$Seconds = 120) {
