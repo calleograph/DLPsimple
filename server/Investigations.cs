@@ -1,3 +1,4 @@
+using System;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -255,8 +256,38 @@ internal static class Investigations
     {
         "application/pdf" => ".pdf",
         "text/plain" => ".txt",
+        "image/jpeg" => ".jpg",
         _ => ".png"
     };
+
+    internal static void ValidatePng(byte[] bytes) => CheckPng(bytes);
+
+    internal static (int Width, int Height) ValidateJpeg(byte[] bytes)
+    {
+        if (bytes.Length is < 32 or > 4 * 1024 * 1024 ||
+            !bytes.AsSpan(0, 3).SequenceEqual(new byte[] { 0xFF, 0xD8, 0xFF }) ||
+            !bytes.AsSpan(^2).SequenceEqual(new byte[] { 0xFF, 0xD9 }))
+            throw new RequestError("Файл должен быть изображением JPEG.");
+        var offset = 2;
+        while (offset + 8 <= bytes.Length && bytes[offset] == 0xFF)
+        {
+            var marker = bytes[offset + 1];
+            offset += 2;
+            if (marker is 0x01 or >= 0xD0 and <= 0xD7) continue;
+            var length = BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(offset, 2));
+            // SOF0..SOF15 carry the picture frame; C4, C8 and CC are tables, not frames.
+            if (marker is >= 0xC0 and <= 0xCF and not (0xC4 or 0xC8 or 0xCC))
+            {
+                var height = BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(offset + 3, 2));
+                var width = BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(offset + 5, 2));
+                if (width is 0 or > 8192 || height is 0 or > 8192 || (ulong)width * height > 16_000_000)
+                    throw new RequestError("Размер JPEG превышает допустимое разрешение.");
+                return (width, height);
+            }
+            offset += length;
+        }
+        throw new RequestError("В JPEG не найден кадр изображения.");
+    }
 
     private static void CheckPng(byte[] bytes)
     {

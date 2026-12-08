@@ -2,7 +2,6 @@
   "type": "object",
   "properties": {
     "serverUrl": { "type": "string" },
-    "deviceToken": { "type": "string" },
-    "domains": { "type": "array", "items": { "type": "string" } }
+    "deviceToken": { "type": "string" }
   }
 }

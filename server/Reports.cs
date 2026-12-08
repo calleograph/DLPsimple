@@ -23,6 +23,7 @@ internal static class Reports
         var detail = await Investigations.Detail(db, secrets, id, Accounts.UserId(http));
         var selection = ReportSelection.Read(http.Request, type, from, to);
         var report = selection.Apply(detail);
+        report = report with { Events = report.Events.Select(item => item with { Context = Devices.MinimizeContext(item.Context) }).ToArray() };
         var evidence = type is ("html" or "pdf" or "zip") && selection.Sections.Contains("summary")
             ? await EvidenceSummary(db, report) : default;
         var name = $"DLPsimple-{id:D}.{type}";
@@ -168,9 +169,14 @@ internal static class Reports
             "nextcloud-talk" when item.Origin == "nextcloud-talk" => ["operationId", "objectId", "appLabel", "messageText"],
             "nextcloud-files-search" when item.Origin == "nextcloud-files-search" => ["operationId", "objectId", "actionId", "resultCount", "searchQuery"],
             "postfix-delivery" when item.Origin == "postfix-delivery" => ["operationId", "objectId", "protocol", "eventId", "recordId"],
+            "windows-keyboard" when item.Origin == "windows" => ["application"],
+            "windows-screen" when item.Origin == "windows" => ["screenshotId", "sha256", "width", "height"],
+            "managed-browser" when item.Origin == "browser" =>
+                ["pageUrl", "requestUrl", "requestStatus", "requestType", "requestMethod", "requestError"],
             "document-gateway" when item.Origin == "document-gateway" =>
                 ["operationId", "sha256", "objectId", "documentMedia", "documentBytes", "policyVersion"],
-            "managed-browser" when item.Origin == "browser" => ["domain"],
+            "postfix-milter" when item.Origin == "postfix-milter" =>
+                ["operationId", "sha256", "objectId", "recordId", "documentMedia", "documentBytes", "policyVersion"],
             "approved-receipt-winforms" when item.Origin == "corporate" => ["objectId", "actionId", "appLabel"],
             "exchange-tracking" when item.Origin == "exchange" => ["eventId", "objectId", "exchangeScope"],
             _ => Array.Empty<string>()
@@ -256,7 +262,7 @@ internal static class Reports
                 if (operations.Length > 0) EventRows("Операции корпоративных систем", operations);
                 var resources = report.Events.Where(item => item.Category == "browser").ToArray();
                 if (resources.Length > 0) EventRows("Корпоративные ресурсы", resources);
-                var transfers = report.Events.Where(item => item.Source == DocumentGateway.Source).ToArray();
+                var transfers = report.Events.Where(item => item.Source is DocumentGateway.Source or DocumentGateway.MailSource).ToArray();
                 if (transfers.Length > 0) EventRows("Решения о передаче документов", transfers);
                 var workplace = report.Events.Where(item => item.Source is "windows-file-audit" or "windows-usb-audit" or "windows-print").ToArray();
                 if (workplace.Length > 0) EventRows("Файлы, USB и печать на рабочих местах", workplace);
@@ -366,6 +372,7 @@ internal static class Reports
                 if (groups.Length > 100) html.Append("<p>Показаны первые 100 компьютеров.</p>");
             }
             var domains = events.Where(item => item.Source == "managed-browser" && item.Origin == "browser" &&
+                    (item.Action is "active-domain" or "page-opened") &&
                     item.Context.ValueKind == JsonValueKind.Object && item.Context.TryGetProperty("domain", out var domain) &&
                     domain.ValueKind == JsonValueKind.String)
                 .GroupBy(item => item.Context.GetProperty("domain").GetString()).OrderByDescending(group => group.Count())
@@ -446,6 +453,8 @@ internal static class Reports
         "session" => "Сеансы Windows",
         "test-screenshot" => "Тестовые снимки",
         "usb" => "USB-накопители",
+        "keyboard" => "Ввод с клавиатуры",
+        "screen" => "Снимки экрана",
         _ => value,
     };
 

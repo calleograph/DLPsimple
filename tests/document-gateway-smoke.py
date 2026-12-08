@@ -18,6 +18,10 @@ test=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(test)
 
 DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+SHEET = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+OFFICE_REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+PACKAGE_REL = 'http://schemas.openxmlformats.org/package/2006/relationships'
 
 
 def word_document(runs, extra=None):
@@ -34,6 +38,36 @@ def word_document(runs, extra=None):
             f'<w:body><w:p>{text}</w:p></w:body></w:document>')
         if extra:
             archive.writestr(*extra)
+    return output.getvalue()
+
+
+def workbook(sheets, shared='', external=False, header=''):
+    output = BytesIO()
+    types = {'/xl/workbook.xml': XLSX + '.main+xml'}
+    links = []
+    names = []
+    with ZipFile(output, 'w', ZIP_DEFLATED) as archive:
+        for index, (cells, state) in enumerate(sheets, 1):
+            part = f'worksheets/sheet{index}.xml'
+            types['/xl/' + part] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml'
+            links.append(f'<Relationship Id="rId{index}" Type="{OFFICE_REL}/worksheet" Target="{part}"/>')
+            names.append(f'<sheet name="Sheet{index}" sheetId="{index}" state="{state}" r:id="rId{index}"/>')
+            heading = f'<headerFooter><oddHeader>{escape(header)}</oddHeader></headerFooter>' if header else ''
+            archive.writestr('xl/' + part, f'<worksheet xmlns="{SHEET}"><sheetData><row r="1">{cells}</row></sheetData>{heading}</worksheet>')
+        if shared:
+            types['/xl/sharedStrings.xml'] = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml'
+            links.append(f'<Relationship Id="rIdStrings" Type="{OFFICE_REL}/sharedStrings" Target="sharedStrings.xml"/>')
+            archive.writestr('xl/sharedStrings.xml', f'<sst xmlns="{SHEET}"><si>{shared}</si></sst>')
+        if external:
+            links.append(f'<Relationship Id="rIdExternal" Type="{OFFICE_REL}/externalLinkPath" '
+                         'Target="https://example.invalid/fixture" TargetMode="External"/>')
+        overrides = ''.join(f'<Override PartName="{part}" ContentType="{mime}"/>' for part, mime in types.items())
+        archive.writestr('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' + overrides + '</Types>')
+        archive.writestr('_rels/.rels', f'<Relationships xmlns="{PACKAGE_REL}">'
+            f'<Relationship Id="rId1" Type="{OFFICE_REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+        archive.writestr('xl/_rels/workbook.xml.rels', f'<Relationships xmlns="{PACKAGE_REL}">{"".join(links)}</Relationships>')
+        archive.writestr('xl/workbook.xml', f'<workbook xmlns="{SHEET}" xmlns:r="{OFFICE_REL}"><sheets>{"".join(names)}</sheets></workbook>')
     return output.getvalue()
 
 
@@ -105,6 +139,7 @@ def smoke(config, scratch):
     fingerprint=b'Exact protected quotation for synthetic testing.\n'
     rule('Отпечаток утверждённого документа','sha256','equals',sha256(fingerprint).hexdigest(),'block')
     rule('Синтетический идентификатор сотрудника','documentText','regex',r'EMP-SYN-[0-9]{6}', 'block')
+    rule('Синтетический номер из реестра','documentText','regex',r'\b735205022\b','block')
     rule('Метка внутренней переписки','documentText','dictionary','internal-fixture\ntraining-marker')
     blocked=operation('exact',fingerprint,403,'blocked')
     person=operation('regex',b'Fixture record EMP-SYN-073424\n',403,'blocked')
@@ -122,18 +157,43 @@ def smoke(config, scratch):
         b'Id="rId9" Type="https://example.invalid/type" Target="https://example.invalid/text" '
         b'TargetMode="External"/></Relationships>')),422,'unscannable',DOCX)
     operation('docx-mislabeled',b'not an OPC archive',422,'unscannable',DOCX)
-    for label in ['exact','dictionary','docx-split-runs','docx-allowed']:
+    def office_workbook(name, fallback):
+        path = office / f'office-{name}.xlsx' if office else None
+        return path.read_bytes() if path and path.is_file() else fallback
+
+    approved_cell = '<c r="A1" t="inlineStr"><is><t>Unrestricted internal-fixture lesson</t></is></c>'
+    shared_marker = '<r><rPr><b/></rPr><t>EMP-</t></r><r><t>SYN-837201</t></r>'
+    hidden = workbook([(approved_cell, 'visible'), ('<c r="A1" t="s"><v>0</v></c>', 'hidden')], shared_marker)
+    allowed = workbook([(approved_cell, 'visible')])
+    formula = workbook([('<c r="A1"><f>SUM(1,1)</f><v>2</v></c>', 'visible')])
+    operation('xlsx-shared-hidden',office_workbook('block',hidden),403,'blocked',XLSX)
+    operation('xlsx-allowed',office_workbook('copy',allowed),201,'transferred',XLSX)
+    operation('xlsx-inline',workbook([(f'<c r="A1" t="inlineStr"><is>{shared_marker}</is></c>', 'visible')]),403,'blocked',XLSX)
+    operation('xlsx-numeric',workbook([('<c r="A1" t="n"><v>735205022</v></c>', 'visible')]),403,'blocked',XLSX)
+    escaped_marker = shared_marker.replace('EMP-', '_x0045_MP-')
+    operation('xlsx-escaped',workbook([(f'<c r="A1" t="inlineStr"><is>{escaped_marker}</is></c>', 'visible')]),403,'blocked',XLSX)
+    operation('xlsx-header',workbook([(approved_cell,'visible')],header='&LEMP-&Cpublic&L&BSYN-837201'),403,'blocked',XLSX)
+    operation('xlsx-formula',office_workbook('formula',formula),422,'unscannable',XLSX)
+    operation('xlsx-external',workbook([(approved_cell,'visible')],external=True),422,'unscannable',XLSX)
+    operation('xlsx-shared-index',workbook([('<c r="A1" t="s"><v>8</v></c>','visible')],'<t>Nonsecret</t>'),422,'unscannable',XLSX)
+    operation('xlsx-mislabeled',allowed_docx,422,'unscannable',XLSX)
+    for label in ['exact','dictionary','docx-split-runs','docx-allowed','xlsx-shared-hidden','xlsx-allowed']:
         identifier,text,status,decision,media=planned[label]
         replay=call('PUT','/device/documents/'+identifier,key=input_key,status=200 if status==201 else status,
                     headers={'Content-Type':media},raw=text)
         assert replay['decision']==decision and replay['repeated'],replay
         call('PUT','/device/documents/'+identifier,key=input_key,status=409,headers={'Content-Type':media},raw=text+b'changed')
     incidents=call('GET','/incidents',actor='owner')
-    expected={planned[key][0] for key in ('exact','regex','dictionary','docx-split-runs','docx-allowed')}
+    expected={planned[key][0] for key in ('exact','regex','dictionary','docx-split-runs','docx-allowed',
+              'xlsx-shared-hidden','xlsx-allowed','xlsx-inline','xlsx-numeric','xlsx-escaped','xlsx-header')}
     assert expected == {row['eventId'] for row in incidents},incidents
     events=call('GET',test.params('/events',deviceId=source['deviceId'],category='file'),actor='owner')
     assert len(events)==sum(2 if entry[3]=='transferred' else 1 for entry in planned.values())
     assert all('documentText' not in e['context'] and e['account'] is None for e in events),events
+    primary = {event['id']: event for event in events}
+    for identifier,_,_,decision,media in planned.values():
+        assert primary[identifier]['context']['documentMedia'] == media
+        assert primary[identifier]['result'] == ('pending' if decision == 'transferred' else decision)
     card=call('GET','/events/coverage/'+source['deviceId'],actor='owner')
     assert card['registration']['kind']=='document-gateway' and card['sources'][0]['count']==len(events),card
     case=call('POST','/cases',actor='owner',status=201,data=dict(title='Проверка предотвращения передачи файлов',
@@ -144,20 +204,26 @@ def smoke(config, scratch):
     for entry in events:
         call('POST',path+'/events',actor='owner',data={'eventId':entry['id']},status=204)
     call('PATCH',path,actor='owner',status=204,data=dict(status='review',
-        findings='Шлюз остановил передачу по SHA-256 и по контрольному шаблону в TXT и DOCX. '
-                 'В DOCX идентификатор был разделён на форматные фрагменты. По запрещённым ключам хранилище вернуло 404. '
-                 'Два документа со словарным признаком доставлены и создали инциденты. Исходные байты извлечены из бакета.',
+        findings='Шлюз остановил передачу по SHA-256 и по контрольным признакам в TXT, DOCX и XLSX. '
+                 'Проверены форматные фрагменты текста, скрытый лист XLSX, внутренняя строка, колонтитул и числовая ячейка. '
+                 'По запрещённым ключам хранилище вернуло 404. Три документа со словарным признаком доставлены и создали инциденты. '
+                 'Исходные байты извлечены из бакета.',
         limitations='Это проверка только согласованного S3-канала. Исход определяется на документном шлюзе и подтверждается независимым чтением из бакета. '
                     'Файлы, отправляемые другими способами, в область этого испытания не входят.'))
     artifacts=Path(config.output)
     artifacts.mkdir(exist_ok=True)
     for fmt in ('pdf','csv'):
         data=call('GET',path+'/report?format='+fmt+('&preset=management' if fmt=='pdf' else ''),actor='owner',binary=True)
+        if fmt == 'csv':
+            assert XLSX.encode() in data and planned['xlsx-shared-hidden'][0].encode() in data
+            assert b'EMP-SYN-837201' not in data and b'735205022' not in data
+        else:
+            assert data.startswith(b'%PDF-')
         (artifacts/('DLPsimple-file-gateway.'+fmt)).write_bytes(data)
     (artifacts/'gateway-receipts.json').write_text(json.dumps({label: dict(operation=identifier,
-        sha256=sha256(text).hexdigest(), decision=decision, http=status, destinationHttp=200 if decision=='transferred' else 404)
+        sha256=sha256(text).hexdigest(), media=media, decision=decision, http=status, destinationHttp=200 if decision=='transferred' else 404)
         for label,(identifier,text,status,decision,media) in planned.items()},ensure_ascii=False,indent=2)+'\n')
-    print(f'Real S3 bucket: three prevented transfers confirmed absent; TXT and DOCX classification; unsupported inputs absent; original bytes retrieved; {len(events)} events; case {case["id"]}')
+    print(f'Real S3 bucket: blocked or unsupported files absent; TXT, DOCX and XLSX classification; original bytes verified; {len(events)} events; case {case["id"]}')
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description='Exercise DLPsimple against an isolated real S3 fixture.')
@@ -169,7 +235,7 @@ if __name__ == '__main__':
     parser.add_argument('--s3-ca',required=True)
     parser.add_argument('--s3-connect-to')
     parser.add_argument('--s3-credentials',required=True,help='Private fixture env file with AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and S3_BUCKET')
-    parser.add_argument('--office-directory',help='Optional Writer-produced office-block.docx and office-copy.docx fixtures with the same markers')
+    parser.add_argument('--office-directory',help='Optional Writer DOCX and Calc XLSX fixtures with the same markers')
     parser.add_argument('--output',required=True)
     with tempfile.TemporaryDirectory(prefix='dlpsimple-file-gateway-check-') as scratch:
         smoke(parser.parse_args(), scratch)

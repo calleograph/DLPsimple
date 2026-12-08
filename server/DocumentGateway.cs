@@ -7,23 +7,28 @@ using Amazon.S3;
 using Amazon.S3.Model;
 using Npgsql;
 
-internal static class DocumentGateway
+internal static partial class DocumentGateway
 {
     internal const string Category = "file";
     internal const string Source = "document-gateway";
+    internal const string MailSource = "postfix-milter";
     private const string SubmitAction = "document-submitted";
+    private const string MailAction = "mail-attachment-checked";
     private static readonly SemaphoreSlim ScanSlots = new(4);
 
-    internal static void Map(RouteGroupBuilder api) =>
+    internal static void Map(RouteGroupBuilder api)
+    {
         api.MapPut("/device/documents/{operation:guid}", Submit);
+        api.MapPut("/device/mail-attachments/{operation:guid}", CheckMail);
+    }
 
     private static async Task<IResult> Submit(Guid operation, HttpContext http, Store store, Secrets secrets, StorageLimits limits)
     {
         var media = http.Request.ContentType;
-        if (operation == Guid.Empty || media is not ("text/plain" or "application/pdf" or WordDocument.Media) ||
+        if (operation == Guid.Empty || media is not ("text/plain" or "application/pdf" or WordDocument.Media or SpreadsheetDocument.Media) ||
             http.Request.ContentLength is not > 0 or > Investigations.MaxImage ||
             (media == "text/plain" && http.Request.ContentLength > 128 * 1024))
-            throw new RequestError("Требуется идентификатор операции и один документ UTF-8 TXT до 128 КиБ, PDF или текстовый DOCX до 8 МиБ.");
+            throw new RequestError("Требуется идентификатор операции и один документ UTF-8 TXT до 128 КиБ либо PDF, DOCX или XLSX до 8 МиБ.");
 
         var token = http.RequestAborted;
         await using var db = await store.Open(token);
@@ -178,6 +183,8 @@ internal static class DocumentGateway
             return null;
         if (media == WordDocument.Media)
             return WordDocument.Extract(bytes, token);
+        if (media == SpreadsheetDocument.Media)
+            return SpreadsheetDocument.Extract(bytes, token);
         try
         {
             var text = await Investigations.Extract(media, bytes, token);
@@ -199,12 +206,12 @@ internal static class DocumentGateway
         .Where(rule => rule.Category is "" or Category).Select(rule => rule.Id).Order().ToArray();
 
     private static async Task WriteEvent(NpgsqlConnection db, Secrets secrets, Guid device, Guid id, string action, string result,
-        Dictionary<string, string> metadata)
+        Dictionary<string, string> metadata, string source = Source)
     {
         if (await Store.Execute(db, """
             INSERT INTO events(id,device_id,occurred_at,category,source,action,result,context,context_protected)
             VALUES($1,$2,now(),$3,$4,$5,$6,'{}',$7) ON CONFLICT(id) DO NOTHING
-            """, id, device, Category, Source, action, result,
+            """, id, device, Category, source, action, result,
             secrets.Protect(JsonSerializer.SerializeToUtf8Bytes(metadata), $"event:{id}")) != 1)
             throw new RequestError("Идентификатор операции занят.", 409);
         await Store.Execute(db, "UPDATE devices SET last_seen=now(),last_event_received_at=now() WHERE id=$1", device);

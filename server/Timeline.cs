@@ -211,7 +211,7 @@ internal static partial class Devices
         var originFilter = string.IsNullOrEmpty(origin) ? "" : Store.EnumValue(origin, "Источник хронологии",
             "browser", "windows-security", "powershell", "wef", "windows", "directory", "corporate", "security", "exchange", "keycloak",
             "windows-print", "windows-file-audit", "windows-usb-audit", NextcloudOperations.Talk, NextcloudOperations.Search,
-            "postfix-delivery", DocumentGateway.Source);
+            "postfix-delivery", DocumentGateway.Source, DocumentGateway.MailSource);
         var mediaType = material switch
         {
             null or "" => "",

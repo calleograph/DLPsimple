@@ -64,6 +64,7 @@ internal static class Workstations
                 ('corporate','corporate','corporate',ARRAY['corporate']),
                 ('keycloak','keycloak','keycloak-admin',ARRAY['corporate']),
                 ('document-gateway','document-gateway','document-gateway',ARRAY['file']),
+                ('postfix-milter','postfix-milter','postfix-milter',ARRAY['file']),
                 ('exchange','exchange','exchange',ARRAY['corporate']),
                 ('directory','directory','directory',ARRAY['directory']),
                 ('security','security','security',ARRAY['security']),

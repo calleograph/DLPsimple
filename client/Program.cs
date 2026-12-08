@@ -55,9 +55,11 @@ internal sealed class AgentContext : ApplicationContext
     private ToolStripMenuItem? register;
     private ToolStripMenuItem? screenshot;
     private readonly System.Windows.Forms.Timer sampleTimer;
+    private readonly System.Windows.Forms.Timer screenTimer;
     private readonly System.Windows.Forms.Timer syncTimer;
     private readonly CancellationTokenSource stop = new();
     private readonly SessionMonitor session;
+    private readonly KeyboardMonitor keyboard;
     private readonly EventCollector collector;
     private readonly InventoryDelivery<SoftwareInventory.Snapshot> softwareInventory;
     private readonly InventoryDelivery<HardwareInventory.Snapshot> hardwareInventory;
@@ -70,6 +72,7 @@ internal sealed class AgentContext : ApplicationContext
     private bool registering;
     private bool serverMatches;
     private bool credentialRejected;
+    private string screenStatus = "waiting-for-sample";
     private string? fault;
     private string? queueFault;
     private string? enrollmentFault;
@@ -97,11 +100,19 @@ internal sealed class AgentContext : ApplicationContext
         };
 
         session = new SessionMonitor((category, action, at, fields) => Record(category, "windows-session", action, fields, at));
+        keyboard = new KeyboardMonitor((category, action, at, fields) => Record(category, "windows-keyboard", action, fields, at));
         _ = GetOrigin();
         UpdateTray();
 
         sampleTimer = new System.Windows.Forms.Timer { Interval = 2000, Enabled = true };
-        sampleTimer.Tick += (_, _) => session.Observe(ActivePolicy);
+        sampleTimer.Tick += (_, _) =>
+        {
+            session.Observe(ActivePolicy);
+            keyboard.Observe(ActivePolicy);
+            keyboard.FlushDue();
+        };
+        screenTimer = new System.Windows.Forms.Timer { Interval = 60_000, Enabled = true };
+        screenTimer.Tick += (_, _) => CaptureScreen();
         var syncInterval = Random.Shared.Next(14000, 17000);
         syncTimer = new System.Windows.Forms.Timer { Interval = 1 };
         syncTimer.Tick += async (_, _) =>
@@ -160,6 +171,8 @@ internal sealed class AgentContext : ApplicationContext
                 else
                 {
                     session.Boundary(flush: ActivePolicy is not null);
+                    keyboard.Boundary(flush: ActivePolicy is not null);
+                    screenStatus = "waiting-for-sample";
                     cachedPolicy = new CachedPolicy(registered.Credentials.DeviceId, policy, now, now);
                 }
                 credentialRejected = false;
@@ -197,6 +210,21 @@ internal sealed class AgentContext : ApplicationContext
                     fault = "event-upload-failed";
                 }
 
+                if (ActivePolicy?.Allows("screen") == true)
+                {
+                    try
+                    {
+                        var captures = storage.PeekCaptures(2);
+                        foreach (var capture in captures)
+                            await server.SendScreenCaptureAsync(registered.Credentials, capture.Capture, stop.Token);
+                        storage.Acknowledge(captures);
+                    }
+                    catch (Exception exception) when (NetworkFailure(exception) && !Rejected(exception) && !stop.IsCancellationRequested)
+                    {
+                        fault = "capture-upload-failed";
+                    }
+                }
+
                 if (ActivePolicy is { } inventoryPolicy)
                 {
                     sourceStatus[SoftwareInventory.Category] =
@@ -206,10 +234,13 @@ internal sealed class AgentContext : ApplicationContext
                 }
                 sourceStatus["session"] = ActivePolicy?.Allows("session") == true ? session.SessionStatus : "disabled";
                 sourceStatus["focus"] = ActivePolicy?.Allows("application") == true ? session.FocusStatus : "disabled";
+                sourceStatus["keyboard"] = ActivePolicy?.Allows("keyboard") == true ? keyboard.Status : "disabled";
+                sourceStatus["screen"] = ActivePolicy?.Allows("screen") == true ?
+                    (storage.CaptureCount > 0 ? "capture-pending" : screenStatus) : "disabled";
                 var reportedGap = sourceStatus["session"] == "sampling-gap" || sourceStatus["focus"] == "sampling-gap"
                     ? session.PendingGap : null;
                 await server.HeartbeatAsync(registered.Credentials, Program.Version, cachedPolicy?.Policy.Version ?? 0,
-                    storage.Count, QueueState, sourceStatus, stop.Token);
+                    storage.Count + storage.CaptureCount, QueueState, sourceStatus, stop.Token);
                 session.AcknowledgeGap(reportedGap);
             }
         }
@@ -220,6 +251,9 @@ internal sealed class AgentContext : ApplicationContext
         {
             credentialRejected = true;
             session.Boundary(flush: false);
+            keyboard.Boundary(flush: false);
+            storage.ClearCaptures();
+            screenStatus = "disabled";
             fault = "registration-rejected";
         }
         catch (Exception exception) when (NetworkFailure(exception))
@@ -251,7 +285,12 @@ internal sealed class AgentContext : ApplicationContext
             configuredOrigin = origin;
             serverMatches = registeredClient is not null && registeredClient.Origin == origin;
             if (!serverMatches)
+            {
                 session.Boundary(flush: false);
+                keyboard.Boundary(flush: false);
+                storage.ClearCaptures();
+                screenStatus = "disabled";
+            }
             fault = registeredClient is not null && !serverMatches ? "server-origin-changed" : null;
             return origin;
         }
@@ -260,6 +299,9 @@ internal sealed class AgentContext : ApplicationContext
         {
             serverMatches = false;
             session.Boundary(flush: false);
+            keyboard.Boundary(flush: false);
+            storage.ClearCaptures();
+            screenStatus = "disabled";
             fault = "client-configuration-invalid";
             SetMinimalUi(true);
             return null;
@@ -417,6 +459,32 @@ internal sealed class AgentContext : ApplicationContext
         UpdateTray();
     }
 
+    private void CaptureScreen()
+    {
+        if (ActivePolicy?.Allows("screen") != true)
+        {
+            if (storage.CaptureCount > 0)
+                storage.ClearCaptures();
+            screenStatus = "disabled";
+            return;
+        }
+        try
+        {
+            if (ScreenRecorder.TryCapture(Guid.NewGuid(), DateTime.UtcNow, account) is not { } capture)
+            {
+                screenStatus = "screen-capture-unavailable";
+                return;
+            }
+            storage.Add(capture);
+            screenStatus = "ready";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            queueFault = "capture-write-failed";
+            screenStatus = "capture-write-failed";
+        }
+    }
+
     private void TestScreenshot()
     {
         if (minimalUi || ActivePolicy?.Allows("test-screenshot") != true)
@@ -507,6 +575,12 @@ internal sealed class AgentContext : ApplicationContext
     private void UpdateTray()
     {
         display = ActivePolicy?.Enabled == true ? "Мониторинг активен" : "Мониторинг неактивен";
+        if (ActivePolicy?.Allows("keyboard") == true && ActivePolicy.Allows("screen"))
+            display += " (ввод и экран)";
+        else if (ActivePolicy?.Allows("keyboard") == true)
+            display += " (ввод)";
+        else if (ActivePolicy?.Allows("screen") == true)
+            display += " (экран)";
         if (fault == "server-unavailable" && ActivePolicy?.Enabled == true)
             display += " (автономно)";
         else if (fault is not null && ActivePolicy?.Enabled == true)
@@ -551,6 +625,7 @@ internal sealed class AgentContext : ApplicationContext
     protected override void ExitThreadCore()
     {
         session.Boundary(flush: ActivePolicy is not null);
+        keyboard.Boundary(flush: ActivePolicy is not null);
         stop.Cancel();
         icon.Visible = false;
         base.ExitThreadCore();
@@ -561,8 +636,10 @@ internal sealed class AgentContext : ApplicationContext
         if (disposing)
         {
             sampleTimer.Dispose();
+            screenTimer.Dispose();
             syncTimer.Dispose();
             session.Dispose();
+            keyboard.Dispose();
             icon.ContextMenuStrip?.Dispose();
             icon.Dispose();
         }
