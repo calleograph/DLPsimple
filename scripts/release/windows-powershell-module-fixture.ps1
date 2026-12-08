@@ -28,7 +28,7 @@ do {
     foreach ($entry in $entries) {
         if ($entry.ProcessId -ne $process.Id -or $entry.UserId.Value -ne $actor -or
             $entry.ProviderName -ne 'Microsoft-Windows-PowerShell') { continue }
-        $selector = [System.Diagnostics.Eventing.Reader.EventLogPropertySelector]::new(@("Event/EventData/Data[@Name='ContextInfo']"))
+        $selector = [System.Diagnostics.Eventing.Reader.EventLogPropertySelector]::new([string[]]@("Event/EventData/Data[@Name='ContextInfo']"))
         try { $context = [string]$entry.GetPropertyValues($selector)[0] }
         finally { $selector.Dispose() }
         $pattern = '(?m)^\s*Runspace ID = ([0-9a-fA-F-]{36})\r?$\n\s*Pipeline ID = \d+\r?$\n\s*Command Name = Set-LocalGroup\r?$\n\s*Command Type = Cmdlet\r?$'

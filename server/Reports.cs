@@ -167,6 +167,7 @@ internal static class Reports
             "nextcloud-activity" when item.Origin == "corporate" => ["operationId", "objectId"],
             "nextcloud-talk" when item.Origin == "nextcloud-talk" => ["operationId", "objectId", "appLabel", "messageText"],
             "nextcloud-files-search" when item.Origin == "nextcloud-files-search" => ["operationId", "objectId", "actionId", "resultCount", "searchQuery"],
+            "postfix-delivery" when item.Origin == "postfix-delivery" => ["operationId", "objectId", "protocol", "eventId", "recordId"],
             "document-gateway" when item.Origin == "document-gateway" =>
                 ["operationId", "sha256", "objectId", "documentMedia", "documentBytes", "policyVersion"],
             "managed-browser" when item.Origin == "browser" => ["domain"],

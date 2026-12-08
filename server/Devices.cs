@@ -403,6 +403,12 @@ internal static partial class Devices
             }
             if (source != NextcloudOperations.Search)
                 fields.Remove("resultCount");
+            if (source == PostfixDelivery.Source &&
+                !PostfixDelivery.Validate(sourceKind, device, entry.Id, entry.OccurredAt, action, result, account, session, fields))
+            {
+                discarded++;
+                continue;
+            }
             if (sourceKind == "windows" && !ValidateWindowsOperation(category, source, action, result, account, session, fields))
             {
                 discarded++;

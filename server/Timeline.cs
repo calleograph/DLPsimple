@@ -7,7 +7,7 @@ internal static partial class Devices
 
     private const string TimelineOrigin = """
         CASE
-          WHEN d.source_kind = 'corporate' AND e.source IN ('nextcloud-talk','nextcloud-files-search') THEN e.source
+          WHEN d.source_kind = 'corporate' AND e.source IN ('nextcloud-talk','nextcloud-files-search','postfix-delivery') THEN e.source
           WHEN d.source_kind <> 'windows' THEN d.source_kind
           WHEN e.source = 'windows-security' THEN 'windows-security'
           WHEN e.source IN ('windows-print','windows-file-audit','windows-usb-audit') THEN e.source
@@ -211,7 +211,7 @@ internal static partial class Devices
         var originFilter = string.IsNullOrEmpty(origin) ? "" : Store.EnumValue(origin, "Источник хронологии",
             "browser", "windows-security", "powershell", "wef", "windows", "directory", "corporate", "security", "exchange", "keycloak",
             "windows-print", "windows-file-audit", "windows-usb-audit", NextcloudOperations.Talk, NextcloudOperations.Search,
-            DocumentGateway.Source);
+            "postfix-delivery", DocumentGateway.Source);
         var mediaType = material switch
         {
             null or "" => "",

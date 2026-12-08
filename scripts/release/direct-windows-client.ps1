@@ -221,7 +221,17 @@ function Read-NativeWorkstationSources([string]$DeviceId) {
     }
     $primaryFile = Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4663; StartTime=$fileSince.ToLocalTime() } |
         Where-Object { $_.RecordId.ToString() -eq $fileEvent.context.recordId } | Select-Object -First 1
-    if (!$primaryFile -or $fileEvent.account -ne $sid.Value -or
+    if (!$primaryFile) { throw 'The case file event could not be matched to Windows Security 4663.' }
+    $primaryFields = @{}
+    foreach ($dataField in ([xml]$primaryFile.ToXml()).Event.EventData.Data) {
+        $primaryFields[$dataField.Name] = $dataField.'#text'
+    }
+    $expectedPath = Join-Path $fileScope 'audit-proof.txt'
+    $actualPath = $primaryFields.ObjectName
+    $matchesPath = $actualPath -eq $expectedPath -or
+        ($actualPath -match '^\\Device\\HarddiskVolume[0-9]+\\' -and
+         $actualPath.EndsWith($expectedPath.Substring(2), [StringComparison]::OrdinalIgnoreCase))
+    if (!$matchesPath -or $fileEvent.account -ne $sid.Value -or $primaryFields.SubjectUserSid -ne $sid.Value -or
         [math]::Abs(([datetime]$fileEvent.occurredAt - $primaryFile.TimeCreated.ToUniversalTime()).TotalMilliseconds) -gt 1) {
         throw 'The case file event could not be matched to Windows Security 4663.'
     }
