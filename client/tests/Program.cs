@@ -26,7 +26,7 @@ if (args is ["--windows-rollout", var installer, var sha256, var signer])
 var timestamp = new DateTime(2026, 12, 7, 9, 0, 0, DateTimeKind.Utc);
 ActivityObservationSmoke.Verify();
 var deviceId = Guid.Parse("174ac79e-6b58-462b-b410-1dc85f93c52a");
-var policy = new ClientPolicy(2, true, ["process", "powershell", "administration"], ["notepad.exe"], null, null);
+var policy = new ClientPolicy(2, true, ["process", "powershell", "administration", "session"], ["notepad.exe"], null, null);
 var captionPolicy = policy with { WindowTitles = ["notepad.exe|Консоль аудита"] };
 Require(captionPolicy.HasWindowTitles("NOTEPAD.exe") &&
         captionPolicy.ApprovedWindowTitle("NOTEPAD.exe", "Консоль аудита") == "Консоль аудита" &&
@@ -53,6 +53,34 @@ Require(process!.Context["application"] == "notepad.exe" && process.Context["pro
 var payload = JsonSerializer.Serialize(process, options);
 Require(!payload.Contains(secret) && !payload.Contains("Windows\\\\Notepad") && payload.Contains("2026-12-07T09:00:00Z"),
     "non-allowed field or non-UTC timestamp in the upload");
+
+var loginFields = new Dictionary<string, string?>
+{
+    ["SubjectUserSid"] = "S-1-5-18",
+    ["TargetUserSid"] = "S-1-5-21-1-2-3-1000",
+    ["TargetLogonId"] = "0X4a412",
+    ["LogonType"] = "10",
+    ["SessionId"] = "7",
+    ["IpAddress"] = secret
+};
+foreach (var (eventId, action) in new[]
+{
+    (4624, "interactive-logon"), (4634, "interactive-logoff"), (4647, "user-initiated-logoff"),
+    (4800, "workstation-locked"), (4801, "workstation-unlocked")
+})
+{
+    var sessionEvent = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing",
+        eventId, eventId, timestamp, loginFields, policy, auditSuccess: true);
+    Require(sessionEvent is { Source: "windows-security", Category: "session", Result: "success",
+        Session: "0x4a412", Account: "S-1-5-21-1-2-3-1000" } && sessionEvent.Action == action &&
+        !JsonSerializer.Serialize(sessionEvent, options).Contains(secret), "session was projected with the wrong principal or metadata");
+    Require(sessionEvent!.Context.GetValueOrDefault("logonType") == (eventId is 4624 or 4634 ? "10" : null) &&
+        sessionEvent.Context.GetValueOrDefault("wtsSessionId") == (eventId is 4800 or 4801 ? "7" : null),
+        "Windows station ID and native logon ID must not be conflated");
+}
+loginFields["LogonType"] = "3";
+Require(WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4624, 55,
+    timestamp, loginFields, policy, auditSuccess: true) is null, "network access was treated as interactive logon");
 
 var retry = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4688, 41, timestamp, fields, policy);
 Require(retry?.Id == process.Id, "replay changes identity");
@@ -121,6 +149,17 @@ var adminFields = new Dictionary<string, string?>
     ["MemberSid"] = "malformed",
     ["TaskContent"] = secret
 };
+adminFields["SubcategoryGuid"] = "{0CCE9223-69AE-11D9-BED3-505054503030}";
+adminFields["AuditPolicyChanges"] = "%%8448, %%8450";
+var policyChange = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4719, 56, timestamp,
+    adminFields, policy, auditSuccess: true);
+Require(policyChange is { Action: "audit-policy-changed", Result: "success" } && policyChange.Context.Count == 4 &&
+    policyChange.Context["objectId"] == "0cce9223-69ae-11d9-bed3-505054503030" &&
+    policyChange.Context["auditChange"] == "success-removed,failure-removed",
+    "native configuration record lost the subcategory or effective change");
+adminFields["AuditPolicyChanges"] = secret;
+Require(WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4719, 57, timestamp,
+    adminFields, policy, auditSuccess: true) is null, "unsupported audit-policy content was accepted");
 var group = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4728, 42, timestamp, adminFields, policy);
 Require(group is { Session: "0x137", Action: "group-member-added" } &&
     group.Context.ContainsKey("groupSid") && !group.Context.ContainsKey("memberSid"), "incorrect group SID allowlist");

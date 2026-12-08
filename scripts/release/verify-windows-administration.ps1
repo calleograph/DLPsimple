@@ -36,6 +36,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not enable auditing of the synthetic local group.' }
     & $audit '/set' '/subcategory:{0CCE9235-69AE-11D9-BED3-505054503030}' '/success:enable' '/failure:enable'
     if ($LASTEXITCODE -ne 0) { throw 'Could not enable success and failure auditing of synthetic local account operations.' }
+    foreach ($subcategory in '{0CCE9215-69AE-11D9-BED3-505054503030}', '{0CCE9216-69AE-11D9-BED3-505054503030}') {
+        & $audit '/set' "/subcategory:$subcategory" '/success:enable'
+        if ($LASTEXITCODE -ne 0) { throw 'Could not enable the isolated native logon and logoff audit.' }
+    }
     & $secedit '/export' '/cfg' $securityBackup '/areas' 'SECURITYPOLICY' '/quiet'
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the runner local password policy.' }
     $minimumPolicy = Select-String -LiteralPath $securityBackup -Pattern '^MinimumPasswordLength\s*=\s*(\d+)\s*$'
