@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
 using System.Globalization;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -56,6 +57,7 @@ internal static class TransportSmoke
         var enrolled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var configured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var heartbeat = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hardware = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var unexpectedUpload = 0;
         var enrollmentRequests = 0;
         var builder = WebApplication.CreateSlimBuilder();
@@ -91,7 +93,7 @@ internal static class TransportSmoke
             {
                 version,
                 enabled = auditProcess || auditAdministration,
-                categories = auditProcess ? new[] { "process" } : auditAdministration ? ["administration", "powershell"] : [],
+                categories = auditProcess ? new[] { "process" } : auditAdministration ? ["administration", "powershell", "hardware-inventory"] : [],
                 applications = auditProcess ? new[] { probeName } : []
             });
         });
@@ -143,6 +145,24 @@ internal static class TransportSmoke
                 (starting ? processStarted : processExited).TrySetResult(recordId);
             }
             return Results.Ok(new { accepted = batch.Events.Length, discarded = 0, duplicates = 0 });
+        });
+        api.MapPost("/api/v1/device/hardware-inventory", (HttpContext http, JsonElement snapshot) =>
+        {
+            if (!auditAdministration || http.Request.Headers.Authorization != $"Bearer {deviceToken}" ||
+                snapshot.ValueKind != JsonValueKind.Object || snapshot.EnumerateObject().Count() != 5 ||
+                !snapshot.TryGetProperty("snapshotId", out var snapshotId) || !snapshotId.TryGetGuid(out var guid) || guid == Guid.Empty ||
+                !snapshot.TryGetProperty("collectedAt", out var collectedAt) || !collectedAt.TryGetDateTimeOffset(out _) ||
+                !snapshot.TryGetProperty("architecture", out var architecture) ||
+                architecture.GetString() != RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant() ||
+                !snapshot.TryGetProperty("logicalCpuCount", out var processors) || !processors.TryGetInt32(out var count) || count < 1 ||
+                !snapshot.TryGetProperty("memoryBytes", out var memory) || !memory.TryGetInt64(out var bytes) || bytes < 1024 * 1024)
+            {
+                Interlocked.Increment(ref unexpectedUpload);
+                return Results.BadRequest();
+            }
+
+            hardware.TrySetResult();
+            return Results.Ok(new { accepted = true, duplicate = false });
         });
 
         await api.StartAsync();
@@ -212,9 +232,12 @@ internal static class TransportSmoke
                 }
                 else if (administrative is not null)
                 {
+                    if (!hardware.Task.IsCompletedSuccessfully)
+                        throw new InvalidOperationException("The installed agent did not deliver the authorized native hardware snapshot.");
                     await administrative.VerifyAsync(exited);
                     if (running.HasExited || Volatile.Read(ref unexpectedUpload) != 0)
                         throw new InvalidOperationException("The installed client failed or exceeded its administrative event allowlist.");
+                    Console.WriteLine("Installed EXE delivered OS architecture, active logical processor count and physical memory only.");
                 }
                 else
                 {

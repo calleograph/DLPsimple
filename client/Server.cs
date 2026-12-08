@@ -50,6 +50,11 @@ internal sealed class Server(Uri baseAddress) : IDisposable
         await ExchangeAsync<object>(HttpMethod.Post, "/api/v1/device/software-inventory", enrollment, snapshot,
             cancellationToken, parse: false);
 
+    public async Task SendHardwareInventoryAsync(
+        Enrollment enrollment, HardwareInventory.Snapshot snapshot, CancellationToken cancellationToken) =>
+        await ExchangeAsync<object>(HttpMethod.Post, "/api/v1/device/hardware-inventory", enrollment, snapshot,
+            cancellationToken, parse: false);
+
     private async Task<T?> ExchangeAsync<T>(
         HttpMethod method, string path, Enrollment? enrollment, object? payload,
         CancellationToken cancellationToken, bool parse = true)

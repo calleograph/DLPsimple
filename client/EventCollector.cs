@@ -97,9 +97,10 @@ internal sealed class EventCollector(Storage storage, string account)
                 continue;
 
             var utc = created.ToUniversalTime();
-            var fields = ReadFields(record);
+            var fields = ReadFields(record, account);
             var auditSuccess = ((record.Keywords ?? 0) & (long)StandardEventKeywords.AuditSuccess) != 0;
-            var entry = WindowsEvents.Convert(deviceId, channel, provider, record.Id, recordId, utc, fields, policy, auditSuccess);
+            var entry = fields is null ? null :
+                WindowsEvents.Convert(deviceId, channel, provider, record.Id, recordId, utc, fields, policy, auditSuccess);
             // The profile collector covers its own account. WEC or a separately approved system collector covers machine-wide administration.
             if (entry?.Account == account && !storage.Add(entry))
             {
@@ -114,35 +115,48 @@ internal sealed class EventCollector(Storage storage, string account)
         return status;
     }
 
-    private static Dictionary<string, string?> ReadFields(EventLogRecord record)
+    private static Dictionary<string, string?>? ReadFields(EventLogRecord record, string account)
     {
         string[] fields = record.Id switch
         {
-            4688 => ["SubjectUserSid", "SubjectLogonId", "NewProcessName", "NewProcessId", "ProcessId"],
-            4689 => ["SubjectUserSid", "SubjectLogonId", "ProcessName", "ProcessId", "Status"],
-            >= 4697 and <= 4702 => ["SubjectUserSid", "SubjectLogonId"],
-            4728 or 4729 or 4732 or 4733 or 4756 or 4757 => ["SubjectUserSid", "SubjectLogonId", "TargetSid", "MemberSid"],
-            1102 => ["SubjectUserSid", "SubjectLogonId"],
+            4688 => ["SubjectLogonId", "NewProcessName", "NewProcessId", "ProcessId"],
+            4689 => ["SubjectLogonId", "ProcessName", "ProcessId", "Status"],
+            >= 4697 and <= 4702 => ["SubjectLogonId"],
+            4728 or 4729 or 4732 or 4733 or 4756 or 4757 => ["SubjectLogonId", "TargetSid", "MemberSid"],
+            1102 => ["SubjectLogonId"],
             4104 => ["ScriptBlockId", "MessageNumber", "MessageTotal"],
             4105 or 4106 => ["ScriptBlockId", "RunspaceId"],
             _ => []
         };
         if (fields.Length == 0)
-            return [];
+            return null;
 
-        using var selector = new EventLogPropertySelector(fields.Select(name => record.Id == 1102
-            ? $"Event/UserData/LogFileCleared/{name}"
-            : $"Event/EventData/Data[@Name='{name}']"));
-        var values = record.GetPropertyValues(selector);
-        var result = new Dictionary<string, string?>();
-        for (var index = 0; index < fields.Length && index < values.Count; index++)
+        var scripting = record.Id is 4104 or 4105 or 4106;
+        var actorKey = scripting ? "UserID" : "SubjectUserSid";
+        string? actor;
+        if (scripting)
+            actor = record.UserId?.Value;
+        else
         {
-            result[fields[index]] = values[index] is SecurityIdentifier sid
-                ? sid.Value
-                : Convert.ToString(values[index], CultureInfo.InvariantCulture);
+            using var actorSelector = new EventLogPropertySelector([PathFor(actorKey)]);
+            actor = ToField(record.GetPropertyValues(actorSelector).SingleOrDefault());
         }
-        if (record.Id is 4104 or 4105 or 4106)
-            result["UserID"] = record.UserId?.Value;
+        if (actor != account)
+            return null;
+
+        using var selector = new EventLogPropertySelector(fields.Select(PathFor));
+        var values = record.GetPropertyValues(selector);
+        var result = new Dictionary<string, string?> { [actorKey] = actor };
+        for (var index = 0; index < fields.Length && index < values.Count; index++)
+            result[fields[index]] = ToField(values[index]);
         return result;
+
+        string PathFor(string name) => record.Id == 1102
+            ? $"Event/UserData/LogFileCleared/{name}"
+            : $"Event/EventData/Data[@Name='{name}']";
+
+        static string? ToField(object? value) => value is SecurityIdentifier sid
+            ? sid.Value
+            : Convert.ToString(value, CultureInfo.InvariantCulture);
     }
 }
