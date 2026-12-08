@@ -10,11 +10,11 @@ DLPsimple помогает службе ИБ выявить событие в у
 
 | Задача | Где искать ответ |
 | --- | --- |
-| Установить сервер и войти впервые | [Руководство по развёртыванию](https://github.com/calleograph/DLPsimple/blob/v0.6.0/DEPLOYMENT.md) |
+| Установить сервер и войти впервые | [Руководство по развёртыванию](https://github.com/calleograph/DLPsimple/blob/v0.7.0/DEPLOYMENT.md) |
 | Подключить компьютер к серверу | [Руководство клиента Windows](https://github.com/calleograph/DLPsimple/blob/v0.6.0/client/README.md) |
 | Собрать хронологию и подготовить материалы дела | [Работа с расследованиями](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/INVESTIGATIONS.md) |
 | Определить подходящий источник события | [Источники аудита](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/SOURCES.md) и [API](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/API.md) |
-| Спланировать проверку в организации | [Программа испытаний](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/TESTING.md), [границы поставки](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/LIMITATIONS.md) и [оценка хранилища](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/CAPACITY.md) |
+| Спланировать проверку в организации | [Программа испытаний](https://github.com/calleograph/DLPsimple/blob/v0.7.0/docs/TESTING.md), [границы поставки](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/LIMITATIONS.md) и [оценка хранилища](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/CAPACITY.md) |
 
 Инструкции по ролям и сценариям собраны в [GitHub Wiki](https://github.com/calleograph/DLPsimple/wiki). Отличия опубликованного v0.2.0 от первоначальных требований зафиксированы в [матрице требований](docs/PRODUCT-GAP-AUDIT.md).
 
@@ -30,11 +30,11 @@ Windows подтверждает события сеансов, админист
 
 Консоль использует отдельные роли и обязательный одноразовый код аутентификатора (TOTP). Для установки и обновления сервера проверяются подписанные артефакты. Состояние экземпляра можно сохранить в зашифрованной резервной копии и восстановить в отдельном проекте. [Модель угроз и правила безопасности](SECURITY.md), [архитектура](ARCHITECTURE.md).
 
-## Как получить v0.6.0
+## Как получить v0.7.0
 
-[Тестовый выпуск v0.6.0](https://github.com/calleograph/DLPsimple/releases/tag/v0.6.0) содержит Linux-комплект для AMD64, архив серверного образа и EXE для Windows x64. Для проверки Linux-комплекта нужен доверенный публичный PEM-ключ релиза. Установщик Windows подписан самоподписанным тестовым сертификатом без доверенной отметки времени. Используйте этот пакет в изолированном тестовом окружении.
+[Тестовый выпуск v0.7.0](https://github.com/calleograph/DLPsimple/releases/tag/v0.7.0) содержит Linux-комплект для AMD64, архив серверного образа и EXE для Windows x64. Для проверки Linux-комплекта нужен доверенный публичный PEM-ключ релиза. Установщик Windows подписан самоподписанным тестовым сертификатом без доверенной отметки времени. Используйте этот пакет в изолированном тестовом окружении.
 
-Порядок проверки подписей, условия для TLS и режим установки на общем хосте описаны в [руководстве по развёртыванию](https://github.com/calleograph/DLPsimple/blob/v0.6.0/DEPLOYMENT.md). Перед пилотом пройдите [испытания](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/TESTING.md) на выбранных Windows-сборках, в нужных сеансах RDP и с действующей политикой Kaspersky.
+Порядок проверки подписей, условия для TLS и режим установки на общем хосте описаны в [руководстве по развёртыванию](https://github.com/calleograph/DLPsimple/blob/v0.7.0/DEPLOYMENT.md). Перед пилотом пройдите [испытания](https://github.com/calleograph/DLPsimple/blob/v0.7.0/docs/TESTING.md) на выбранных Windows-сборках, в нужных сеансах RDP и с действующей политикой Kaspersky.
 
 ## Сборка из исходников
 
