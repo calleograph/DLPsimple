@@ -1,0 +1,53 @@
+name: Probe native Windows printer queue
+on:
+  push:
+    branches:
+      - 'verify/windows-print-v060'
+permissions:
+  contents: read
+jobs:
+  native-print:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - name: Produce a native PrintService 307 through a local virtual queue
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner is required.' }
+          Get-PrinterDriver | ForEach-Object Name
+          Write-Host "USB disks present: $(@(Get-Disk | Where-Object BusType -eq USB).Count)"
+          $service = Get-Service Spooler
+          if ($service.StartType -eq 'Disabled') { Set-Service Spooler -StartupType Manual }
+          Start-Service Spooler
+          $driver = 'Generic / Text Only'
+          Add-PrinterDriver -Name $driver
+          $printer = 'DLPverify Native Queue'
+          $log = 'Microsoft-Windows-PrintService/Operational'
+          & wevtutil.exe sl $log /e:true
+          if ($LASTEXITCODE -ne 0) { throw 'PrintService channel could not be enabled.' }
+          $port = 'NUL:'
+          if (!(Get-PrinterPort -Name $port -ErrorAction SilentlyContinue)) { Add-PrinterPort -Name $port }
+          try {
+              Add-Printer -Name $printer -DriverName $driver -PortName $port
+              Add-Type -AssemblyName System.Drawing
+              $doc = [System.Drawing.Printing.PrintDocument]::new()
+              $doc.DocumentName = 'Synthetic print content, must remain local'
+              $doc.PrinterSettings.PrinterName = $printer
+              $doc.PrintController = [System.Drawing.Printing.StandardPrintController]::new()
+              $doc.add_PrintPage({ param($sender,$event) $event.Graphics.DrawString('Synthetic test',[System.Drawing.SystemFonts]::DefaultFont,[System.Drawing.Brushes]::Black,10,10) })
+              $start = Get-Date
+              try { $doc.Print() } finally { $doc.Dispose() }
+              for ($i=0; $i -lt 30; $i++) {
+                  $record = Get-WinEvent -FilterHashtable @{ LogName=$log; Id=307; StartTime=$start } -ErrorAction SilentlyContinue | Where-Object { ([xml]$_.ToXml()).Event.UserData.DocumentPrinted.Param5 -eq $printer } | Select-Object -First 1
+                  if ($record) { break }
+                  Start-Sleep -Seconds 1
+              }
+              if (!$record) { throw 'No genuine PrintService 307 was emitted for the NUL queue.' }
+              $docXml = ([xml]$record.ToXml()).Event.UserData.DocumentPrinted
+              $owner = [Security.Principal.WindowsIdentity]::GetCurrent()
+              $printEvidence = @{ Primary=$record.RecordId; MatchingSecuritySid=($record.UserId -eq $owner.User); FullOwnerMatches=($docXml.Param3 -eq $owner.Name); ShortOwnerMatches=($docXml.Param3 -eq $env:USERNAME); LocalComputerMatches=($docXml.Param4.TrimStart('\') -eq $env:COMPUTERNAME); Job=$docXml.Param1; Printer=$docXml.Param5; Pages=$docXml.Param8 }
+              Write-Host ('DLP_NATIVE_PRINT ' + ($printEvidence | ConvertTo-Json -Compress))
+          } finally {
+              Remove-Printer -Name $printer -ErrorAction SilentlyContinue
+          }
