@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using DLPsimple.AuditProtocol;
 
 namespace DLPsimple.Client;
 
@@ -10,7 +11,7 @@ public sealed record ClientEvent(
 
 public sealed record ClientPolicy(
     int Version, bool Enabled, string[]? Categories, string[]? Applications, string? Contact, string? Description,
-    string[]? WindowTitles = null)
+    string[]? WindowTitles = null, string[]? FileScopes = null, string[]? Printers = null)
 {
     public bool Allows(string category) =>
         Enabled && Categories?.Contains(category, StringComparer.Ordinal) == true;
@@ -57,6 +58,42 @@ public static class WindowsEvents
             source = "windows-security";
             switch (eventId)
             {
+                case 4656 or 4663 when policy.Allows("file"):
+                    if (account is null || session is null or "0x0" || Read("ObjectType") != "File" ||
+                        (eventId == 4663 ? !auditSuccess || auditFailure : !auditFailure || auditSuccess) ||
+                        Read("AccessMask") is not { } nativeMask)
+                        return null;
+                    var hexMask = nativeMask.StartsWith("0x", StringComparison.OrdinalIgnoreCase);
+                    if (!uint.TryParse(nativeMask.AsSpan(hexMask ? 2 : 0),
+                        hexMask ? NumberStyles.AllowHexSpecifier : NumberStyles.None, CultureInfo.InvariantCulture, out var mask))
+                        return null;
+                    var scopes = (policy.FileScopes ?? []).Select(item => WindowsFileScope.TryParse(item, out var scope) ? scope : null)
+                        .OfType<WindowsFileScope>();
+                    action = WindowsFileScope.Action(eventId, mask & 7);
+                    if (action.Length == 0 || WindowsFileScope.Project(Read("ObjectName"), scopes) is not { } file)
+                        return null;
+                    category = "file";
+                    source = "windows-file-audit";
+                    result = eventId == 4663 ? "success" : "failure";
+                    context["scopeId"] = file.ScopeId;
+                    context["relativePath"] = file.RelativePath;
+                    context["accessMask"] = FormattableString.Invariant($"0x{mask & 7:x}");
+                    if (ApplicationName(Read("ProcessName")) is { } fileApplication && policy.AllowsApplication(fileApplication))
+                        context["application"] = fileApplication;
+                    break;
+                case 6416 when policy.Allows("usb"):
+                    if (!auditSuccess || auditFailure ||
+                        !Guid.TryParse(Read("ClassId"), out var diskClass) ||
+                        diskClass != Guid.Parse("4d36e967-e325-11ce-bfc1-08002be10318") ||
+                        Read("DeviceId")?.StartsWith("USBSTOR\\", StringComparison.OrdinalIgnoreCase) != true)
+                        return null;
+                    account = session = null;
+                    category = "usb";
+                    source = "windows-usb-audit";
+                    action = "usb-disk-recognized";
+                    result = "success";
+                    context["protocol"] = "usbstor";
+                    break;
                 case 4624 or 4634 or 4647 or 4800 or 4801 when policy.Allows("session"):
                     account = Sid(Read("TargetUserSid"));
                     session = LogonId(Read("TargetLogonId"));
@@ -206,10 +243,15 @@ public static class WindowsEvents
             return null;
         }
 
-        // Log resets can reuse the record number. Timestamp and provider keep the replay identifier stable.
+        return new ClientEvent(ReplayId(deviceId, channel, provider, eventId, recordId, utc),
+            utc, category, source, account, session, action, result, context);
+    }
+
+    // Log resets can reuse the record number. Timestamp and provider keep the replay identifier stable.
+    internal static Guid ReplayId(Guid deviceId, string channel, string provider, int eventId, long recordId, DateTime utc)
+    {
         var key = FormattableString.Invariant($"{deviceId:N}|{channel}|{provider}|{eventId}|{recordId}|{utc.Ticks}");
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(key));
-        return new ClientEvent(new Guid(hash.AsSpan(0, 16)), utc, category, source, account, session, action, result, context);
+        return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16));
     }
 
     private static void IncludeNumber(Dictionary<string, string> context, string field, string? value, bool hex = false)

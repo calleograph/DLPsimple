@@ -4,6 +4,15 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using DLPsimple.Client;
 
+if (args is ["--windows-file-audit", var directory, var since])
+{
+    if (!OperatingSystem.IsWindows())
+        throw new PlatformNotSupportedException("The native file audit smoke requires Windows.");
+    await WindowsFileAuditSmoke.VerifyAsync(directory, DateTime.Parse(since, null,
+        System.Globalization.DateTimeStyles.RoundtripKind));
+    return;
+}
+
 if (args is ["--transport" or "--transport-audit" or "--administrative-audit", var executable])
 {
     if (!OperatingSystem.IsWindows())

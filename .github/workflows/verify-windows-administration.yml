@@ -39,6 +39,26 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         run: dotnet run --project client/tests/ActivityWindows/DLPsimple.Client.ActivityWindows.csproj -c Release
+      - name: Verify native file audit within the approved SACL
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $env:RUNNER_TEMP 'dlp-native-files'
+          $backup = Join-Path $env:RUNNER_TEMP 'dlp-native-files-audit.csv'
+          & auditpol.exe '/backup' "/file:$backup"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not back up the runner audit policy.' }
+          try {
+            & auditpol.exe '/set' '/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}' '/success:enable' '/failure:enable'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not enable File System audit.' }
+            ./scripts/release/windows-file-audit-fixture.ps1 -Directory $fixture -Phase configure
+            $since = ./scripts/release/windows-file-audit-fixture.ps1 -Directory $fixture -Phase exercise
+            dotnet run --project client/tests/DLPsimple.Client.Tests.csproj -c Release -- --windows-file-audit $fixture $since
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            & auditpol.exe '/restore' "/file:$backup"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not restore the runner audit policy.' }
+          }
       - name: Observe two Windows apps and a sampling interruption
         timeout-minutes: 4
         shell: pwsh

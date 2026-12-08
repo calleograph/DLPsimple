@@ -9,7 +9,7 @@ using System.Xml.Linq;
 namespace DLPsimple.Client;
 
 internal sealed record LogCursor(string Bookmark, DateTime Timestamp, DateTime? LastAdministration = null,
-    DateTime? LastSession = null);
+    DateTime? LastSession = null, DateTime? LastFileAudit = null, DateTime? LastUsbAudit = null);
 
 [SupportedOSPlatform("windows")]
 internal sealed class EventCollector(Storage storage, string account)
@@ -26,6 +26,11 @@ internal sealed class EventCollector(Storage storage, string account)
             securityIds.Add("EventID=4688 or EventID=4689");
         if (policy.Allows("session"))
             securityIds.Add("EventID=4624 or EventID=4634 or EventID=4647 or EventID=4800 or EventID=4801");
+        var filesConfigured = policy.FileScopes is { Length: > 0 };
+        if (policy.Allows("file") && filesConfigured)
+            securityIds.Add("EventID=4656 or EventID=4663");
+        if (policy.Allows("usb"))
+            securityIds.Add("EventID=6416");
         if (policy.Allows("administration"))
             securityIds.Add("EventID=1102 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701 or EventID=4702 or " +
                 "EventID=4719 or EventID=4720 or EventID=4722 or EventID=4724 or EventID=4725 or EventID=4726 or " +
@@ -40,6 +45,10 @@ internal sealed class EventCollector(Storage storage, string account)
             ["windows-security"] = security.Status,
             ["windows-administration"] = CategoryStatus("administration", security.Cursor?.LastAdministration),
             ["windows-session-audit"] = CategoryStatus("session", security.Cursor?.LastSession),
+            [PrintAudit.Source] = ReadPrintStatus(deviceId, policy, since, cancellationToken),
+            ["windows-file-audit"] = policy.Allows("file") && !filesConfigured ? "file-scope-missing" :
+                CategoryStatus("file", security.Cursor?.LastFileAudit),
+            ["windows-usb-audit"] = CategoryStatus("usb", security.Cursor?.LastUsbAudit),
             ["windows-powershell"] = policy.Allows("powershell")
                 ? ReadChannel(deviceId, WindowsPowerShell, [PowerShellEvents], "powershell.cursor", policy, since, cancellationToken).Status
                 : "disabled",
@@ -52,6 +61,23 @@ internal sealed class EventCollector(Storage storage, string account)
             security.Status is "ready" or "bookmark-recovered"
                 ? (last >= since ? "matching-events-observed" : "no-matching-events")
                 : security.Status;
+    }
+
+    private string ReadPrintStatus(Guid device, ClientPolicy policy, DateTime since, CancellationToken cancellationToken)
+    {
+        if (!policy.Allows("print") || policy.Printers is not { Length: > 0 })
+            return "disabled";
+        try
+        {
+            using var configuration = new EventLogConfiguration(PrintAudit.Channel);
+            if (!configuration.IsEnabled)
+                return "audit-disabled";
+        }
+        catch (Exception exception) when (exception is EventLogException or UnauthorizedAccessException)
+        {
+            // ReadChannel diagnoses readability even if the profile cannot read configuration.
+        }
+        return ReadChannel(device, PrintAudit.Channel, ["EventID=307"], "print.cursor", policy, since, cancellationToken).Status;
     }
 
     private (string Status, LogCursor? Cursor) ReadChannel(
@@ -110,6 +136,8 @@ internal sealed class EventCollector(Storage storage, string account)
         LogCursor? next = null;
         var lastAdministration = cursor?.LastAdministration;
         var lastSession = cursor?.LastSession;
+        var lastFileAudit = cursor?.LastFileAudit;
+        var lastUsbAudit = cursor?.LastUsbAudit;
         var status = "ready";
         for (var index = 0; index < 256; index++)
         {
@@ -121,13 +149,11 @@ internal sealed class EventCollector(Storage storage, string account)
                 continue;
 
             var utc = created.ToUniversalTime();
-            var fields = ReadFields(record, account);
-            var keywords = (StandardEventKeywords)(record.Keywords ?? 0);
-            var entry = fields is null ? null :
-                WindowsEvents.Convert(deviceId, channel, provider, record.Id, recordId, utc, fields, policy,
-                    keywords.HasFlag(StandardEventKeywords.AuditSuccess), keywords.HasFlag(StandardEventKeywords.AuditFailure));
+            var entry = channel == PrintAudit.Channel
+                ? ReadPrint(record, deviceId, provider, recordId, utc, policy)
+                : ReadWindowsEvent(record, deviceId, channel, provider, recordId, utc, policy);
             // The profile collector covers its own account. WEC or a separately approved system collector covers machine-wide administration.
-            if (entry?.Account == account)
+            if (entry is not null && (entry.Account == account || entry.Category == "usb"))
             {
                 if (!storage.Add(entry))
                 {
@@ -138,13 +164,44 @@ internal sealed class EventCollector(Storage storage, string account)
                     lastAdministration = utc;
                 if (entry.Category == "session" && (lastSession is null || lastSession < utc))
                     lastSession = utc;
+                if (entry.Category == "file" && (lastFileAudit is null || lastFileAudit < utc))
+                    lastFileAudit = utc;
+                if (entry.Category == "usb" && (lastUsbAudit is null || lastUsbAudit < utc))
+                    lastUsbAudit = utc;
             }
-            next = new LogCursor(record.Bookmark.BookmarkXml, utc, lastAdministration, lastSession);
+            next = new LogCursor(record.Bookmark.BookmarkXml, utc, lastAdministration, lastSession, lastFileAudit, lastUsbAudit);
         }
         if (next is not null)
             storage.WriteState(stateFile, next);
 
         return (status, next ?? cursor);
+    }
+
+    private ClientEvent? ReadWindowsEvent(EventLogRecord record, Guid deviceId, string channel, string provider,
+        long recordId, DateTime utc, ClientPolicy policy)
+    {
+        var fields = ReadFields(record, account);
+        var keywords = (StandardEventKeywords)(record.Keywords ?? 0);
+        return fields is null ? null :
+            WindowsEvents.Convert(deviceId, channel, provider, record.Id, recordId, utc, fields, policy,
+                keywords.HasFlag(StandardEventKeywords.AuditSuccess), keywords.HasFlag(StandardEventKeywords.AuditFailure));
+    }
+
+    private ClientEvent? ReadPrint(EventLogRecord record, Guid device, string provider, long recordId, DateTime utc,
+        ClientPolicy policy)
+    {
+        var eventSid = record.UserId?.Value;
+        if (record.Id != 307 || provider != PrintAudit.Provider || eventSid != account)
+            return null;
+
+        const string prefix = "Event/UserData/DocumentPrinted/";
+        using var selector = new EventLogPropertySelector([prefix + "Param1", prefix + "Param5", prefix + "Param8", prefix + "Param4"]);
+        var properties = record.GetPropertyValues(selector);
+        return properties.Count == 4 && properties[3] is string computer &&
+            string.Equals(computer.TrimStart('\\'), Environment.MachineName, StringComparison.OrdinalIgnoreCase)
+            ? PrintAudit.Project(device, recordId, utc, account, eventSid,
+            properties[1] as string, Convert.ToString(properties[0], CultureInfo.InvariantCulture),
+            Convert.ToString(properties[2], CultureInfo.InvariantCulture), policy) : null;
     }
 
     private static Dictionary<string, string?>? ReadFields(EventLogRecord record, string account)
@@ -154,6 +211,7 @@ internal sealed class EventCollector(Storage storage, string account)
             4624 or 4634 => ["TargetLogonId", "LogonType"],
             4647 => ["TargetLogonId"],
             4800 or 4801 => ["TargetLogonId", "SessionId"],
+            4656 or 4663 => ["SubjectLogonId", "ObjectType", "ObjectName", "AccessMask", "ProcessName"],
             4688 => ["SubjectLogonId", "NewProcessName", "NewProcessId", "ProcessId"],
             4689 => ["SubjectLogonId", "ProcessName", "ProcessId", "Status"],
             >= 4697 and <= 4702 => ["SubjectLogonId"],
@@ -163,6 +221,7 @@ internal sealed class EventCollector(Storage storage, string account)
             1102 => ["SubjectLogonId"],
             4104 => ["ScriptBlockId", "MessageNumber", "MessageTotal"],
             4105 or 4106 => ["ScriptBlockId", "RunspaceId"],
+            6416 => ["ClassId", "DeviceId"],
             _ => []
         };
         if (fields.Length == 0)
@@ -176,14 +235,16 @@ internal sealed class EventCollector(Storage storage, string account)
             _ => "SubjectUserSid"
         };
         string? actor;
-        if (scripting)
+        if (record.Id == 6416)
+            actor = null;
+        else if (scripting)
             actor = record.UserId?.Value;
         else
         {
             using var actorSelector = new EventLogPropertySelector([PathFor(actorKey)]);
             actor = ToField(record.GetPropertyValues(actorSelector).SingleOrDefault());
         }
-        if (actor != account)
+        if (record.Id != 6416 && actor != account)
             return null;
 
         using var selector = new EventLogPropertySelector(fields.Select(PathFor));
