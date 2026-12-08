@@ -21,8 +21,9 @@ jobs:
         shell: pwsh
         run: ./scripts/release/verify-windows-linux.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
           name: windows-linux-v040-evidence
           path: ${{ runner.temp }}/dlp-direct-evidence/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 7

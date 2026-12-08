@@ -29,9 +29,9 @@ Write-Host 'Importing the isolated Linux kernel and Ubuntu filesystem'
 if ($LASTEXITCODE -ne 0) { throw 'Could not start an isolated WSL2 Linux instance.' }
 $keepLinux = Start-Process wsl.exe -ArgumentList "--distribution $distro --user root -- sleep 1800" -PassThru
 try {
-    $linuxRepo = (Invoke-Distro wslpath -a $root).Trim()
-    $linuxWork = (Invoke-Distro wslpath -a $work).Trim()
-    $linuxRelease = (Invoke-Distro wslpath -a $downloads).Trim()
+    $linuxRepo = (Invoke-Distro wslpath -au $root.Replace('\', '/')).Trim()
+    $linuxWork = (Invoke-Distro wslpath -au $work.Replace('\', '/')).Trim()
+    $linuxRelease = (Invoke-Distro wslpath -au $downloads.Replace('\', '/')).Trim()
     Write-Host 'Preparing published release assets and Docker in WSL2'
     Invoke-Distro bash "$linuxRepo/scripts/release/direct-linux-guest.sh" "$linuxRepo" "$linuxWork" "$linuxRelease"
     $hosts = Join-Path $env:SystemRoot 'System32/drivers/etc/hosts'
