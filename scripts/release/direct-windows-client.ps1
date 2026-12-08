@@ -161,7 +161,7 @@ function Read-InstalledClientActivity([string]$DeviceId) {
     $started = [DateTime]::UtcNow
     $fixture = Join-Path $PSScriptRoot '../../client/tests/ActivityWindows/DLPsimple.Client.ActivityWindows.csproj'
     # The fixture activates Notepad; the evidence is read only from the installed agent's Linux timeline.
-    & dotnet run --project $fixture -c Release -- --extended | Out-Host
+    & dotnet run --project $fixture -c Release -- --drive-notepad | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'The visible Windows test scenario did not complete.' }
     $wtsId = (Get-Process -Id $PID).SessionId.ToString()
     Wait-For 'native Notepad and WTS interval delivered directly by the installed agent' {
@@ -175,6 +175,24 @@ function Read-InstalledClientActivity([string]$DeviceId) {
             $_.account -eq $sid.Value -and $_.session -eq $wtsId -and [datetime]$_.occurredAt -ge $started
         } | Select-Object -First 1
         if ($focus -and $observation) { return @{ focus = $focus; session = $observation } }
+    }
+}
+
+function Export-DirectCase([string]$CaseId, [string]$Directory, [string[]]$ExpectedEvents, [string[]]$ExpectedPdf) {
+    $pdf = Join-Path $Directory 'direct-windows-linux-report.pdf'
+    $csv = Join-Path $Directory 'direct-windows-linux-events.csv'
+    $null = Invoke-WebRequest "$api/cases/$CaseId/report?format=pdf&preset=management" -WebSession $session -Headers $headers -OutFile $pdf -TimeoutSec 50
+    $null = Invoke-WebRequest "$api/cases/$CaseId/report?format=csv" -WebSession $session -Headers $headers -OutFile $csv -TimeoutSec 30
+    $exported = @(Import-Csv -LiteralPath $csv)
+    if ($exported.Count -ne $ExpectedEvents.Length -or @($ExpectedEvents | Where-Object { $exported.Идентификатор -notcontains $_ }).Count -ne 0) {
+        throw 'The case export did not contain all verified records.'
+    }
+    $linuxPdf = (& wsl.exe --distribution $Distro --user root -- wslpath -au $pdf.Replace('\', '/')).Trim()
+    Linux-Docker cp $linuxPdf 'dlpdirect-web-1:/tmp/direct-acceptance.pdf'
+    $pdfLines = & wsl.exe --distribution $Distro --user root -- docker exec dlpdirect-web-1 pdftotext /tmp/direct-acceptance.pdf -
+    $pdfText = $pdfLines -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0 -or @($ExpectedPdf | Where-Object { !$pdfText.Contains($_) }).Count -ne 0) {
+        throw 'The generated management PDF did not contain all expected native evidence.'
     }
 }
 
@@ -283,45 +301,46 @@ try {
         throw 'The repeat changed the original server evidence.'
     }
 
-    $activity = Read-InstalledClientActivity $device.id
     $case = Call-Api POST '/cases' @{
         title = 'Прямая доставка Windows Security на Linux'; description = 'Изолированный стенд с опубликованным DLPsimple 0.4.0.'
         basis = 'Синтетическое изменение локальной группы в одноразовой Windows VM'; severity = 'low'
-        from = $since.ToString('o'); to = [DateTime]::UtcNow.AddSeconds(1).ToString('o')
+        from = $since.ToString('o'); to = [DateTime]::UtcNow.AddMinutes(6).ToString('o')
     }
-    foreach ($event in $online, $offline, $activity.focus, $activity.session) {
+    foreach ($event in $online, $offline) {
         $null = Call-Api POST "/cases/$($case.id)/events" @{ eventId = $event.id }
     }
+    $findings = 'Windows зафиксировал добавление и удаление тестового участника. Сервер получил обе записи по HTTPS. Запись об удалении пережила остановку HTTPS, перезапуск процесса Windows и восстановление Linux-сервера. Искусственное восстановление защищённой очереди прошло без дубля.'
+    $limitations = 'Испытан Windows Server 2025 и отдельное ядро Linux WSL2. Отдельная проверка перезагрузки Windows требует доступа к машине после загрузки.'
     $null = Call-Api PATCH "/cases/$($case.id)" @{
-        status = 'review'; findings = 'Windows зафиксировал добавление и удаление тестового участника. Сервер получил обе записи по HTTPS. Запись об удалении пережила остановку HTTPS, перезапуск процесса Windows и восстановление Linux-сервера. Искусственное восстановление защищённой очереди прошло без дубля.'
-        limitations = 'Испытан Windows Server 2025 и отдельное ядро Linux WSL2. Перезапуск процесса клиента не заменяет проверку перезагрузки Windows. Интервалы фокуса и сеанса получены непосредственно от установленного клиента во время нативного прогона с Notepad.'
+        status = 'review'; findings = $findings; limitations = $limitations
     }
-    $null = Invoke-WebRequest "$api/cases/$($case.id)/report?format=pdf&preset=management" -WebSession $session -Headers $headers -OutFile (Join-Path $Output 'direct-windows-linux-report.pdf') -TimeoutSec 50
-    $null = Invoke-WebRequest "$api/cases/$($case.id)/report?format=csv" -WebSession $session -Headers $headers -OutFile (Join-Path $Output 'direct-windows-linux-events.csv') -TimeoutSec 30
-    $csv = Import-Csv -LiteralPath (Join-Path $Output 'direct-windows-linux-events.csv')
-    $expectedIds = @($online.id, $offline.id, $activity.focus.id, $activity.session.id)
-    if (@($csv).Count -ne $expectedIds.Length -or @($expectedIds | Where-Object { $csv.Идентификатор -notcontains $_ }).Count -ne 0) {
-        throw 'The case export did not contain all verified records.'
-    }
-    $pdf = Join-Path $Output 'direct-windows-linux-report.pdf'
-    $linuxPdf = (& wsl.exe --distribution $Distro --user root -- wslpath -au $pdf.Replace('\', '/')).Trim()
-    Linux-Docker cp $linuxPdf 'dlpdirect-web-1:/tmp/direct-acceptance.pdf'
-    $pdfLines = & wsl.exe --distribution $Distro --user root -- docker exec dlpdirect-web-1 pdftotext /tmp/direct-acceptance.pdf -
-    $pdfText = $pdfLines -join [Environment]::NewLine
-    if ($LASTEXITCODE -ne 0 -or $pdfText -notmatch [regex]::Escape($added.recordId) -or
-        $pdfText -notmatch [regex]::Escape($removed.recordId) -or $pdfText -notmatch 'notepad\.exe') {
-        throw 'The generated management PDF did not contain the native Event Log numbers and observed application.'
-    }
-    @{
+    $baseline = Join-Path $Output 'baseline'
+    $null = New-Item -ItemType Directory -Force $baseline
+    Export-DirectCase $case.id $baseline @($online.id, $offline.id) @($added.recordId, $removed.recordId)
+    $evidence = @{
         release = 'v0.4.0'; windowsVersion = [Environment]::OSVersion.VersionString
         linuxKernel = (wsl.exe --distribution $Distro --user root -- uname -r).Trim()
         workstationId = $device.id; policyVersion = $policy.version; caseId = $case.id
         online = @{ windows = $added; linux = $online }
         offline = @{ windows = $removed; linux = $offline; replayPreservedReceivedAt = $true }
-        activity = $activity
-    } | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $Output 'direct-windows-linux-evidence.json') -Encoding UTF8
+    }
+    $evidence | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $baseline 'direct-windows-linux-evidence.json') -Encoding UTF8
     Write-Host "Verified actual Linux investigation, report PDF and CSV, and native Windows records $($added.recordId) and $($removed.recordId)"
     Read-WorkstationInBrowser $device.id
+
+    $activity = Read-InstalledClientActivity $device.id
+    foreach ($event in $activity.focus, $activity.session) {
+        $null = Call-Api POST "/cases/$($case.id)/events" @{ eventId = $event.id }
+    }
+    $null = Call-Api PATCH "/cases/$($case.id)" @{
+        status = 'review'
+        findings = "$findings Установленный агент также передал измеренный фокус Notepad и интервал сеанса."
+        limitations = $limitations
+    }
+    Export-DirectCase $case.id $Output @($online.id, $offline.id, $activity.focus.id, $activity.session.id) @($added.recordId, $removed.recordId, 'notepad.exe')
+    $evidence.activity = $activity
+    $evidence | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $Output 'direct-windows-linux-evidence.json') -Encoding UTF8
+    Write-Host 'Notepad focus and Windows session intervals delivered by the installed client are present in the report.'
 }
 finally {
     if ($null -ne $installed) { Stop-Process -Id $installed.Id -ErrorAction SilentlyContinue }
