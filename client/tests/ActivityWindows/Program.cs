@@ -8,7 +8,8 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        var extended = args is ["--extended"];
+        var driveNotepad = args is ["--drive-notepad"];
+        var extended = driveNotepad || args is ["--extended"];
         if (extended && (Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted" ||
             Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true"))
             throw new InvalidOperationException("The extended fixture activates a second window on a disposable hosted runner.");
@@ -119,7 +120,7 @@ internal static class Program
                     : !extended || item.Context["application"] != "notepad.exe" || item.Context.Count != 3))
                 throw new InvalidOperationException("The native sampling output did not match the authorized fixture.");
         }
-        if (extended)
+        if (extended && !driveNotepad)
         {
             var snapshots = events.Where(item => item.Action == "foreground-observed").ToArray();
             int Duration(IEnumerable<ClientEvent> entries) => entries.Sum(item => int.Parse(item.Context["durationMs"],
