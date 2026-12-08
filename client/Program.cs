@@ -197,8 +197,6 @@ internal sealed class AgentContext : ApplicationContext
                     fault = "event-upload-failed";
                 }
 
-                sourceStatus["session"] = ActivePolicy?.Allows("session") == true ? session.SessionStatus : "disabled";
-                sourceStatus["focus"] = ActivePolicy?.Allows("application") == true ? session.FocusStatus : "disabled";
                 if (ActivePolicy is { } inventoryPolicy)
                 {
                     sourceStatus[SoftwareInventory.Category] =
@@ -206,8 +204,13 @@ internal sealed class AgentContext : ApplicationContext
                     sourceStatus[HardwareInventory.Category] =
                         await hardwareInventory.SyncAsync(inventoryPolicy, registered.Credentials, server, stop.Token);
                 }
+                sourceStatus["session"] = ActivePolicy?.Allows("session") == true ? session.SessionStatus : "disabled";
+                sourceStatus["focus"] = ActivePolicy?.Allows("application") == true ? session.FocusStatus : "disabled";
+                var reportedGap = sourceStatus["session"] == "sampling-gap" || sourceStatus["focus"] == "sampling-gap"
+                    ? session.PendingGap : null;
                 await server.HeartbeatAsync(registered.Credentials, Program.Version, cachedPolicy?.Policy.Version ?? 0,
                     storage.Count, QueueState, sourceStatus, stop.Token);
+                session.AcknowledgeGap(reportedGap);
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested)

@@ -31,6 +31,13 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
     public string SessionStatus => CurrentStatus(sessionStatus);
     public string FocusStatus => CurrentStatus(focusStatus);
     public string Session => sessionId.ToString(CultureInfo.InvariantCulture);
+    public long? PendingGap => lastGap;
+
+    public void AcknowledgeGap(long? reported)
+    {
+        if (lastGap == reported)
+            lastGap = null;
+    }
 
     public void Observe(ClientPolicy? policy)
     {
@@ -76,9 +83,7 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
         sessionStatus = focusStatus = "waiting-for-sample";
     }
 
-    private string CurrentStatus(string status) =>
-        status == "ready" && lastGap is long at && Stopwatch.GetElapsedTime(at) < TimeSpan.FromSeconds(30)
-            ? "sampling-gap" : status;
+    private string CurrentStatus(string status) => status == "ready" && lastGap is not null ? "sampling-gap" : status;
 
     private void Break(string status)
     {
@@ -105,7 +110,7 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
                 return "session-disconnected";
             return info.State.LockFlag switch
             {
-                1 => "ready",
+                1 => HasInputDesktop() ? "ready" : "input-desktop-unavailable",
                 0 => "session-locked",
                 _ => "session-state-unavailable"
             };
@@ -115,6 +120,29 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
             if (buffer != IntPtr.Zero)
                 WTSFreeMemory(buffer);
         }
+    }
+
+    private static bool HasInputDesktop()
+    {
+        const uint readObjects = 1;
+        var input = OpenInputDesktop(0, false, readObjects);
+        if (input == IntPtr.Zero)
+            return false;
+        try
+        {
+            var current = GetThreadDesktop(GetCurrentThreadId());
+            return current != IntPtr.Zero && DesktopName(input) is { } name &&
+                string.Equals(name, DesktopName(current), StringComparison.OrdinalIgnoreCase);
+        }
+        finally { _ = CloseDesktop(input); }
+    }
+
+    private static string? DesktopName(IntPtr desktop)
+    {
+        const int nameIndex = 2;
+        var name = new StringBuilder(128);
+        return GetUserObjectInformation(desktop, nameIndex, name, name.Capacity * sizeof(char), out _)
+            ? name.ToString() : null;
     }
 
     protected override void WndProc(ref Message message)
@@ -221,6 +249,23 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr OpenInputDesktop(uint flags, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint access);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseDesktop(IntPtr desktop);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetThreadDesktop(uint thread);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetUserObjectInformation(IntPtr handle, int index, StringBuilder value, int bytes, out int needed);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetWindowText(IntPtr window, StringBuilder text, int maxCount);

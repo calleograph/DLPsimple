@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../SessionMonitor.cs" Link="SessionMonitor.cs" />
+    <Compile Include="../../ActivityObservation.cs" Link="ActivityObservation.cs" />
+    <ProjectReference Include="../../Core/DLPsimple.Client.Core.csproj" />
+  </ItemGroup>
+</Project>

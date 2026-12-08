@@ -20,7 +20,8 @@ namespace DLPsimple.Client;
 internal static class TransportSmoke
 {
     private sealed record EnrollRequest(string Token, string Hostname, string Os, string Version);
-    private sealed record HeartbeatRequest(string Version, int PolicyVersion, int QueueDepth, string? Error);
+    private sealed record HeartbeatRequest(string Version, int PolicyVersion, int QueueDepth, string? Error,
+        Dictionary<string, string>? SourceStatus);
 
     private sealed record EventBatch(ClientEvent[] Events);
 
@@ -57,6 +58,7 @@ internal static class TransportSmoke
         var enrolled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var configured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var heartbeat = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var administrationObserved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var hardware = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var unexpectedUpload = 0;
         var enrollmentRequests = 0;
@@ -105,6 +107,8 @@ internal static class TransportSmoke
             if (state.PolicyVersion != version || state.QueueDepth != 0 || state.Error is not null || string.IsNullOrWhiteSpace(state.Version))
                 return Results.BadRequest();
 
+            if (state.SourceStatus?.GetValueOrDefault("windows-administration") == "matching-events-observed")
+                administrationObserved.TrySetResult();
             heartbeat.TrySetResult();
             return Results.NoContent();
         });
@@ -235,7 +239,8 @@ internal static class TransportSmoke
                     if (!hardware.Task.IsCompletedSuccessfully)
                         throw new InvalidOperationException("The installed agent did not deliver the authorized native hardware snapshot.");
                     await administrative.VerifyAsync(exited);
-                    if (running.HasExited || Volatile.Read(ref unexpectedUpload) != 0)
+                    await Task.WhenAny(administrationObserved.Task, exited).WaitAsync(TimeSpan.FromSeconds(25));
+                    if (!administrationObserved.Task.IsCompletedSuccessfully || running.HasExited || Volatile.Read(ref unexpectedUpload) != 0)
                         throw new InvalidOperationException("The installed client failed or exceeded its administrative event allowlist.");
                     Console.WriteLine("Installed EXE delivered OS architecture, active logical processor count and physical memory only.");
                 }

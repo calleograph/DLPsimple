@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="ActivityWindows/**/*.cs" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="../Storage.cs" Link="Storage.cs" />
     <Compile Include="../EnrollmentFile.cs" Link="EnrollmentFile.cs" />

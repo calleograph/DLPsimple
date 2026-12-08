@@ -7,7 +7,7 @@ using System.Xml.Linq;
 
 namespace DLPsimple.Client;
 
-internal sealed record LogCursor(string Bookmark, DateTime Timestamp);
+internal sealed record LogCursor(string Bookmark, DateTime Timestamp, DateTime? LastAdministration = null);
 
 internal sealed class EventCollector(Storage storage, string account)
 {
@@ -26,64 +26,71 @@ internal sealed class EventCollector(Storage storage, string account)
                 "EventID=4720 or EventID=4722 or EventID=4724 or EventID=4725 or EventID=4726 or " +
                 "EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4756 or EventID=4757");
 
+        var security = securityIds.Count > 0
+            ? ReadChannel(deviceId, Security, securityIds, "security.cursor", policy, since, cancellationToken)
+            : (Status: "disabled", LastAdministration: (DateTime?)null);
+        var administration = !policy.Allows("administration") ? "disabled" : security.Status;
+        if (administration is "ready" or "bookmark-recovered")
+            administration = security.LastAdministration >= since ? "matching-events-observed" : "no-matching-events";
+
         return new()
         {
-            ["windows-security"] = securityIds.Count > 0
-                ? ReadChannel(deviceId, Security, securityIds, "security.cursor", policy, since, cancellationToken)
-                : "disabled",
+            ["windows-security"] = security.Status,
+            ["windows-administration"] = administration,
             ["windows-powershell"] = policy.Allows("powershell")
-                ? ReadChannel(deviceId, WindowsPowerShell, [PowerShellEvents], "powershell.cursor", policy, since, cancellationToken)
+                ? ReadChannel(deviceId, WindowsPowerShell, [PowerShellEvents], "powershell.cursor", policy, since, cancellationToken).Status
                 : "disabled",
             ["powershell-7"] = policy.Allows("powershell")
-                ? ReadChannel(deviceId, PowerShellCore, [PowerShellEvents], "powershell-core.cursor", policy, since, cancellationToken)
+                ? ReadChannel(deviceId, PowerShellCore, [PowerShellEvents], "powershell-core.cursor", policy, since, cancellationToken).Status
                 : "disabled"
         };
     }
 
-    private string ReadChannel(
+    private (string Status, DateTime? LastAdministration) ReadChannel(
         Guid deviceId, string channel, IReadOnlyList<string> ids, string stateFile, ClientPolicy policy, DateTime since,
         CancellationToken cancellationToken)
     {
         if (storage.Count >= Storage.MaxQueue)
-            return "queue-full";
+            return ("queue-full", null);
 
         try
         {
             var cursor = storage.ReadState<LogCursor>(stateFile);
             if (cursor is null || cursor.Timestamp < since)
-                return ReadBatch(deviceId, channel, ids, stateFile, policy, since, null, cancellationToken);
+                return ReadBatch(deviceId, channel, ids, stateFile, policy, since, null, null, cancellationToken);
 
             try
             {
-                return ReadBatch(deviceId, channel, ids, stateFile, policy, since, cursor.Bookmark, cancellationToken);
+                return ReadBatch(deviceId, channel, ids, stateFile, policy, since, cursor.Bookmark, cursor.LastAdministration, cancellationToken);
             }
             catch (EventLogReadingException)
             {
-                var status = ReadBatch(deviceId, channel, ids, stateFile, policy, cursor.Timestamp, null, cancellationToken);
-                return status == "ready" ? "bookmark-recovered" : status;
+                var (status, last) = ReadBatch(deviceId, channel, ids, stateFile, policy, cursor.Timestamp, null,
+                    cursor.LastAdministration, cancellationToken);
+                return (status == "ready" ? "bookmark-recovered" : status, last);
             }
         }
         catch (UnauthorizedAccessException)
         {
-            return "access-denied";
+            return ("access-denied", null);
         }
         catch (EventLogNotFoundException)
         {
-            return "not-installed";
+            return ("not-installed", null);
         }
         catch (EventLogException)
         {
-            return "unavailable";
+            return ("unavailable", null);
         }
         catch (Exception exception) when (exception is IOException or CryptographicException or JsonException)
         {
-            return "read-error";
+            return ("read-error", null);
         }
     }
 
-    private string ReadBatch(
+    private (string Status, DateTime? LastAdministration) ReadBatch(
         Guid deviceId, string channel, IReadOnlyList<string> ids, string stateFile, ClientPolicy policy, DateTime since,
-        string? bookmark, CancellationToken cancellationToken)
+        string? bookmark, DateTime? lastAdministration, CancellationToken cancellationToken)
     {
         // Structured selectors keep each Security query below the Event Log compound XPath limit.
         var query = new XElement("QueryList", new XElement("Query", new XAttribute("Id", 0), new XAttribute("Path", channel),
@@ -110,17 +117,22 @@ internal sealed class EventCollector(Storage storage, string account)
                 WindowsEvents.Convert(deviceId, channel, provider, record.Id, recordId, utc, fields, policy,
                     keywords.HasFlag(StandardEventKeywords.AuditSuccess), keywords.HasFlag(StandardEventKeywords.AuditFailure));
             // The profile collector covers its own account. WEC or a separately approved system collector covers machine-wide administration.
-            if (entry?.Account == account && !storage.Add(entry))
+            if (entry?.Account == account)
             {
-                status = "queue-full";
-                break;
+                if (!storage.Add(entry))
+                {
+                    status = "queue-full";
+                    break;
+                }
+                if (entry.Category == "administration" && (lastAdministration is null || lastAdministration < utc))
+                    lastAdministration = utc;
             }
-            next = new LogCursor(record.Bookmark.BookmarkXml, utc);
+            next = new LogCursor(record.Bookmark.BookmarkXml, utc, lastAdministration);
         }
         if (next is not null)
             storage.WriteState(stateFile, next);
 
-        return status;
+        return (status, lastAdministration);
     }
 
     private static Dictionary<string, string?>? ReadFields(EventLogRecord record, string account)
