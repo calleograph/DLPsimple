@@ -1,0 +1,24 @@
+name: Probe WSL2 for direct Windows and Linux test
+on:
+  push:
+    branches:
+      - 'verify/windows-linux-v040-probe'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - name: Run standard Linux kernel on the disposable Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & wsl.exe --version
+          $ubuntu = Join-Path $env:RUNNER_TEMP 'ubuntu-base-24.04.5-base-amd64.tar.gz'
+          Invoke-WebRequest -Uri 'https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz' -OutFile $ubuntu
+          if ((Get-FileHash $ubuntu -Algorithm SHA256).Hash -ne 'e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86') { throw 'Checksum mismatch.' }
+          & wsl.exe --import DLP-Linux-Probe (Join-Path $env:RUNNER_TEMP 'dlp-linux-probe') $ubuntu --version 2
+          if ($LASTEXITCODE -ne 0) { throw 'WSL2 import failed.' }
+          & wsl.exe --distribution DLP-Linux-Probe --user root -- uname -a
+          if ($LASTEXITCODE -ne 0) { throw 'Linux kernel verification failed.' }
