@@ -6,6 +6,7 @@ using System.Text.Json;
 namespace DLPsimple.Client;
 
 internal sealed record Enrollment(Guid DeviceId, string DeviceToken);
+internal sealed record ScreenCapture(Guid Id, DateTime OccurredAt, string Account, byte[] Image);
 
 [SupportedOSPlatform("windows")]
 internal sealed class Storage
@@ -31,6 +32,11 @@ internal sealed class Storage
     public int Count
     {
         get { lock (gate) return count; }
+    }
+
+    public int CaptureCount
+    {
+        get { lock (gate) return Directory.EnumerateFiles(queue, "*.capture").Count(); }
     }
 
     public bool HasQuarantinedEvents
@@ -89,6 +95,61 @@ internal sealed class Storage
                     break;
             }
             return batch;
+        }
+    }
+
+    public bool Add(ScreenCapture capture)
+    {
+        var path = Path.Combine(queue, FormattableString.Invariant($"{capture.OccurredAt.Ticks:D19}-{capture.Id:N}.capture"));
+        lock (gate)
+        {
+            if (File.Exists(path))
+                return true;
+            var captures = Directory.EnumerateFiles(queue, "*.capture").Order(StringComparer.Ordinal).ToArray();
+            if (captures.Length >= 256)
+                File.Delete(captures[0]);
+            Write(path, capture);
+            return true;
+        }
+    }
+
+    public List<(string Path, ScreenCapture Capture)> PeekCaptures(int limit)
+    {
+        lock (gate)
+        {
+            var batch = new List<(string, ScreenCapture)>();
+            foreach (var path in Directory.EnumerateFiles(queue, "*.capture").Order(StringComparer.Ordinal))
+            {
+                try
+                {
+                    batch.Add((path, Read<ScreenCapture>(path)));
+                }
+                catch (Exception exception) when (exception is CryptographicException or JsonException)
+                {
+                    File.Move(path, Path.ChangeExtension(path, ".bad"), overwrite: true);
+                }
+                if (batch.Count >= limit)
+                    break;
+            }
+            return batch;
+        }
+    }
+
+    public void Acknowledge(List<(string Path, ScreenCapture Capture)> batch)
+    {
+        lock (gate)
+        {
+            foreach (var (path, _) in batch)
+                File.Delete(path);
+        }
+    }
+
+    public void ClearCaptures()
+    {
+        lock (gate)
+        {
+            foreach (var path in Directory.EnumerateFiles(queue, "*.capture"))
+                File.Delete(path);
         }
     }
 

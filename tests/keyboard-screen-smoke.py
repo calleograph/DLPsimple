@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Verify managed keyboard, screen and browser evidence on a disposable instance."""
+import argparse
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import pathlib
+import tempfile
+import uuid
+
+spec = importlib.util.spec_from_file_location("server_smoke", pathlib.Path(__file__).with_name("server-smoke.py"))
+test = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(test)
+
+ACCOUNT = "S-1-5-21-1-2-3-1000"
+
+
+def smoke(config, scratch):
+    call = test.Api(config, scratch).call
+    assert call("GET", "/session")["setupRequired"], "use a disposable DLPsimple instance"
+    password = "Synthetic keyboard lab password 7853"
+    owner = call("POST", "/setup", data={"token": pathlib.Path(config.bootstrap).read_text().strip(),
+        "organization": "DLPsimple isolated keyboard and screen", "username": "evidence-owner", "password": password})
+    call("POST", "/login", actor="owner", data=dict(username=owner["username"], password=password,
+                                                    code=test.code(owner["totpSecret"])))
+    call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["keyboard", "screen", "browser"],
+        applications=[], description="Managed corporate workstations"))
+    call("POST", "/rules", actor="owner", data=dict(label="Synthetic typed marker", field="keyboardText",
+        mode="contains", pattern="Synthetic approved phrase", category="keyboard", severity="high", effect="detect"))
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5})["token"]
+    workstation = call("POST", "/enroll", data=dict(token=token, hostname="keyboard-workstation",
+                                                   os="Windows test", version="0.6.0"))
+    key = workstation["deviceToken"]
+
+    def event(category, source, action, result="observed", context=None):
+        return dict(id=str(uuid.uuid4()), occurredAt=dt.datetime.now(dt.timezone.utc).isoformat(),
+                    category=category, source=source, account=ACCOUNT, session="3", action=action,
+                    result=result, context=context or {})
+
+    typed = event("keyboard", "windows-keyboard", "keys-recorded",
+                  context={"application": "notepad.exe", "keyboardText": "Synthetic approved phrase\nSecond approved line"})
+    assert call("POST", "/device/events", key=key, data={"events": [typed]})["accepted"] == 1
+    incidents = call("GET", "/incidents", actor="owner")
+    assert any(row["eventId"] == typed["id"] for row in incidents), incidents
+    forged_action = event("keyboard", "windows-keyboard", "keys-recorded", context={"application": "notepad.exe",
+        "keyboardText": "Synthetic", "eventId": "9999"})
+    assert call("POST", "/device/events", key=key, data={"events": [forged_action]})["discarded"] == 1
+    control = event("keyboard", "windows-keyboard", "keys-recorded",
+                    context={"application": "notepad.exe", "keyboardText": "bad\u0003input"})
+    assert call("POST", "/device/events", key=key, data={"events": [control]})["discarded"] == 1
+
+    screenshot_id = uuid.uuid4()
+    fixtures = pathlib.Path(__file__).with_name("fixtures")
+    jpeg = (fixtures / "tiny.jpg").read_bytes()
+    other_jpeg = (fixtures / "tiny-other.jpg").read_bytes()
+    call("POST", "/device/screenshots/" + str(screenshot_id), key=key, status=204,
+         headers={"Content-Type": "image/jpeg", "X-DLP-Account": ACCOUNT}, raw=jpeg)
+    call("POST", "/device/screenshots/" + str(screenshot_id), key=key, status=204,
+         headers={"Content-Type": "image/jpeg", "X-DLP-Account": ACCOUNT}, raw=jpeg)
+    call("POST", "/device/screenshots/" + str(screenshot_id), key=key, status=409,
+         headers={"Content-Type": "image/jpeg", "X-DLP-Account": ACCOUNT}, raw=other_jpeg)
+    call("POST", "/device/screenshots/" + str(uuid.uuid4()), key=key, status=400,
+         headers={"Content-Type": "image/jpeg", "X-DLP-Account": "not-a-sid"}, raw=jpeg)
+    shot = "/screenshots/" + str(screenshot_id)
+    call("GET", shot, actor="owner", status=404)
+    case = call("POST", "/cases", actor="owner", status=201, data=dict(title="Screen evidence",
+        description="Synthetic capture", basis="Approved test", severity="low"))
+    path = "/cases/" + case["id"]
+    call("POST", path + "/events", actor="owner", status=204, data={"eventId": str(screenshot_id)})
+    linked = test.params(shot, caseId=case["id"])
+    password = "Synthetic reader password 7853"
+    reader = call("POST", "/users", actor="owner", data={"username": "screen-reader", "password": password, "role": "analyst"})
+    call("POST", "/login", actor="reader", data=dict(username="screen-reader", password=password,
+                                                     code=test.code(reader["totpSecret"])))
+    call("GET", linked, actor="reader", status=403)
+    assert call("GET", linked, actor="owner", binary=True) == jpeg
+
+    browser = call("POST", "/sources", actor="owner", data={"kind": "browser", "name": "Managed corporate browser"})
+    page = event("browser", "managed-browser", "page-opened", "observed", {"pageUrl": "https://portal.example.test/documents/report"})
+    request = event("browser", "managed-browser", "request-completed", "success",
+                    {"requestUrl": "https://portal.example.test/api/report?token=synthetic-query", "requestStatus": "200",
+                     "requestType": "xmlhttprequest", "requestMethod": "GET"})
+    assert call("POST", "/device/events", key=browser["deviceToken"],
+               data={"events": [page, request]})["accepted"] == 2
+
+    events = call("GET", test.params("/events", deviceId=workstation["deviceId"]), actor="owner")
+    keyboard_row = next(row for row in events if row["category"] == "keyboard")
+    screen_row = next(row for row in events if row["category"] == "screen")
+    assert keyboard_row["context"]["keyboardText"] == "Synthetic approved phrase\nSecond approved line"
+    assert keyboard_row["actionLabel"] == "Записан ввод с клавиатуры"
+    assert screen_row["context"]["screenshotId"] == str(screenshot_id)
+    assert screen_row["context"]["sha256"] == hashlib.sha256(jpeg).hexdigest()
+    browser_events = call("GET", test.params("/events", deviceId=browser["deviceId"], category="browser"), actor="owner")
+    assert len(browser_events) == 2
+    assert next(row for row in browser_events if row["action"] == "request-completed")["context"] == request["context"]
+    assert {row["action"] for row in browser_events} == {"page-opened", "request-completed"}
+
+    call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["keyboard"], applications=[],
+        description="Screen capture stopped"))
+    call("POST", "/device/screenshots/" + str(uuid.uuid4()), key=key, status=403,
+         headers={"Content-Type": "image/jpeg", "X-DLP-Account": ACCOUNT}, raw=jpeg)
+    print(json.dumps({"keyboardEventId": keyboard_row["id"], "screenshotEventId": screen_row["id"],
+                      "browserDeviceId": browser["deviceId"]}))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--origin", required=True)
+    parser.add_argument("--ca", required=True)
+    parser.add_argument("--bootstrap", required=True)
+    parser.add_argument("--connect-to")
+    with tempfile.TemporaryDirectory(prefix="dlpsimple-keyboard-screen-") as temporary:
+        smoke(parser.parse_args(), temporary)

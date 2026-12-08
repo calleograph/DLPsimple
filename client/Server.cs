@@ -45,6 +45,19 @@ internal sealed class Server(Uri baseAddress) : IDisposable
     public async Task SendAsync(Enrollment enrollment, ClientEvent[] events, CancellationToken cancellationToken) =>
         await ExchangeAsync<object>(HttpMethod.Post, "/api/v1/device/events", enrollment, new { events }, cancellationToken, parse: false);
 
+    public async Task SendScreenCaptureAsync(Enrollment enrollment, ScreenCapture capture, CancellationToken cancellationToken)
+    {
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/device/screenshots/{capture.Id:D}");
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", enrollment.DeviceToken);
+        message.Headers.Add("X-DLP-Account", capture.Account);
+        message.Content = new ByteArrayContent(capture.Image);
+        message.Content.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
+        using var response = await http.SendAsync(message, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            throw new HttpRequestException("Registration was rejected", null, response.StatusCode);
+        response.EnsureSuccessStatusCode();
+    }
+
     public async Task SendSoftwareInventoryAsync(
         Enrollment enrollment, SoftwareInventory.Snapshot snapshot, CancellationToken cancellationToken) =>
         await ExchangeAsync<object>(HttpMethod.Post, "/api/v1/device/software-inventory", enrollment, snapshot,

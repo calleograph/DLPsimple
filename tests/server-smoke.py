@@ -81,7 +81,8 @@ class Api:
         request = json.dumps(data).encode() if data is not None else raw
         raw = subprocess.run(command, input=request, capture_output=True, check=True).stdout
         body, _, code_line = raw.rpartition(b"\n")
-        expect(code_line == str(status).encode(), f"{method} {path}: HTTP {code_line!r}, expected {status}")
+        expect(code_line == str(status).encode(),
+               f"{method} {path}: HTTP {code_line!r}, expected {status}; response: {body!r}")
         if binary or not body:
             return body
         return json.loads(body)
@@ -129,12 +130,13 @@ def verify_timeline(call, device_id, device_key, item, portal_event, now):
     call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["browser", "powershell"],
         applications=[], group="timeline-collectors", description="Synthetic registered sources"))
     for kind, name, category, source, metadata in (
-            ("browser", "Synthetic browser", "browser", "managed-browser", {"domain": "support.example.test"}),
+            ("browser", "Synthetic browser", "browser", "managed-browser", {"pageUrl": "https://support.example.test/synthetic"}),
             ("wef", "Synthetic WEF collector", "powershell", "windows-powershell", {"originHost": "original.example.test"})):
         registered = call("POST", "/sources", actor="owner", data={"name": name, "kind": kind})
         call("PATCH", "/devices/" + registered["deviceId"] + "/group", actor="owner", status=204,
              data={"group": "timeline-collectors"})
-        observation = dict(item, id=str(uuid.uuid4()), category=category, source=source, account=None, context=metadata)
+        observation = dict(item, id=str(uuid.uuid4()), category=category, source=source, account=None, context=metadata,
+                           action="page-opened" if kind == "browser" else item["action"])
         accepted = call("POST", "/device/events", key=registered["deviceToken"], data={"events": [observation]})
         expect(accepted["accepted"] == 1, f"synthetic {kind} event accepted")
         filtered = call("GET", params("/events", origin=kind), actor="analyst")
@@ -185,8 +187,12 @@ def verify_wef_identity(call, item, directory):
         device_id = registered["deviceId"]
         call("PATCH", "/devices/" + device_id + "/group", actor="owner", status=204,
              data={"group": "timeline-collectors"})
+        # Browser fixtures carry a page URL; WEF fixtures carry the native originHost field.
         events = [dict(item, id=str(uuid.uuid4()), category=category, source=source, account=None,
-                       context={} if hostname is None else {"originHost": hostname}) for hostname in hosts]
+                       action="page-opened" if kind == "browser" else item["action"],
+                       context={} if hostname is None else
+                       {"pageUrl": f"https://{hostname}/synthetic"} if kind == "browser" else {"originHost": hostname})
+                  for hostname in hosts]
         ingested = call("POST", "/device/events", key=registered["deviceToken"], data={"events": events})
         expect(ingested["accepted"] == len(events), "WEF identity fixtures accepted")
         timeline = {row["id"]: row for row in call("GET", params("/events", deviceId=device_id), actor="analyst")}
@@ -431,9 +437,9 @@ def verify_browser_binding(call):
 
     def observe(when=None, event_id=None):
         event = dict(id=event_id or str(uuid.uuid4()), occurredAt=when or dt.datetime.now(dt.timezone.utc).isoformat(),
-                     category="browser", source="managed-browser", action="active-domain", result="observed",
+                     category="browser", source="managed-browser", action="page-opened", result="observed",
                      account="client-claimed-logon", session="client-claimed-session", subjectDeviceId=second,
-                     configuredAccount="client-claimed-assignment", context={"domain": "support.example.test"})
+                     configuredAccount="client-claimed-assignment", context={"pageUrl": "https://support.example.test/synthetic-test"})
         response = call("POST", "/device/events", key=token, data={"events": [event]})
         expect(response["duplicates" if event_id else "accepted"] == 1, "browser event fixture stored or deduplicated")
         return event["id"]
@@ -473,6 +479,8 @@ def verify_browser_binding(call):
                                                                  "subjectAttribution")), "unbound events stay unbound")
     expect(all(row["account"] is None and row["session"] is None for row in delivered.values()),
            "browser-reported account or session never supplies observed identity")
+    expect(all(row["context"] == {"pageUrl": "https://support.example.test/synthetic-test"} for row in delivered.values()),
+           "browser telemetry keeps only the page URL")
     one = delivered[first_event]
     expect(one["deviceId"] == source_id and one["deliveryHostname"] == "Managed browser binding test" and
            one["subjectDeviceId"] == first and one["eventHostname"] == "browser-subject-a" and
@@ -501,6 +509,21 @@ def verify_browser_binding(call):
     expect(row["Компьютер события"] == "browser-subject-a" and row["Источник доставки"] == "Managed browser binding test" and
            row["Учётная запись"] == "" and row["Назначенная учётная запись"] == configured,
            "case report does not present configured attribution as a confirmed logon")
+    request = dict(id=str(uuid.uuid4()), occurredAt=dt.datetime.now(dt.timezone.utc).isoformat(), category="browser",
+                   source="managed-browser", action="request-completed", result="failure",
+                   context={"requestUrl": "https://support.example.test/synthetic-test", "requestStatus": "404",
+                            "requestType": "main_frame", "requestMethod": "GET"})
+    invalid = dict(request, id=str(uuid.uuid4()), result="success")
+    invalid_url = dict(request, id=str(uuid.uuid4()), context=dict(request["context"], requestUrl="not-a-url"))
+    response = call("POST", "/device/events", key=token, data={"events": [request, invalid, invalid_url]})
+    expect(response == {"accepted": 1, "discarded": 2, "duplicates": 0}, "request requires a URL and a matching result")
+    rows = call("GET", params("/events", deviceId=source_id), actor="analyst")
+    event = next(row for row in rows if row["id"] == request["id"])
+    expect(event["context"] == request["context"], "browser request metadata is preserved")
+    screenshot = f"/screenshots/{uuid.uuid4()}"
+    call("GET", params(screenshot, caseId=case["id"]), actor="analyst", status=403)
+    call("GET", screenshot, actor="owner", status=404)
+    call("GET", params(screenshot, caseId=case["id"]), actor="owner", status=404)
 
 
 def verify_exchange_tracking(call, config, directory, corporate_key):

@@ -41,6 +41,8 @@ internal static class ContentRules
             throw new RequestError("Блокировка доступна для передачи через документный шлюз.");
         if (category != DocumentGateway.Category && additional.Prepend(first).Any(c => c.Field == "documentText"))
             throw new RequestError("Текст документа доступен только в правилах документного шлюза.");
+        if (category != "keyboard" && additional.Prepend(first).Any(c => c.Field == "keyboardText"))
+            throw new RequestError("Введённый текст доступен только в правилах категории «Ввод с клавиатуры».");
         if (category == DocumentGateway.Category && additional.Prepend(first).Any(c => c.Field == "result"))
             throw new RequestError("Правило шлюза применяется до того, как известен результат доставки.");
         if (category == DocumentGateway.Category && additional.Prepend(first).Any(c => c.Field == "sha256" &&
@@ -104,7 +106,8 @@ internal static class ContentRules
     private static Condition Validate(Condition input)
     {
         var field = Store.Require(input.Field, "Поле правила", 64);
-        if (field is not ("action" or "result" or "source" or "account" or "documentText") && !Devices.IsMetadata(field))
+        if (field is not ("action" or "result" or "source" or "account" or "documentText" or "keyboardText") &&
+            !Devices.IsMetadata(field))
             throw new RequestError("Укажите поддерживаемое поле правила.");
         var mode = Store.EnumValue(input.Mode, "Сравнение", "equals", "contains", "regex", "dictionary");
         var pattern = mode == "dictionary"

@@ -10,7 +10,8 @@ internal static partial class Devices
 {
     internal static readonly string[] Categories =
         ["session", "application", "process", "powershell", "administration", "diagnostic", "browser", "directory",
-         "corporate", "security", "test-screenshot", "usb", "print", DocumentGateway.Category, SoftwareInventory.Category, HardwareInventory.Category];
+         "corporate", "security", "test-screenshot", "usb", "print", "keyboard", "screen",
+         DocumentGateway.Category, SoftwareInventory.Category, HardwareInventory.Category];
     private static readonly HashSet<string> MetadataKeys = new(StringComparer.Ordinal)
     {
         "eventId", "recordId", "provider", "channel", "logonType", "processName", "application", "idleMs",
@@ -20,7 +21,7 @@ internal static partial class Devices
         "groupSid", "memberSid", "sha256", "width", "height", "originHost", "runspaceId", "exchangeScope", "windowTitle",
         "targetSid", "activityState", "realmId", "actorRealmId", "documentMedia", "documentBytes",
         "wtsSessionId", "auditChange", "directoryAttribute", "scopeId", "relativePath", "accessMask",
-        "printJobId", "printer", "pages", "commandName"
+        "printJobId", "printer", "pages", "commandName", "requestStatus", "screenshotId"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -33,6 +34,7 @@ internal static partial class Devices
         api.MapPost("/device/heartbeat", Heartbeat);
         api.MapPost("/device/events", Ingest);
         DocumentGateway.Map(api);
+        ScreenCapture.Map(api);
         HardwareInventory.Map(api);
         FleetGroups.Map(api);
         api.MapGet("/devices", List).RequireAuthorization("manage");
@@ -197,7 +199,7 @@ internal static partial class Devices
     {
         var name = Store.Require(input.Name, "Имя источника", 128);
         var kind = Store.EnumValue(input.Kind, "Тип источника", "browser", "wef", "directory", "corporate", "security",
-            "exchange", "keycloak", DocumentGateway.Source);
+            "exchange", "keycloak", DocumentGateway.Source, DocumentGateway.MailSource);
         var exchangeScope = kind == "exchange" ? Store.Require(input.ExchangeScope, "Код области Exchange", 48) : "";
         if (kind == "exchange" && !ExchangeScope().IsMatch(exchangeScope))
             throw new RequestError("Используйте строчные латинские буквы, цифры, точку, дефис или подчёркивание в коде области.");
@@ -313,7 +315,8 @@ internal static partial class Devices
             var allowedBySource = sourceKind switch
             {
                 "windows" => category is "session" or "application" or "process" or "powershell" or
-                    "administration" or "diagnostic" or "test-screenshot" or "file" or "usb" or "print",
+                    "administration" or "diagnostic" or "test-screenshot" or "file" or "usb" or "print"
+                    or "keyboard" or "screen",
                 "wef" => category is "session" or "process" or "powershell" or "administration" or "directory" or "security",
                 "exchange" or "keycloak" => category == "corporate",
                 DocumentGateway.Source => false,
@@ -324,7 +327,11 @@ internal static partial class Devices
                 discarded++;
                 continue;
             }
-            var fields = ReadContext(entry.Context, contentFields);
+            var keyboard = sourceKind == "windows" && category == "keyboard" &&
+                entry.Source == "windows-keyboard" && entry.Action == "keys-recorded";
+            var browser = sourceKind == "browser";
+            var request = browser && entry.Source == "managed-browser" && entry.Action == "request-completed";
+            var fields = ReadContext(entry.Context, contentFields, keyboard, browser, request);
             var app = fields.GetValueOrDefault("application") ?? fields.GetValueOrDefault("processName");
             if (category is "application" or "process" && (app is null || !apps.Contains(app)))
             {
@@ -348,6 +355,15 @@ internal static partial class Devices
                      title.GetString() == app.ToLowerInvariant() + "|" + caption)))
                 fields.Remove("windowTitle");
             var result = Store.Require(entry.Result, "Результат", 120, 0);
+            if (browser && (action is not ("page-opened" or "request-completed") ||
+                    (action == "page-opened" && fields.GetValueOrDefault("pageUrl") is not { Length: > 0 and <= 2048 }) ||
+                    (action == "request-completed" && (fields.GetValueOrDefault("requestUrl") is not { Length: > 0 and <= 2048 } ||
+                        fields.GetValueOrDefault("requestStatus") is not { Length: > 0 and <= 8 } status ||
+                        result != (status.Length == 3 && status[0] < '4' ? "success" : "failure")))))
+            {
+                discarded++;
+                continue;
+            }
             if (source == "windows-print" || category == "print" || action == "print-job-completed")
             {
                 if (!ValidateWindowsPrint(sourceKind, category, source, action, result, account, session, fields,
@@ -504,6 +520,25 @@ internal static partial class Devices
     private static bool ValidateWindowsOperation(string category, string source, string action, string result, string account,
         string session, Dictionary<string, string> fields)
     {
+        if (category == "keyboard" || action == "keys-recorded")
+        {
+            if ((category, source, action, result) != ("keyboard", "windows-keyboard", "keys-recorded", "observed") ||
+                !ValidSid(account) || session.Length > 96 || fields.GetValueOrDefault("application") is not { Length: > 0 and <= 100 } ||
+                fields.GetValueOrDefault("keyboardText") is not { Length: > 0 and <= 4096 } ||
+                fields.Keys.Any(key => key is not ("application" or "keyboardText")))
+                return false;
+            return true;
+        }
+        if (category == "screen" || action == "screen-captured")
+        {
+            if ((category, source, action, result) != ("screen", "windows-screen", "screen-captured", "observed") ||
+                !ValidSid(account) || session.Length > 96 || !NormalizeGuid(fields, "screenshotId") ||
+                fields.GetValueOrDefault("sha256") is not { Length: 64 } || !Positive(fields.GetValueOrDefault("width")) ||
+                !Positive(fields.GetValueOrDefault("height")) ||
+                fields.Keys.Any(key => key is not ("screenshotId" or "sha256" or "width" or "height")))
+                return false;
+            return true;
+        }
         var eventId = fields.GetValueOrDefault("eventId");
         var nativeSession = eventId switch
         {
@@ -661,9 +696,13 @@ internal static partial class Devices
             foreach (var key in input.Keys.Where(key => !allowed.Contains(key)).ToArray())
                 input.Remove(key);
         }
+
+        static bool Positive(string? field) =>
+            uint.TryParse(field, NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number > 0;
     }
 
-    private static Dictionary<string, string> ReadContext(JsonElement context, HashSet<string> contentFields)
+    private static Dictionary<string, string> ReadContext(JsonElement context, HashSet<string> contentFields,
+        bool keyboard, bool browser, bool request)
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         if (context.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
@@ -672,6 +711,32 @@ internal static partial class Devices
             throw new RequestError("Контекст должен быть небольшим объектом.");
         foreach (var item in context.EnumerateObject())
         {
+            if (browser && item.Name is not ("pageUrl" or "requestUrl" or "requestStatus" or "requestType" or
+                "requestMethod" or "requestError"))
+                continue;
+            if (item.Name == "keyboardText")
+            {
+                if (keyboard && item.Value.ValueKind == JsonValueKind.String &&
+                    item.Value.GetString() is { Length: > 0 and <= 4096 } typed &&
+                    !typed.Any(character => char.IsControl(character) && character is not ('\n' or '\r' or '\t')))
+                    values[item.Name] = typed;
+                continue;
+            }
+            if (browser && item.Name is ("pageUrl" or "requestUrl"))
+            {
+                if (item.Value.ValueKind == JsonValueKind.String &&
+                    item.Value.GetString() is { Length: > 0 and <= 2048 } address && !address.Any(char.IsControl) &&
+                    Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme is ("https" or "http" or "wss" or "ws"))
+                    values[item.Name] = address;
+                continue;
+            }
+            if (browser && item.Name is ("requestStatus" or "requestType" or "requestMethod" or "requestError"))
+            {
+                if (item.Value.ValueKind == JsonValueKind.String && item.Value.GetString() is { Length: > 0 } detail &&
+                    detail.Length <= (item.Name == "requestError" ? 128 : 32) && !detail.Any(char.IsControl))
+                    values[item.Name] = detail;
+                continue;
+            }
             if (item.Name == "windowTitle")
             {
                 if (item.Value.ValueKind == JsonValueKind.String &&
@@ -718,19 +783,34 @@ internal static partial class Devices
                 Encoding.UTF8.GetString(secrets.Unprotect(rows.GetFieldValue<byte[]>(12), $"event:{id}"));
             using var json = JsonDocument.Parse(context);
             var hostname = rows.GetString(2);
-            var fields = json.RootElement.Clone();
+            var category = rows.GetString(5);
+            var source = rows.GetString(6);
             var kind = rows.GetString(14);
+            var fields = MinimizeContext(json.RootElement, kind == "windows" && category == "keyboard" &&
+                source == "windows-keyboard" && rows.GetString(9) == "keys-recorded").Clone();
             var deviceId = rows.GetGuid(1);
             var browserBound = kind == "browser" && !rows.IsDBNull(15);
             var subjectDevice = kind == "windows" ? deviceId : browserBound ? rows.GetGuid(15) : (Guid?)null;
             var eventHostname = browserBound ? NullableString(rows, 17) : EventHostname(kind, hostname, fields);
             events.Add(new AuditEvent(id, deviceId, hostname, rows.GetDateTime(3), rows.GetDateTime(4),
-                rows.GetString(5), rows.GetString(6), kind == "browser" ? null : NullableString(rows, 7),
+                category, source, kind == "browser" ? null : NullableString(rows, 7),
                 kind == "browser" ? null : NullableString(rows, 8), rows.GetString(9), NullableString(rows, 10),
                 fields, rows.GetString(13), eventHostname, subjectDevice, browserBound ? NullableString(rows, 16) : null,
                 browserBound ? BrowserBindingAttribution : null));
         }
         return events;
+    }
+
+    internal static JsonElement MinimizeContext(JsonElement context, bool includeKeyboard = false)
+    {
+        if (context.ValueKind != JsonValueKind.Object ||
+            !(context.TryGetProperty("pagePath", out _) || context.TryGetProperty("pageTitle", out _) ||
+              context.TryGetProperty("requestPath", out _) || !includeKeyboard && context.TryGetProperty("keyboardText", out _)))
+            return context;
+        return JsonSerializer.SerializeToElement(context.EnumerateObject()
+            .Where(item => item.Name is not ("pagePath" or "pageTitle" or "requestPath") &&
+                (includeKeyboard || item.Name != "keyboardText"))
+            .ToDictionary(item => item.Name, item => item.Value, StringComparer.Ordinal));
     }
 
     internal static (DateTime, DateTime) Period(DateTimeOffset? from, DateTimeOffset? to)
@@ -817,9 +897,13 @@ internal static partial class Devices
             (NextcloudActivity.Source, "file-changed") => "Изменение файла в Nextcloud",
             (NextcloudActivity.Source, "file-deleted") => "Удаление файла в Nextcloud",
             (NextcloudActivity.Source, "file-restored") => "Восстановление файла в Nextcloud",
-            ("managed-browser", "active-domain") => "Разрешённый домен во вкладке",
+            ("managed-browser", "page-opened") => "Открыта страница браузера",
             (DocumentGateway.Source, "document-submitted") => "Проверка документа перед отправкой",
             (DocumentGateway.Source, "document-transferred") => "Документ принят хранилищем",
+            (DocumentGateway.MailSource, "mail-attachment-checked") => "Проверка вложения Postfix",
+            ("windows-keyboard", "keys-recorded") => "Записан ввод с клавиатуры",
+            ("windows-screen", "screen-captured") => "Сделан снимок экрана",
+            ("managed-browser", "request-completed") => "Завершён запрос браузера",
             ("approved-receipt-winforms", "request-approved") => "Согласование заявки",
             _ => Action
         };
@@ -830,6 +914,11 @@ internal static partial class Devices
             (DocumentGateway.Source, "unscannable") => "Передача остановлена, документ не прошёл анализ",
             (DocumentGateway.Source, "pending") => "Документ разрешён к отправке",
             (DocumentGateway.Source, "transferred") => "Доставка подтверждена",
+            (DocumentGateway.MailSource, "allowed") => "Вложение разрешено",
+            (DocumentGateway.MailSource, "blocked") => "Передача вложения предотвращена",
+            (DocumentGateway.MailSource, "unscannable") => "Вложение не прошло анализ",
+            ("windows-keyboard", "observed") => "Ввод записан",
+            ("windows-screen", "observed") => "Снимок получен",
             ("windows-security" or "windows-event-forwarding" or "keycloak-admin", "success") => "Успех по аудиту",
             ("windows-security" or "keycloak-admin", "failure") => "Отказ по аудиту",
             ("windows-powershell" or "powershell-7", "completed") => "Вызов завершён",

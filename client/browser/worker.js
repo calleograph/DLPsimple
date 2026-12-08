@@ -1,135 +1,199 @@
-import { navigationHost } from './domain.mjs';
-
-const scheduled = [];
-let syncing = Promise.resolve();
-let state = 'Не настроено';
-let settings;
-let recent;
-let live;
 const api = chrome;
+const freshness = 60_000;
+const scheduled = [];
+let settings;
+let epoch = 0;
+let checkedAt = -Infinity;
+let policyVersion;
+let active = false;
+let running = false;
+let checking = false;
+let refreshPending = false;
+let pendingRequest;
 
 async function configuration() {
-  const values = await api.storage.managed.get(['serverUrl', 'deviceToken', 'domains']);
-  if (!values.serverUrl || !/^[a-f0-9]{64}$/u.test(values.deviceToken ?? '') ||
-      !Array.isArray(values.domains) || values.domains.length < 1 || values.domains.length > 200 ||
-      !values.domains.every(value => typeof value === 'string' &&
-        /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/iu.test(value))) return null;
-  const origin = new URL(values.serverUrl);
-  const permissions = api.runtime.getManifest().host_permissions;
-  if (origin.protocol !== 'https:' || origin.username || origin.password ||
-      origin.pathname !== '/' || origin.search || origin.hash ||
-      !permissions.includes(`https://${origin.hostname}/*`)) return null;
-  return { endpoint: origin.origin, token: values.deviceToken, domains: values.domains };
+  const values = await api.storage.managed.get(['serverUrl', 'deviceToken']);
+  if (typeof values.serverUrl !== 'string' || typeof values.deviceToken !== 'string' ||
+      !/^[a-f0-9]{64}$/u.test(values.deviceToken)) return undefined;
+  let origin;
+  try { origin = new URL(values.serverUrl); }
+  catch { return undefined; }
+  if (origin.protocol !== 'https:' || origin.username || origin.password || origin.pathname !== '/' ||
+      origin.search || origin.hash) return undefined;
+  const permissions = api.runtime.getManifest().host_permissions ?? [];
+  if (!permissions.includes('<all_urls>') && !permissions.includes(`https://${origin.hostname}/*`)) return undefined;
+  return { endpoint: origin.origin, token: values.deviceToken };
 }
 
-async function request(path, body) {
-  const response = await fetch(`${settings.endpoint}/api/v1/device/${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: {
-      Authorization: `Bearer ${settings.token}`,
-      ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    redirect: 'error',
-    credentials: 'omit',
-    signal: AbortSignal.timeout(6000),
-    cache: 'no-store'
-  });
-  if (!response.ok) throw new Error('DLPsimple rejected the request');
-  return response.status === 204 ? undefined : response.json();
-}
-
-async function publishState(next, active) {
-  state = next;
-  await api.action.setBadgeText({ text: active ? 'ИБ' : '' });
-  await api.action.setTitle({ title: `DLPsimple — ${state}` });
-  await api.storage.session.set({ status: state, server: settings?.endpoint ?? '' });
-}
-
-async function send() {
+async function request(config, path, body) {
+  const controller = new AbortController();
+  pendingRequest = controller;
+  const timeout = setTimeout(() => controller.abort(), 6000);
   try {
-    const configured = await configuration();
-    if (!configured) {
-      settings = undefined;
-      live = undefined;
-      scheduled.length = 0;
-      await publishState('Не настроено', false);
-      return;
-    }
-    settings = configured;
-    const policy = await request('policy');
-    const active = policy.enabled && policy.categories?.includes('browser');
-    live = active ? { endpoint: settings.endpoint, token: settings.token, checkedAt: Date.now() } : undefined;
-    await publishState(active ? 'Аудит разрешённых доменов включён' : 'Сбор отключён политикой', active);
-    if (!active) scheduled.length = 0;
-    while (active && scheduled.length > 0) {
-      const events = scheduled.filter(event => settings.domains.some(host =>
-        host.toLowerCase() === event.context.domain)).slice(0, 25);
-      if (!events.length) {
-        scheduled.length = 0;
-        break;
-      }
-      await request('events', { events });
-      scheduled.splice(0, scheduled.length, ...scheduled.filter(event => !events.includes(event) &&
-        settings.domains.some(host => host.toLowerCase() === event.context.domain)));
-    }
-    await request('heartbeat', {
-      version: api.runtime.getManifest().version, policyVersion: policy.version, queueDepth: scheduled.length,
-      error: '', sourceStatus: { browser: active ? 'ready' : 'disabled' }
+    const response = await fetch(`${config.endpoint}/api/v1/device/${path}`, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: {
+        Authorization: `Bearer ${config.token}`,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' })
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error', credentials: 'omit', signal: controller.signal, cache: 'no-store'
     });
-  } catch {
-    // Drop browser metadata when policy cannot be checked. Never spool page activity to disk.
-    scheduled.length = 0;
-    live = undefined;
-    await publishState('Сервер аудита недоступен', false);
+    if (!response.ok) throw new Error('DLPsimple rejected the request');
+    if (response.status !== 204) return await response.json();
+  } finally {
+    clearTimeout(timeout);
+    pendingRequest = undefined;
+  }
+}
+
+async function publishState(status, enabled) {
+  await api.action.setBadgeText({ text: enabled ? 'ИБ' : '' });
+  await api.action.setTitle({ title: `DLPsimple — ${status}` });
+  await api.storage.session.set({ status, server: settings?.endpoint ?? '' });
+}
+
+function clearEvents() {
+  scheduled.length = 0;
+}
+
+async function checkPolicy(generation) {
+  const config = await configuration();
+  if (generation !== epoch) return;
+  if (!config || settings?.endpoint !== config.endpoint || settings.token !== config.token) {
+    settings = config;
+    active = false;
+    policyVersion = undefined;
+    clearEvents();
+  }
+  if (!settings) {
+    checkedAt = Date.now();
+    await publishState('Не настроено', false);
+    return;
+  }
+  const policy = await request(settings, 'policy');
+  if (generation !== epoch) return;
+  if (!Number.isSafeInteger(policy?.version) || !Array.isArray(policy.categories)) throw new Error('Invalid policy');
+  const enabled = policy.enabled === true && policy.categories.includes('browser');
+  if (!enabled || policyVersion !== policy.version || enabled !== active) {
+    settings = config;
+    clearEvents();
+  }
+  active = enabled;
+  policyVersion = policy.version;
+  checkedAt = Date.now();
+  await publishState(active ? 'Аудит браузера включён' : 'Сбор отключён политикой', active);
+  if (generation !== epoch) return;
+  await request(settings, 'heartbeat', {
+    version: api.runtime.getManifest().version, policyVersion, queueDepth: scheduled.length,
+    error: '', sourceStatus: { browser: active ? 'ready' : 'disabled' }
+  });
+}
+
+async function drain() {
+  while (refreshPending || scheduled.length) {
+    const generation = epoch;
+    try {
+      if (refreshPending || Date.now() - checkedAt >= freshness) {
+        refreshPending = false;
+        checking = true;
+        try { await checkPolicy(generation); }
+        finally { checking = false; }
+      } else if (active) {
+        await request(settings, 'events', { events: scheduled.splice(0, 25) });
+      } else clearEvents();
+    } catch {
+      if (generation !== epoch) continue;
+      // An unavailable policy disables capture and clears the memory queue.
+      active = false;
+      checkedAt = Date.now();
+      clearEvents();
+      await publishState('Сервер аудита недоступен', false).catch(() => {});
+    }
   }
 }
 
 function sync() {
-  syncing = syncing.then(send, send);
+  if (running) return;
+  running = true;
+  void drain().finally(() => {
+    running = false;
+    if (refreshPending || scheduled.length) sync();
+  });
 }
 
-async function observe(url, tabId) {
-  try {
-    const configured = await configuration();
-    if (!configured) return;
-    if (!live || configured.endpoint !== live.endpoint || configured.token !== live.token ||
-        Date.now() - live.checkedAt > 60_000) {
-      sync();
-      return;
-    }
-    const tab = await api.tabs.get(tabId);
-    if (!tab.active || tab.incognito || tab.discarded) return;
-    const host = navigationHost(url, configured.domains);
-    if (host === null || (recent?.tab === tabId && recent.host === host && Date.now() - recent.time < 1500)) return;
-    recent = { tab: tabId, host, time: Date.now() };
-    if (scheduled.length >= 100) scheduled.shift();
-    scheduled.push({
-      id: crypto.randomUUID(), occurredAt: new Date().toISOString(), category: 'browser',
-      source: 'managed-browser', account: null, session: null, action: 'active-domain', result: 'observed',
-      context: { domain: host }
-    });
+function refresh() {
+  if (!checking) {
+    refreshPending = true;
     sync();
-  } catch {
-    // Browser can close or move a tab before its event is processed.
   }
+}
+
+function collectionSettings() {
+  if (Date.now() - checkedAt >= freshness) {
+    refresh();
+    return undefined;
+  }
+  return active ? settings : undefined;
+}
+
+function recordPage(url) {
+  const config = collectionSettings();
+  if (!config) return;
+  if (scheduled.length >= 100) scheduled.shift();
+  scheduled.push({
+    id: crypto.randomUUID(), occurredAt: new Date().toISOString(), category: 'browser',
+    source: 'managed-browser', account: null, session: null, action: 'page-opened', result: 'observed',
+    context: { pageUrl: url }
+  });
+  sync();
+}
+
+function recordRequest(details, failed = false) {
+  const config = collectionSettings();
+  if (!config) return;
+  let parsed;
+  try { parsed = new URL(details.url); }
+  catch { return; }
+  // The extension's own telemetry must not create a self-sustaining event loop.
+  if (parsed.origin === config.endpoint && parsed.pathname.startsWith('/api/v1/device/')) return;
+  if (scheduled.length >= 100) scheduled.shift();
+  const status = failed ? 'error' : String(details.statusCode ?? 'unknown');
+  scheduled.push({
+    id: crypto.randomUUID(), occurredAt: new Date().toISOString(), category: 'browser',
+    source: 'managed-browser', account: null, session: null, action: 'request-completed',
+    result: failed || details.statusCode >= 400 ? 'failure' : 'success',
+    context: {
+      requestUrl: details.url, requestStatus: status, requestType: details.type, requestMethod: details.method,
+      ...(failed ? { requestError: details.error } : {})
+    }
+  });
+  sync();
 }
 
 api.webNavigation.onCommitted.addListener(details => {
-  if (details.frameId === 0 && details.documentLifecycle === 'active') void observe(details.url, details.tabId);
+  if (details.frameId === 0 && details.documentLifecycle === 'active') recordPage(details.url);
 });
-api.tabs.onActivated.addListener(async details => {
-  try {
-    const tab = await api.tabs.get(details.tabId);
-    if (tab.url) await observe(tab.url, details.tabId);
-  } catch {
-    // No corresponding tab remains.
-  }
+api.webNavigation.onHistoryStateUpdated.addListener(details => {
+  if (details.frameId === 0 && details.documentLifecycle === 'active') recordPage(details.url);
 });
-api.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'DLPsimple') sync(); });
-api.storage.onChanged.addListener((_entries, area) => { if (area === 'managed') sync(); });
-api.runtime.onStartup.addListener(sync);
+api.webRequest.onCompleted.addListener(details => recordRequest(details), { urls: ['<all_urls>'] });
+api.webRequest.onErrorOccurred.addListener(details => recordRequest(details, true), { urls: ['<all_urls>'] });
+api.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'DLPsimple') refresh(); });
+api.storage.onChanged.addListener((entries, area) => {
+  if (area !== 'managed' || !['serverUrl', 'deviceToken'].some(key => Object.hasOwn(entries, key))) return;
+  epoch++;
+  active = false;
+  checkedAt = -Infinity;
+  settings = undefined;
+  policyVersion = undefined;
+  clearEvents();
+  pendingRequest?.abort();
+  refreshPending = true;
+  sync();
+});
+api.runtime.onStartup.addListener(refresh);
 api.runtime.onInstalled.addListener(() => {
   void api.alarms.create('DLPsimple', { periodInMinutes: 1 });
-  sync();
+  refresh();
 });

@@ -8,6 +8,7 @@ export const commonCategories = {
   administration: 'Администрирование', diagnostic: 'Диагностика', browser: 'Браузер', directory: 'Каталог',
   corporate: 'Корпоративный источник', security: 'Безопасность', 'test-screenshot': 'Тестовый снимок',
   file: 'Файлы и передача', print: 'Печать Windows', usb: 'USB-накопители',
+  keyboard: 'Ввод с клавиатуры', screen: 'Снимки экрана',
 };
 const policyCategories = { ...commonCategories, 'software-inventory': 'Установленные приложения Windows',
   'hardware-inventory': 'Оборудование Windows' };
@@ -16,9 +17,10 @@ const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журн�
   exchange: 'Exchange Server',
   keycloak: 'Keycloak',
   'document-gateway': 'Документный шлюз', 'windows-print': 'Журнал печати Windows',
+  'windows-keyboard': 'Ввод с клавиатуры Windows', 'windows-screen': 'Снимки экрана Windows',
   'windows-file-audit': 'Доступ к файлам Windows', 'windows-usb-audit': 'USB-накопители Windows',
   'nextcloud-talk': 'Сообщения Nextcloud Talk', 'nextcloud-files-search': 'Поиск Nextcloud Files',
-  'postfix-delivery': 'Доставка почты Postfix',
+  'postfix-delivery': 'Доставка почты Postfix', 'postfix-milter': 'Проверка вложений Postfix',
   security: 'Система безопасности' };
 
 export const categoryName = (value) => policyCategories[value] || val(value);
@@ -34,7 +36,7 @@ export function deviceGroupForm(item, refresh) {
   });
 }
 
-function eventDetail(event, { caseId, forSubject } = {}) {
+function eventDetail(event, { caseId, forSubject, canReadScreenshots } = {}) {
   const copied = h('small', { role: 'status' });
   const device = event.subjectDeviceId ? { subjectDeviceId: event.subjectDeviceId } : { deviceId: event.deviceId };
   const materials = caseId && list(event.materials).map(item => {
@@ -66,6 +68,8 @@ function eventDetail(event, { caseId, forSubject } = {}) {
       link('Пользователь на этом ПК', forSubject({ ...device, account: event.account }), { tone: 'quiet' })),
   (materials?.length || event.moreMaterials) && h('section', { class: 'context' }, h('h3', {}, 'Материалы дела'),
     h('ul', { class: 'event-materials' }, materials), event.moreMaterials && h('a', { href: `#cases/${id(caseId)}` }, 'Открыть все материалы дела')),
+  canReadScreenshots && caseId && event.context?.screenshotId && h('div', { class: 'actions' },
+    link('Открыть снимок экрана', apiPath(`/screenshots/${id(event.context.screenshotId)}?caseId=${id(caseId)}`), { symbol: 'images' })),
   event.context && h('section', { class: 'context' }, h('h3', {}, 'Контекст'), metadata(event.context))];
 }
 
@@ -129,7 +133,7 @@ export async function overview(main, { canInvestigate, canManage, refresh }) {
     h('div', { class: 'stack' }, panel('Быстрый доступ', shortcuts), canInvestigate && panel('Версия сервера', h('div', { class: 'panel-body' }, details)))));
 }
 
-export async function events(main, { key }) {
+export async function events(main, { key, session }) {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
   const caseId = params.get('caseId');
   const subject = { deviceId: params.get('deviceId'), subjectDeviceId: params.get('subjectDeviceId'),
@@ -263,7 +267,7 @@ export async function events(main, { key }) {
       button('Снять фильтр дня', { tone: 'quiet', onclick: () => { ++generation; selected = null; render(); modes.querySelector('input:checked').focus(); } }));
     count.textContent = current?.loading ? 'Загрузка событий' : current ? `${number(items.length)} на странице` : 'Выберите день';
     const note = h('p', { class: 'chronology-note' }, `Время событий · ${zone}`);
-    const options = { caseId, forSubject };
+    const options = { caseId, forSubject, canReadScreenshots: session?.role === 'owner' };
     const display = !current ? null : current.error ? errorMessage(current.error)
       : current.loading ? h('p', { class: 'loading', role: 'status' }, 'Загрузка событий…')
       : mode === 'timeline' ? timelineView(items, categoryName, item => eventDescription(item, options)) : eventsTable(items, options);
@@ -482,7 +486,8 @@ const sourceLabels = {
   'windows-print': eventOrigins['windows-print'],
   'windows-powershell': 'Windows PowerShell', 'powershell-7': 'PowerShell 7', 'windows-events': 'Прочие события Windows',
   browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности', exchange: 'Exchange', keycloak: 'Keycloak Admin Events',
-  'document-gateway': 'Документный шлюз S3',
+  'document-gateway': 'Документный шлюз S3', 'postfix-milter': 'Проверка вложений Postfix',
+  'windows-keyboard': 'Ввод с клавиатуры Windows', 'windows-screen': 'Снимки экрана Windows',
 };
 const sourceStates = {
   disabled: 'Выключено у источника', ready: 'Доступен по последней проверке', 'access-denied': 'Нет доступа к журналу',

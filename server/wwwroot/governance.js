@@ -7,7 +7,8 @@ import { incidentDelivery } from './integration-actions.js';
 
 const sourceTypes = { browser: 'Браузер', wef: 'Windows Event Forwarding', directory: 'Каталог',
   corporate: 'Корпоративная система', security: 'Система информационной безопасности', exchange: 'Exchange Server',
-  keycloak: 'Keycloak Admin Events', 'document-gateway': 'Документный шлюз S3' };
+  keycloak: 'Keycloak Admin Events', 'document-gateway': 'Документный шлюз S3',
+  'postfix-milter': 'Проверка вложений Postfix' };
 const supportedFields = {
   action: 'Действие', result: 'Результат', source: 'Источник', account: 'Учётная запись', provider: 'Поставщик событий',
   channel: 'Канал', domain: 'Домен', application: 'Имя приложения', processName: 'Имя процесса',
@@ -17,6 +18,9 @@ const supportedFields = {
   messageText: 'Текст корпоративного сообщения', searchQuery: 'Поисковый запрос корпоративного источника',
   commandText: 'Текст команды корпоративного источника',
   documentText: 'Извлечённый текст документа', documentMedia: 'Тип документа', documentBytes: 'Размер документа в байтах',
+  keyboardText: 'Введённый текст', screenshotId: 'Идентификатор снимка экрана',
+  pageUrl: 'Адрес страницы', requestUrl: 'Адрес запроса', requestStatus: 'Код или состояние запроса',
+  requestType: 'Тип ресурса', requestMethod: 'Метод запроса', requestError: 'Ошибка запроса',
 };
 const modes = { equals: 'Точное совпадение', contains: 'Содержит', regex: 'Регулярное выражение', dictionary: 'Словарь' };
 const statuses = { new: 'Новый', review: 'На рассмотрении', resolved: 'Решён' };
