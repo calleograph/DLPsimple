@@ -39,3 +39,7 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         run: dotnet run --project client/tests/ActivityWindows/DLPsimple.Client.ActivityWindows.csproj -c Release
+      - name: Observe two Windows apps and a sampling interruption
+        timeout-minutes: 4
+        shell: pwsh
+        run: dotnet run --project client/tests/ActivityWindows/DLPsimple.Client.ActivityWindows.csproj -c Release -- --extended

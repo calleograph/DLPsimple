@@ -57,6 +57,31 @@ public static class WindowsEvents
             source = "windows-security";
             switch (eventId)
             {
+                case 4624 or 4634 or 4647 or 4800 or 4801 when policy.Allows("session"):
+                    account = Sid(Read("TargetUserSid"));
+                    session = LogonId(Read("TargetLogonId"));
+                    if (account is null || session is null || !auditSuccess || auditFailure)
+                        return null;
+
+                    category = "session";
+                    action = eventId switch
+                    {
+                        4624 => "interactive-logon",
+                        4634 => "interactive-logoff",
+                        4647 => "user-initiated-logoff",
+                        4800 => "workstation-locked",
+                        _ => "workstation-unlocked"
+                    };
+                    if (eventId is 4624 or 4634)
+                    {
+                        if (Read("LogonType") is not ("2" or "10" or "11" or "12") || session == "0x0")
+                            return null;
+                        context["logonType"] = Read("LogonType")!;
+                    }
+                    if (eventId is 4800 or 4801)
+                        IncludeNumber(context, "wtsSessionId", Read("SessionId"));
+                    result = "success";
+                    break;
                 case 4688 or 4689 when policy.Allows("process"):
                     var starting = eventId == 4688;
                     var application = ApplicationName(Read(starting ? "NewProcessName" : "ProcessName"));
@@ -72,7 +97,29 @@ public static class WindowsEvents
                     else
                         IncludeNumber(context, "status", Read("Status"), hex: true);
                     break;
-                case 4720 or 4722 or 4724 or 4725 or 4726 when policy.Allows("administration"):
+                case 4719 when policy.Allows("administration"):
+                    if (account is null || session is null || !auditSuccess || auditFailure ||
+                        !Guid.TryParse(Read("SubcategoryGuid"), out var subcategory) || subcategory == Guid.Empty)
+                        return null;
+
+                    var changes = Read("AuditPolicyChanges")?.Split(',', StringSplitOptions.TrimEntries)
+                        .Select(value => value switch
+                        {
+                            "%%8448" => "success-removed",
+                            "%%8449" => "success-added",
+                            "%%8450" => "failure-removed",
+                            "%%8451" => "failure-added",
+                            _ => ""
+                        }).ToArray();
+                    if (changes is null || changes.Length is < 1 or > 2 || changes.Contains(""))
+                        return null;
+                    category = "administration";
+                    action = "audit-policy-changed";
+                    result = "success";
+                    context["objectId"] = subcategory.ToString("D");
+                    context["auditChange"] = string.Join(',', changes.Distinct());
+                    break;
+                case 4720 or 4722 or 4724 or 4725 or 4726 or 4738 when policy.Allows("administration"):
                     // Windows reports only successful changes, except 4724 which also records password-policy failures.
                     if (account is null || session is null || Sid(Read("TargetSid")) is not { } target ||
                         auditSuccess == auditFailure || (auditFailure && eventId != 4724))
@@ -85,6 +132,7 @@ public static class WindowsEvents
                         4722 => "account-enabled",
                         4724 => "account-password-reset-attempted",
                         4725 => "account-disabled",
+                        4738 => "account-modified",
                         _ => "account-deleted"
                     };
                     result = auditSuccess ? "success" : "failure";

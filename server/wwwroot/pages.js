@@ -1,5 +1,5 @@
 import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, icon, inputTime,
-  id, link, list, listDetails, metadata, mfaKey, mono, panel, pill, roleNames, safeDownload, table, title, val } from './ui.js';
+  id, link, list, listDetails, metadata, mfaKey, mono, panel, pill, roleNames, safeDownload, severityNames, table, title, val } from './ui.js';
 import { calendarView, dayBounds, monthStart, timelineView } from './chronology.js';
 import { subjectSearch, timelineHref } from './subject-search.js';
 
@@ -7,6 +7,7 @@ export const commonCategories = {
   session: 'Сессии Windows', application: 'Приложения', process: 'Процессы', powershell: 'PowerShell',
   administration: 'Администрирование', diagnostic: 'Диагностика', browser: 'Браузер', directory: 'Каталог',
   corporate: 'Корпоративный источник', security: 'Безопасность', 'test-screenshot': 'Тестовый снимок',
+  file: 'Файлы и передача',
 };
 const policyCategories = { ...commonCategories, 'software-inventory': 'Установленные приложения Windows',
   'hardware-inventory': 'Оборудование Windows' };
@@ -14,6 +15,7 @@ const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журн�
   wef: 'Коллектор WEF', windows: 'Агент Windows', directory: 'Каталог', corporate: 'Корпоративная система',
   exchange: 'Exchange Server',
   keycloak: 'Keycloak',
+  'document-gateway': 'Документный шлюз',
   security: 'Система безопасности' };
 
 export const categoryName = (value) => policyCategories[value] || val(value);
@@ -195,9 +197,11 @@ export async function events(main, { key }) {
   const workstation = subject.subjectDeviceId && !caseId && workstationDetails(subject.subjectDeviceId);
   const coverage = !caseId && (subject.subjectDeviceId || subject.deviceId)
     ? sourceCoverage(subject.subjectDeviceId || subject.deviceId) : null;
-  main.replaceChildren(...[head, scope, subjectPanel, coverage?.section, workstation,
+  const related = !caseId && hasSubject ? subjectEvidence(subject) : null;
+  main.replaceChildren(...[head, scope, subjectPanel, coverage?.section, related?.section, workstation,
     h('section', { class: 'surface filters', 'aria-label': 'Фильтры событий' }, controls),
-    panel('События', [h('div', { class: 'chronology-toolbar' }, modes), progress, rendered], count), activityPanel].filter(Boolean));
+    panel('События', [h('div', { class: 'chronology-toolbar' }, modes), progress, rendered], count),
+    activityPanel].filter(Boolean));
 
   function currentPeriod() {
     if (!state) return {};
@@ -236,8 +240,9 @@ export async function events(main, { key }) {
       change.setAttribute('aria-controls', subjectPanel.id);
       change.setAttribute('aria-expanded', String(!subjectPanel.hidden));
     }
-    const filters = { '': 'Все события', security: 'Безопасность', administration: 'Администрирование',
-      session: 'Сеансы Windows', application: 'Приложения', browser: 'Браузер' };
+    const filters = { '': 'Вся хронология', application: 'Приложения', process: 'Запуск и завершение процессов',
+      session: 'Сеансы Windows', browser: 'Корпоративные ресурсы', administration: 'Администрирование',
+      corporate: 'Информационные системы', file: 'Файлы и передача', security: 'Безопасность' };
     const current = state.values.category || '';
     const shortcuts = h('nav', { class: 'actions subject-shortcuts', 'aria-label': 'Разделы событий объекта' },
       Object.entries(filters).map(([category, name]) =>
@@ -344,6 +349,7 @@ export async function events(main, { key }) {
       showScope(items);
       render();
       coverage?.select(state);
+      related?.select(state);
       activity.replaceChildren();
       if (activityPanel.open) await loadActivity(state);
     } finally { if (request === generation) rendered.removeAttribute('aria-busy'); }
@@ -363,6 +369,49 @@ export async function events(main, { key }) {
   initial.from = localValue('from') ? params.get('from') : '';
   initial.to = localValue('to') ? params.get('to') : '';
   await loadEvents(initial);
+}
+
+function subjectEvidence(subject) {
+  const content = h('div', { class: 'stack', 'aria-live': 'polite' });
+  const section = disclosure('Инциденты, материалы и отчёты', content);
+  let state;
+  section.addEventListener('toggle', () => {
+    if (section.open && state && !content.hasChildNodes()) void load(state);
+  });
+  return { section, select(snapshot) {
+    state = snapshot;
+    content.replaceChildren();
+    if (section.open) void load(snapshot);
+  } };
+
+  async function load(snapshot) {
+    content.replaceChildren(h('p', { class: 'loading', role: 'status' }, 'Загрузка связанных материалов и инцидентов…'));
+    const range = { from: snapshot.from, to: snapshot.to };
+    const parameters = new URLSearchParams(Object.entries({ ...subject, ...range }).filter(([, value]) => value));
+    try {
+      const { cases, incidents } = await api(`/events/related?${parameters}`);
+      if (snapshot !== state) return;
+      content.replaceChildren(
+        table('Доступные расследования', ['Расследование', 'События', 'Снимки и отчёт'], list(cases).map(item => {
+          const casePath = `#cases/${id(item.id)}`;
+          const casePeriod = { from: new Date(Math.max(Date.parse(item.startsAt), Date.parse(range.from))).toISOString(),
+            to: new Date(Math.min(Date.parse(item.endsAt), Date.parse(range.to))).toISOString() };
+          const exportQuery = new URLSearchParams({ format: 'pdf', preset: 'management', ...casePeriod });
+          return [link(item.title, casePath, { tone: 'quiet' }), number(item.events),
+            h('div', { class: 'actions' },
+              item.snapshots > 0 && link(`Снимки · ${number(item.snapshots)}`,
+                timelineHref({ ...subject, ...range, caseId: item.id, material: 'png' }), { tone: 'quiet' }),
+              link('PDF расследования', apiPath(`/cases/${id(item.id)}/report?${exportQuery}`),
+                { download: true, tone: 'quiet' }))];
+        }), 'В ваших расследованиях за этот период нет связанных событий.', { stacked: true }),
+        table('Инциденты объекта', ['Время', 'Правило', 'Критичность', 'Переход'], list(incidents).map(item =>
+          [date(item.occurredAt), item.label, severityNames[item.severity] || val(item.severity),
+            link('К инциденту', `#incidents?eventId=${id(item.eventId)}`, { tone: 'quiet' })]),
+          'Для выбранного объекта и периода инциденты не зарегистрированы.', { stacked: true }));
+    } catch (error) {
+      if (snapshot === state) content.replaceChildren(errorMessage(error), button('Повторить запрос', { onclick: () => void load(snapshot) }));
+    }
+  }
 }
 
 function sourceCoverage(deviceId) {
@@ -422,9 +471,11 @@ function sourceCoverage(deviceId) {
 
 const sourceLabels = {
   session: 'Сеансы Windows', focus: 'Фокус приложений', 'windows-security': 'Процессы Windows Security',
+  'windows-session-audit': 'Сеансы Windows Security',
   'windows-administration': 'Администрирование Windows Security',
   'windows-powershell': 'Windows PowerShell', 'powershell-7': 'PowerShell 7', 'windows-events': 'Прочие события Windows',
   browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности', exchange: 'Exchange', keycloak: 'Keycloak Admin Events',
+  'document-gateway': 'Документный шлюз S3',
 };
 const sourceStates = {
   disabled: 'Выключено у источника', ready: 'Доступен по последней проверке', 'access-denied': 'Нет доступа к журналу',

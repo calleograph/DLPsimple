@@ -33,7 +33,7 @@ internal sealed class AdministrativeAuditSmoke
 
         if (entry.Category == "administration" && entry.Source == "windows-security")
         {
-            if (eventId is 4720 or 4722 or 4724 or 4725 or 4726)
+            if (eventId is 4720 or 4722 or 4724 or 4725 or 4726 or 4738)
             {
                 if (fields.Count != 3 || fields.GetValueOrDefault("targetSid") is not { } target || entry.Session is null)
                     return false;
@@ -41,6 +41,8 @@ internal sealed class AdministrativeAuditSmoke
                     (_, previous) => recordId > RecordId(previous) ? entry : previous);
                 return true;
             }
+            if (eventId == 4719)
+                return fields.Count == 4 && fields.ContainsKey("objectId") && fields.ContainsKey("auditChange");
             if (fields.Keys.Any(key => key is not ("eventId" or "recordId" or "groupSid" or "memberSid")))
                 return false;
             if (eventId is 4732 or 4733 && fields.GetValueOrDefault("memberSid") == account &&
@@ -65,6 +67,7 @@ internal sealed class AdministrativeAuditSmoke
 
     public async Task VerifyAsync(Task clientExited)
     {
+        var since = DateTime.UtcNow;
         var windowsPowerShell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
         var start = new ProcessStartInfo(windowsPowerShell)
         {
@@ -77,6 +80,20 @@ internal sealed class AdministrativeAuditSmoke
             function New-FixturePassword {
                 ConvertTo-SecureString ('DLp9!' + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
             }
+            Add-Type @'
+            using System;
+            using System.Runtime.InteropServices;
+            public static class SyntheticLogon {
+                [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+                private static extern bool LogonUser(string user, string domain, string password, int type, int provider, out IntPtr token);
+                [DllImport("kernel32.dll", SetLastError = true)]
+                private static extern bool CloseHandle(IntPtr handle);
+                public static bool Interactive(string user, string domain, string password) {
+                    IntPtr token;
+                    return LogonUser(user, domain, password, 2, 0, out token) && CloseHandle(token);
+                }
+            }
+            '@
             $group = $null
             $user = $null
             $stage = 'group'
@@ -85,9 +102,17 @@ internal sealed class AdministrativeAuditSmoke
                 Add-LocalGroupMember -SID $group.SID -Member $member
                 Remove-LocalGroupMember -SID $group.SID -Member $member
                 $stage = 'account-create'
-                $user = New-LocalUser -Name ('dlp-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)) -Disabled -Password (New-FixturePassword)
+                $initial = 'DLp9!' + [Guid]::NewGuid().ToString('N')
+                $user = New-LocalUser -Name ('dlp-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)) -Disabled -Password (ConvertTo-SecureString $initial -AsPlainText -Force)
+                $stage = 'account-configure'
+                Set-LocalUser -SID $user.SID -AccountExpires ([DateTime]::Now.AddDays(7))
                 $stage = 'account-toggle'
                 Enable-LocalUser -SID $user.SID
+                $stage = 'interactive-logon-native'
+                if (![SyntheticLogon]::Interactive($user.Name, $env:COMPUTERNAME, $initial)) {
+                    throw 'Windows rejected the synthetic interactive logon.'
+                }
+                $initial = $null
                 Disable-LocalUser -SID $user.SID
                 $stage = 'account-reset-allowed'
                 Set-LocalUser -SID $user.SID -Password (New-FixturePassword)
@@ -132,7 +157,7 @@ internal sealed class AdministrativeAuditSmoke
             (4725, "success", "account-disabled"), (4724, "success", "account-password-reset-attempted"),
             (4724, "failure", "account-password-reset-attempted"), (4726, "success", "account-deleted")
         };
-        var wanted = new[] { (4732, groupSid, "success"), (4733, groupSid, "success"),
+        var wanted = new[] { (4732, groupSid, "success"), (4733, groupSid, "success"), (4738, targetSid, "success"),
             (4105, scriptId, "started"), (4106, scriptId, "completed") }
             .Concat(accountEvents.Select(item => (item.Item1, targetSid, item.Item2))).ToArray();
         for (var attempt = 0; attempt < 120 && !clientExited.IsCompleted && wanted.Any(key => !observed.ContainsKey(key)); attempt++)
@@ -155,6 +180,10 @@ internal sealed class AdministrativeAuditSmoke
 
         VerifyNativeRecord("Security", added, "TargetSid", "groupSid");
         VerifyNativeRecord("Security", removed, "TargetSid", "groupSid");
+        var modified = observed[(4738, targetSid, "success")];
+        if (modified.Action != "account-modified")
+            throw new InvalidOperationException("The delivered account configuration change had an inappropriate action.");
+        VerifyNativeRecord("Security", modified, "TargetSid", "targetSid");
         VerifyNativeRecord(PowerShellLog, started, "ScriptBlockId", "scriptBlockId");
         VerifyNativeRecord(PowerShellLog, ended, "RunspaceId", "runspaceId");
         long previous = 0;
@@ -177,10 +206,43 @@ internal sealed class AdministrativeAuditSmoke
                 hostname = Environment.MachineName, channel, entry
             }, JsonSerializerOptions.Web));
         }
+        await VerifySessionProjection(targetSid, since);
         Console.WriteLine("Installed EXE delivered native group and account operations, both 4724 results, and PowerShell invocation boundaries via HTTPS.");
     }
 
-    private static void VerifyNativeRecord(string channel, ClientEvent entry, string name, string key)
+    private static async Task VerifySessionProjection(string account, DateTime since)
+    {
+        using var project = new TemporaryAuditStorage();
+        var storage = new Storage(project.Path);
+        var collector = new EventCollector(storage, account);
+        var deviceId = Guid.NewGuid();
+        var policy = new ClientPolicy(1, true, ["session"], [], null, null);
+        for (var attempt = 0; attempt < 25; ++attempt)
+        {
+            var status = collector.Read(deviceId, policy, since, CancellationToken.None);
+            var sessions = storage.Peek(50).Select(item => item.Event).ToArray();
+            var logon = sessions.FirstOrDefault(entry => entry.Action == "interactive-logon" &&
+                entry.Context.GetValueOrDefault("logonType") == "2");
+            var logoff = sessions.FirstOrDefault(entry => entry.Action == "interactive-logoff" &&
+                entry.Session == logon?.Session);
+            if (logon is not null && logoff is not null)
+            {
+                VerifyNativeRecord("Security", logon, "LogonType", "logonType", sessionEvent: true);
+                VerifyNativeRecord("Security", logoff, "LogonType", "logonType", sessionEvent: true);
+                if (status["windows-session-audit"] != "matching-events-observed" || logoff.OccurredAt < logon.OccurredAt)
+                    throw new InvalidOperationException("The native interactive session was misordered or not reported by its source.");
+                Console.WriteLine("DLP_NATIVE_SESSION_PROJECTION " + JsonSerializer.Serialize(new
+                {
+                    hostname = Environment.MachineName, logon, logoff
+                }, JsonSerializerOptions.Web));
+                return;
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(400));
+        }
+        throw new InvalidOperationException("The Windows Security reader did not project the synthetic account's real 4624 and 4634 pair.");
+    }
+
+    private static void VerifyNativeRecord(string channel, ClientEvent entry, string name, string key, bool sessionEvent = false)
     {
         var fields = entry.Context;
         var query = $"*[System[(EventID={fields["eventId"]}) and (EventRecordID={fields["recordId"]})]]";
@@ -196,7 +258,7 @@ internal sealed class AdministrativeAuditSmoke
         var field = Read(name);
         if (Guid.TryParse(field, out var guid))
             field = guid.ToString("D");
-        var actor = channel == "Security" ? Read("SubjectUserSid") : record.UserId?.Value;
+        var actor = channel == "Security" ? Read(sessionEvent ? "TargetUserSid" : "SubjectUserSid") : record.UserId?.Value;
         if (!string.Equals(field, fields[key], StringComparison.OrdinalIgnoreCase) || actor != entry.Account)
             throw new InvalidOperationException("The HTTPS event did not match its original Windows Event Log record.");
         if (channel != "Security")
@@ -204,11 +266,18 @@ internal sealed class AdministrativeAuditSmoke
 
         var keywords = (StandardEventKeywords)(record.Keywords ?? 0);
         var outcome = entry.Result == "success" ? StandardEventKeywords.AuditSuccess : StandardEventKeywords.AuditFailure;
-        if (!string.Equals(Read("SubjectLogonId"), entry.Session, StringComparison.OrdinalIgnoreCase) ||
+        if (!string.Equals(Read(sessionEvent ? "TargetLogonId" : "SubjectLogonId"), entry.Session, StringComparison.OrdinalIgnoreCase) ||
             !keywords.HasFlag(outcome) ||
             (fields.TryGetValue("memberSid", out var member) && Read("MemberSid") != member))
             throw new InvalidOperationException("The actor session, group member or native audit outcome did not match the delivered fields.");
     }
 
     private static long RecordId(ClientEvent entry) => long.Parse(entry.Context["recordId"], CultureInfo.InvariantCulture);
+
+    private sealed class TemporaryAuditStorage : IDisposable
+    {
+        public string Path { get; } = Directory.CreateTempSubdirectory("dlpsimple-audit-projection-").FullName;
+
+        public void Dispose() => Directory.Delete(Path, recursive: true);
+    }
 }

@@ -4,6 +4,8 @@
 
 DLPsimple работает внутри корпоративного контура. Сервер хранит события и материалы расследований, а клиент Windows и подключённые источники передают разрешённые записи аудита. Аналитик ищет компьютер, учётную запись или дело, сверяет происхождение события, открывает оригинал материала и составляет отчёт за выбранный период.
 
+Данные Windows можно сопоставить с результатами операций в Nextcloud и Keycloak. Для управляемой передачи документов доступны проверка отпечатка и текста, подтверждённая доставка в S3 и срабатывания правил. [Программа и результаты приёмки](https://github.com/calleograph/DLPsimple/blob/v0.5.0/docs/SOURCE-EVIDENCE-050.md)
+
 ## Выберите маршрут по своей задаче
 
 | Вы | С чего начать | Что получится |
@@ -27,4 +29,4 @@ DLPsimple работает внутри корпоративного конту�
 
 Комплект Linux AMD64, установщик Windows x64 и сведения о подписи ищите в карточке нужной версии. Прежде чем подключать рабочие устройства, проверьте покрытие нужных действий, доверие к сертификатам и совместимость с политиками Windows и Kaspersky. [Выпуски](https://github.com/calleograph/DLPsimple/releases) · [Границы проверки](Границы-проверки)
 
-Технические подробности приведены в документации исходников. [Архитектура](https://github.com/calleograph/DLPsimple/blob/v0.3.0/ARCHITECTURE.md) · [Модель угроз](https://github.com/calleograph/DLPsimple/blob/v0.3.0/SECURITY.md) · [Справочник API](https://github.com/calleograph/DLPsimple/blob/v0.3.0/docs/API.md)
+Технические подробности приведены в документации исходников. [Архитектура](https://github.com/calleograph/DLPsimple/blob/v0.5.0/ARCHITECTURE.md) · [Модель угроз](https://github.com/calleograph/DLPsimple/blob/v0.5.0/SECURITY.md) · [Справочник API](https://github.com/calleograph/DLPsimple/blob/v0.5.0/docs/API.md)

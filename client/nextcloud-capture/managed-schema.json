@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "nextcloudOrigin": { "type": "string" },
+    "dlpOrigin": { "type": "string" },
+    "sourceId": { "type": "string" },
+    "deviceToken": { "type": "string" },
+    "folder": { "type": "string" }
+  }
+}

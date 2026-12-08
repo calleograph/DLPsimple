@@ -1,6 +1,9 @@
+using System.Buffers.Binary;
 using System.DirectoryServices.Protocols;
+using System.Globalization;
 using System.Net.Sockets;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Npgsql;
 
 internal static partial class DirectoryProfiles
@@ -83,7 +86,7 @@ internal static partial class DirectoryProfiles
     private static Entry[] SnapshotEntries(LdapConnection connection, string scope, string filter)
     {
         var request = new SearchRequest(scope, filter, SearchScope.Subtree,
-            "objectGUID", "entryUUID", "cn", "displayName", "userPrincipalName", "sAMAccountName", "uid")
+            "objectGUID", "entryUUID", "objectSid", "cn", "displayName", "userPrincipalName", "sAMAccountName", "uid")
         {
             SizeLimit = SnapshotLimit + 1,
             TimeLimit = TimeSpan.FromSeconds(5),
@@ -109,7 +112,9 @@ internal static partial class DirectoryProfiles
             var dn = Safe(item.DistinguishedName, 1024);
             if (id == Guid.Empty || !ids.Add(id) || name.Length == 0 || dn.Length == 0)
                 throw new RequestError("В части записей каталога нет однозначного ID, имени или DN. Предыдущий снимок сохранён.", 422);
-            entries.Add(new Entry(id, name, First(item, "sAMAccountName", "userPrincipalName", "uid"), dn, null));
+            var principal = First(item, "userPrincipalName");
+            entries.Add(new Entry(id, name, First(item, "sAMAccountName", "userPrincipalName", "uid"), dn, null,
+                filter == PeopleFilter ? Sid(item) : null, principal.Length > 0 ? principal : null));
         }
         return entries.OrderBy(item => item.Name, StringComparer.OrdinalIgnoreCase).ThenBy(item => item.Id).ToArray();
     }
@@ -124,6 +129,42 @@ internal static partial class DirectoryProfiles
             return Guid.Empty;
         }
         return Guid.TryParseExact(First(entry, "entryUUID"), "D", out var id) ? id : Guid.Empty;
+    }
+
+    private static string? Sid(SearchResultEntry entry)
+    {
+        if (entry.Attributes["objectSid"] is not { Count: 1 } field ||
+            field.GetValues(typeof(byte[]))[0] is not byte[] { Length: >= 12 and <= 68 } sid ||
+            sid[0] != 1 || sid.Length != 8 + 4 * sid[1])
+            return null;
+        var authority = BinaryPrimitives.ReadUInt64BigEndian(sid) & 0x0000FFFFFFFFFFFFUL;
+        var parts = new List<string> { "S", "1", authority.ToString(CultureInfo.InvariantCulture) };
+        for (var index = 8; index < sid.Length; index += 4)
+            parts.Add(BinaryPrimitives.ReadUInt32LittleEndian(sid.AsSpan(index, 4)).ToString(CultureInfo.InvariantCulture));
+        return string.Join('-', parts);
+    }
+
+    internal static async Task<Dictionary<string, string>> EventAccountNames(NpgsqlConnection db, Secrets secrets, string term)
+    {
+        var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        await using var command = Store.Command(db,
+            "SELECT integration_id,state_protected FROM directory_snapshots ORDER BY synchronized_at DESC");
+        await using var rows = await command.ExecuteReaderAsync();
+        while (await rows.ReadAsync())
+        {
+            var id = rows.GetGuid(0);
+            var snapshot = JsonSerializer.Deserialize<SnapshotDirectory>(
+                secrets.Unprotect(rows.GetFieldValue<byte[]>(1), $"directory-snapshot:{id}"))!;
+            foreach (var user in snapshot.Users)
+            {
+                if (user.Sid is not { } sid ||
+                    !new[] { user.Login, user.Principal, user.Name }.Any(value => value?.StartsWith(term,
+                        StringComparison.OrdinalIgnoreCase) == true))
+                    continue;
+                aliases.TryAdd(sid.ToLowerInvariant(), user.Principal ?? (user.Login.Length > 0 ? user.Login : user.Name));
+            }
+        }
+        return aliases;
     }
 
     private static async Task<IResult> UpdateRole(Guid id, Guid groupId, DirectoryRoleInput input, HttpContext http,
@@ -168,5 +209,7 @@ internal static partial class DirectoryProfiles
     internal sealed record DirectoryRoleInput(string? Role);
     private sealed record DirectorySnapshot(DateTime? SynchronizedAt, Entry[] Users, Entry[] Groups);
     private sealed record SnapshotDirectory(Entry[] Users, Entry[] Groups);
-    private sealed record Entry(Guid Id, string Name, string Login, string Dn, string? Role);
+    private sealed record Entry(Guid Id, string Name, string Login, string Dn, string? Role,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Sid = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Principal = null);
 }

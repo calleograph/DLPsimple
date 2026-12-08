@@ -1,5 +1,6 @@
 using System.Diagnostics.Eventing.Reader;
 using System.Globalization;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text.Json;
@@ -7,8 +8,10 @@ using System.Xml.Linq;
 
 namespace DLPsimple.Client;
 
-internal sealed record LogCursor(string Bookmark, DateTime Timestamp, DateTime? LastAdministration = null);
+internal sealed record LogCursor(string Bookmark, DateTime Timestamp, DateTime? LastAdministration = null,
+    DateTime? LastSession = null);
 
+[SupportedOSPlatform("windows")]
 internal sealed class EventCollector(Storage storage, string account)
 {
     internal const string Security = "Security";
@@ -21,22 +24,22 @@ internal sealed class EventCollector(Storage storage, string account)
         var securityIds = new List<string>();
         if (policy.Allows("process"))
             securityIds.Add("EventID=4688 or EventID=4689");
+        if (policy.Allows("session"))
+            securityIds.Add("EventID=4624 or EventID=4634 or EventID=4647 or EventID=4800 or EventID=4801");
         if (policy.Allows("administration"))
             securityIds.Add("EventID=1102 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701 or EventID=4702 or " +
-                "EventID=4720 or EventID=4722 or EventID=4724 or EventID=4725 or EventID=4726 or " +
-                "EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4756 or EventID=4757");
+                "EventID=4719 or EventID=4720 or EventID=4722 or EventID=4724 or EventID=4725 or EventID=4726 or " +
+                "EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4738 or EventID=4756 or EventID=4757");
 
         var security = securityIds.Count > 0
             ? ReadChannel(deviceId, Security, securityIds, "security.cursor", policy, since, cancellationToken)
-            : (Status: "disabled", LastAdministration: (DateTime?)null);
-        var administration = !policy.Allows("administration") ? "disabled" : security.Status;
-        if (administration is "ready" or "bookmark-recovered")
-            administration = security.LastAdministration >= since ? "matching-events-observed" : "no-matching-events";
+            : (Status: "disabled", Cursor: (LogCursor?)null);
 
         return new()
         {
             ["windows-security"] = security.Status,
-            ["windows-administration"] = administration,
+            ["windows-administration"] = CategoryStatus("administration", security.Cursor?.LastAdministration),
+            ["windows-session-audit"] = CategoryStatus("session", security.Cursor?.LastSession),
             ["windows-powershell"] = policy.Allows("powershell")
                 ? ReadChannel(deviceId, WindowsPowerShell, [PowerShellEvents], "powershell.cursor", policy, since, cancellationToken).Status
                 : "disabled",
@@ -44,9 +47,14 @@ internal sealed class EventCollector(Storage storage, string account)
                 ? ReadChannel(deviceId, PowerShellCore, [PowerShellEvents], "powershell-core.cursor", policy, since, cancellationToken).Status
                 : "disabled"
         };
+
+        string CategoryStatus(string category, DateTime? last) => !policy.Allows(category) ? "disabled" :
+            security.Status is "ready" or "bookmark-recovered"
+                ? (last >= since ? "matching-events-observed" : "no-matching-events")
+                : security.Status;
     }
 
-    private (string Status, DateTime? LastAdministration) ReadChannel(
+    private (string Status, LogCursor? Cursor) ReadChannel(
         Guid deviceId, string channel, IReadOnlyList<string> ids, string stateFile, ClientPolicy policy, DateTime since,
         CancellationToken cancellationToken)
     {
@@ -57,16 +65,16 @@ internal sealed class EventCollector(Storage storage, string account)
         {
             var cursor = storage.ReadState<LogCursor>(stateFile);
             if (cursor is null || cursor.Timestamp < since)
-                return ReadBatch(deviceId, channel, ids, stateFile, policy, since, null, null, cancellationToken);
+                return ReadBatch(deviceId, channel, ids, stateFile, policy, since, null, resume: false, cancellationToken);
 
             try
             {
-                return ReadBatch(deviceId, channel, ids, stateFile, policy, since, cursor.Bookmark, cursor.LastAdministration, cancellationToken);
+                return ReadBatch(deviceId, channel, ids, stateFile, policy, since, cursor, resume: true, cancellationToken);
             }
             catch (EventLogReadingException)
             {
-                var (status, last) = ReadBatch(deviceId, channel, ids, stateFile, policy, cursor.Timestamp, null,
-                    cursor.LastAdministration, cancellationToken);
+                var (status, last) = ReadBatch(deviceId, channel, ids, stateFile, policy, cursor.Timestamp, cursor,
+                    resume: false, cancellationToken);
                 return (status == "ready" ? "bookmark-recovered" : status, last);
             }
         }
@@ -88,9 +96,9 @@ internal sealed class EventCollector(Storage storage, string account)
         }
     }
 
-    private (string Status, DateTime? LastAdministration) ReadBatch(
+    private (string Status, LogCursor? Cursor) ReadBatch(
         Guid deviceId, string channel, IReadOnlyList<string> ids, string stateFile, ClientPolicy policy, DateTime since,
-        string? bookmark, DateTime? lastAdministration, CancellationToken cancellationToken)
+        LogCursor? cursor, bool resume, CancellationToken cancellationToken)
     {
         // Structured selectors keep each Security query below the Event Log compound XPath limit.
         var query = new XElement("QueryList", new XElement("Query", new XAttribute("Id", 0), new XAttribute("Path", channel),
@@ -98,8 +106,10 @@ internal sealed class EventCollector(Storage storage, string account)
                 FormattableString.Invariant($"*[System[({selector}) and TimeCreated[@SystemTime >= '{since:O}']]]")))))
             .ToString(SaveOptions.DisableFormatting);
         using var reader = new EventLogReader(new EventLogQuery(channel, PathType.LogName, query),
-            bookmark is null ? null : new EventBookmark(bookmark));
+            resume ? new EventBookmark(cursor!.Bookmark) : null);
         LogCursor? next = null;
+        var lastAdministration = cursor?.LastAdministration;
+        var lastSession = cursor?.LastSession;
         var status = "ready";
         for (var index = 0; index < 256; index++)
         {
@@ -126,23 +136,29 @@ internal sealed class EventCollector(Storage storage, string account)
                 }
                 if (entry.Category == "administration" && (lastAdministration is null || lastAdministration < utc))
                     lastAdministration = utc;
+                if (entry.Category == "session" && (lastSession is null || lastSession < utc))
+                    lastSession = utc;
             }
-            next = new LogCursor(record.Bookmark.BookmarkXml, utc, lastAdministration);
+            next = new LogCursor(record.Bookmark.BookmarkXml, utc, lastAdministration, lastSession);
         }
         if (next is not null)
             storage.WriteState(stateFile, next);
 
-        return (status, lastAdministration);
+        return (status, next ?? cursor);
     }
 
     private static Dictionary<string, string?>? ReadFields(EventLogRecord record, string account)
     {
         string[] fields = record.Id switch
         {
+            4624 or 4634 => ["TargetLogonId", "LogonType"],
+            4647 => ["TargetLogonId"],
+            4800 or 4801 => ["TargetLogonId", "SessionId"],
             4688 => ["SubjectLogonId", "NewProcessName", "NewProcessId", "ProcessId"],
             4689 => ["SubjectLogonId", "ProcessName", "ProcessId", "Status"],
             >= 4697 and <= 4702 => ["SubjectLogonId"],
-            4720 or 4722 or 4724 or 4725 or 4726 => ["SubjectLogonId", "TargetSid"],
+            4719 => ["SubjectLogonId", "SubcategoryGuid", "AuditPolicyChanges"],
+            4720 or 4722 or 4724 or 4725 or 4726 or 4738 => ["SubjectLogonId", "TargetSid"],
             4728 or 4729 or 4732 or 4733 or 4756 or 4757 => ["SubjectLogonId", "TargetSid", "MemberSid"],
             1102 => ["SubjectLogonId"],
             4104 => ["ScriptBlockId", "MessageNumber", "MessageTotal"],
@@ -153,7 +169,12 @@ internal sealed class EventCollector(Storage storage, string account)
             return null;
 
         var scripting = record.Id is 4104 or 4105 or 4106;
-        var actorKey = scripting ? "UserID" : "SubjectUserSid";
+        var actorKey = record.Id switch
+        {
+            4104 or 4105 or 4106 => "UserID",
+            4624 or 4634 or 4647 or 4800 or 4801 => "TargetUserSid",
+            _ => "SubjectUserSid"
+        };
         string? actor;
         if (scripting)
             actor = record.UserId?.Value;
