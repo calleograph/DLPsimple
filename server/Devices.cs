@@ -9,16 +9,17 @@ internal static partial class Devices
 {
     internal static readonly string[] Categories =
         ["session", "application", "process", "powershell", "administration", "diagnostic", "browser", "directory",
-         "corporate", "security", "test-screenshot", DocumentGateway.Category, SoftwareInventory.Category, HardwareInventory.Category];
+         "corporate", "security", "test-screenshot", "usb", "print", DocumentGateway.Category, SoftwareInventory.Category, HardwareInventory.Category];
     private static readonly HashSet<string> MetadataKeys = new(StringComparer.Ordinal)
     {
         "eventId", "recordId", "provider", "channel", "logonType", "processName", "application", "idleMs",
-        "elapsedMs", "actionId", "objectId", "status", "reason", "domain", "operationId", "durationMs",
+        "elapsedMs", "actionId", "objectId", "status", "reason", "domain", "operationId", "durationMs", "resultCount",
         "sourceState", "targetAccount", "groupId", "appLabel", "policyVersion", "ruleId", "protocol",
         "seconds", "processId", "parentProcessId", "scriptBlockId", "messageNumber", "messageTotal",
         "groupSid", "memberSid", "sha256", "width", "height", "originHost", "runspaceId", "exchangeScope", "windowTitle",
         "targetSid", "activityState", "realmId", "actorRealmId", "documentMedia", "documentBytes",
-        "wtsSessionId", "auditChange", "directoryAttribute"
+        "wtsSessionId", "auditChange", "directoryAttribute", "scopeId", "relativePath", "accessMask",
+        "printJobId", "printer", "pages", "commandName"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -301,7 +302,7 @@ internal static partial class Devices
         var accepted = 0;
         var discarded = 0;
         var duplicates = 0;
-        var rules = enabled ? await ContentRules.Active(db) : [];
+        var rules = enabled ? (await ContentRules.Active(db)).Where(rule => rule.Effect == "detect").ToArray() : [];
         foreach (var entry in input.Events)
         {
             if (entry is null || entry.Id == Guid.Empty || entry.OccurredAt < DateTimeOffset.UtcNow.AddYears(-10) ||
@@ -311,7 +312,7 @@ internal static partial class Devices
             var allowedBySource = sourceKind switch
             {
                 "windows" => category is "session" or "application" or "process" or "powershell" or
-                    "administration" or "diagnostic" or "test-screenshot",
+                    "administration" or "diagnostic" or "test-screenshot" or "file" or "usb" or "print",
                 "wef" => category is "session" or "process" or "powershell" or "administration" or "directory" or "security",
                 "exchange" or "keycloak" => category == "corporate",
                 DocumentGateway.Source => false,
@@ -346,6 +347,21 @@ internal static partial class Devices
                      title.GetString() == app.ToLowerInvariant() + "|" + caption)))
                 fields.Remove("windowTitle");
             var result = Store.Require(entry.Result, "Результат", 120, 0);
+            if (source == "windows-print" || category == "print" || action == "print-job-completed")
+            {
+                if (!ValidateWindowsPrint(sourceKind, category, source, action, result, account, session, fields,
+                    policy.GetProperty("printers")))
+                {
+                    discarded++;
+                    continue;
+                }
+            }
+            else
+            {
+                fields.Remove("printJobId");
+                fields.Remove("printer");
+                fields.Remove("pages");
+            }
             var duration = 0;
             if (action is "session-observed" or "foreground-observed")
             {
@@ -379,7 +395,20 @@ internal static partial class Devices
                 discarded++;
                 continue;
             }
+            if (source is NextcloudOperations.Talk or NextcloudOperations.Search &&
+                !NextcloudOperations.Validate(sourceKind, device, entry.Id, source, action, result, account, session, fields))
+            {
+                discarded++;
+                continue;
+            }
+            if (source != NextcloudOperations.Search)
+                fields.Remove("resultCount");
             if (sourceKind == "windows" && !ValidateWindowsOperation(category, source, action, result, account, session, fields))
+            {
+                discarded++;
+                continue;
+            }
+            if (!WindowsAssetAudit.Validate(sourceKind, category, source, action, result, account, session, policy, apps, fields))
             {
                 discarded++;
                 continue;
@@ -391,6 +420,12 @@ internal static partial class Devices
             }
             if (sourceKind != "windows")
             {
+                if (action == DLPsimple.AuditProtocol.PowerShellAudit.Action)
+                {
+                    discarded++;
+                    continue;
+                }
+                fields.Remove("commandName");
                 fields.Remove("runspaceId");
                 fields.Remove("targetSid");
                 fields.Remove("wtsSessionId");
@@ -440,6 +475,23 @@ internal static partial class Devices
                 .All(key => IsId(fields.GetValueOrDefault(key)));
 
         static bool IsId(string? value) => Guid.TryParseExact(value, "D", out var id) && id != Guid.Empty;
+    }
+
+    private static bool ValidateWindowsPrint(string? kind, string category, string source, string action, string result,
+        string account, string session, Dictionary<string, string> fields, JsonElement printers)
+    {
+        return kind == "windows" && category == "print" && source == "windows-print" && action == "print-job-completed" &&
+            result == "reported" && session.Length == 0 && Regex.IsMatch(account, @"\AS-1-[0-9]+(?:-[0-9]+)+\z") &&
+            fields.GetValueOrDefault("eventId") == "307" &&
+            long.TryParse(fields.GetValueOrDefault("recordId"), NumberStyles.None, CultureInfo.InvariantCulture, out var recordId) &&
+            recordId > 0 && Positive(fields.GetValueOrDefault("printJobId")) &&
+            fields.GetValueOrDefault("printer") is { } printer &&
+            printers.EnumerateArray().Any(item => string.Equals(item.GetString(), printer, StringComparison.OrdinalIgnoreCase)) &&
+            (!fields.TryGetValue("pages", out var pages) || Positive(pages)) &&
+            fields.Keys.All(field => field is "eventId" or "recordId" or "printJobId" or "printer" or "pages");
+
+        static bool Positive(string? field) =>
+            uint.TryParse(field, NumberStyles.None, CultureInfo.InvariantCulture, out var number) && number > 0;
     }
 
     private static bool ValidateWindowsOperation(string category, string source, string action, string result, string account,
@@ -517,6 +569,18 @@ internal static partial class Devices
         }
 
         fields.Remove("targetSid");
+        if (action == DLPsimple.AuditProtocol.PowerShellAudit.Action || eventId == "4103")
+        {
+            if ((category, source, eventId, action, result) !=
+                ("powershell", "windows-powershell", "4103", DLPsimple.AuditProtocol.PowerShellAudit.Action, "observed") ||
+                !ValidSid(account) || session.Length != 0 || !ValidRecordId(fields) || !NormalizeGuid(fields, "runspaceId") ||
+                !DLPsimple.AuditProtocol.PowerShellAudit.IsAdministrativeCmdlet(fields.GetValueOrDefault("commandName")))
+                return false;
+
+            Keep(fields, ["eventId", "recordId", "runspaceId", "commandName"]);
+            return true;
+        }
+        fields.Remove("commandName");
         if (category == "powershell" && (eventId is "4105" or "4106" ||
             action is "script-invocation-started" or "script-invocation-ended"))
         {
@@ -717,6 +781,7 @@ internal static partial class Devices
             ("windows-security", "process-started") => "Запуск процесса",
             ("windows-security", "process-exited") => "Завершение процесса",
             ("windows-security", "audit-policy-changed") => "Изменение системной политики аудита",
+            ("windows-print", "print-job-completed") => "Спулер завершил задание печати",
             ("windows-event-forwarding", "directory-attribute-value-added") => "Добавление значения атрибута каталога",
             ("windows-event-forwarding", "directory-attribute-value-removed") => "Удаление значения атрибута каталога",
             ("windows-event-forwarding", "usb-disk-recognized") => "Windows распознала USB-накопитель",
@@ -730,6 +795,7 @@ internal static partial class Devices
             ("windows-security", "account-password-reset-attempted") => "Попытка сброса пароля",
             ("windows-security", "group-member-added") => "Добавление участника группы",
             ("windows-security", "group-member-removed") => "Удаление участника группы",
+            ("windows-powershell", DLPsimple.AuditProtocol.PowerShellAudit.Action) => "Наблюдался административный командлет",
             ("windows-powershell" or "powershell-7", "script-invocation-started") => "Начало вызова PowerShell",
             ("windows-powershell" or "powershell-7", "script-invocation-ended") => "Завершение вызова PowerShell",
             ("windows-session", "session-observed") => "Измеренный интервал сеанса",

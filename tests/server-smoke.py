@@ -303,6 +303,41 @@ def verify_forwarded_operations(call, item):
            "only approved directory projection and machine-level USB evidence are exposed")
 
 
+def verify_windows_assets(call, item):
+    scope = "native-assets"
+    group = {"group": scope}
+    settings = dict(enabled=True, categories=["file", "usb"], applications=["notepad.exe"],
+                    description="Scoped endpoint file and USB audit", **group)
+    for bad_scope in ("test|C:\\", r"test|\\remote\corp", r"test|C:\Corp\..\Private",
+                      r"test|C:\Corp\Docs", r"bad key|C:\Corp\Docs"):
+        invalid = [bad_scope, r"test|D:\Other\Docs"] if bad_scope == r"test|C:\Corp\Docs" else [bad_scope]
+        call("POST", "/policies", actor="owner", status=400, data=dict(settings, fileScopes=invalid))
+    policy = call("POST", "/policies", actor="owner", data=dict(settings, fileScopes=[r"corp|C:\Corporate\Docs"]))
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, **group})["token"]
+    device = call("POST", "/enroll", data={"token": token, "hostname": "native-assets-test",
+                  "os": "Windows test", "version": "0.6.0"})
+    context = {"eventId": "4663", "recordId": "200", "scopeId": "corp", "relativePath": r"Reports\example.txt",
+               "accessMask": "0x3", "policyVersion": str(policy["version"]), "application": "notepad.exe"}
+    row = dict(item, id=str(uuid.uuid4()), category="file", source="windows-file-audit",
+               account="S-1-5-21-1-2-3-1000", session="0x1f", action="file-read-written", result="success",
+               context=dict(context, reason="unapproved diagnostic text", originHost="fake-host"))
+    usb = dict(item, id=str(uuid.uuid4()), category="usb", source="windows-usb-audit", action="usb-disk-recognized",
+               result="success", account=None, session=None,
+               context={"eventId": "6416", "recordId": "201", "protocol": "usbstor"})
+    invalid = [dict(row, id=str(uuid.uuid4()), context=dict(context, **override)) for override in (
+        {"scopeId": "other"}, {"relativePath": r"C:\Corporate\Docs\example.txt"},
+        {"relativePath": r"..\sibling.txt"}, {"accessMask": "0x8"},
+        {"policyVersion": str(policy["version"] - 1)})]
+    invalid.extend([dict(row, id=str(uuid.uuid4()), result="failure"),
+                    dict(usb, id=str(uuid.uuid4()), account=row["account"]),
+                    dict(usb, id=str(uuid.uuid4()), source="different-source")])
+    response = call("POST", "/device/events", key=device["deviceToken"], data={"events": [row, usb] + invalid})
+    expect(response == {"accepted": 2, "discarded": len(invalid), "duplicates": 0}, "typed Windows file/USB contract")
+    events = {entry["id"]: entry for entry in call("GET", params("/events", subjectDeviceId=device["deviceId"]), actor="analyst")}
+    expect(events[row["id"]]["context"] == context and events[usb["id"]]["context"] == usb["context"] and
+           events[usb["id"]]["account"] is None, "file metadata and machine-only USB attribution")
+
+
 def verify_observations(call, device_id, key, item, now):
     actor = "S-1-5-21-1-2-3-5432"
     endpoint = "/events/coverage/" + device_id
@@ -652,6 +687,7 @@ def smoke(config):
         verify_exchange_tracking(call, config, directory, source["deviceToken"])
         verify_windows_operations(call, device["deviceId"], key, item)
         verify_forwarded_operations(call, item)
+        verify_windows_assets(call, item)
         verify_observations(call, device["deviceId"], key, item, now)
 
         case = call("POST", "/cases", actor="owner", status=201,

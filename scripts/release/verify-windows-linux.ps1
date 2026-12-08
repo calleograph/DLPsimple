@@ -1,3 +1,5 @@
+param([string]$CandidateInstaller)
+
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true') {
@@ -10,6 +12,11 @@ $output = Join-Path $env:RUNNER_TEMP 'dlp-direct-evidence'
 $downloads = Join-Path $work 'release'
 $distro = 'DLP-Linux-Verification'
 $origin = 'https://dlp.test:18443'
+$candidate = ![string]::IsNullOrWhiteSpace($CandidateInstaller)
+if ($candidate) {
+    $CandidateInstaller = (Resolve-Path -LiteralPath $CandidateInstaller).Path
+    $candidateVersion = (Get-Content VERSION -Raw).Trim()
+}
 
 function Invoke-Distro {
     & wsl.exe --distribution $distro --user root -- @args
@@ -56,24 +63,34 @@ try {
         RedirectStandardError = (Join-Path $work 'linux-docker.err'); PassThru = $true
     }
     $daemon = Start-Process @process
-    Invoke-Distro bash "$linuxRepo/scripts/release/direct-linux-guest.sh" "$linuxRepo" "$linuxWork" "$linuxRelease"
+    $candidateCommit = if ($candidate) { $env:GITHUB_SHA } else { '' }
+    Invoke-Distro bash "$linuxRepo/scripts/release/direct-linux-guest.sh" "$linuxRepo" "$linuxWork" "$linuxRelease" $candidateCommit
     Write-Host 'Configuring Windows DNS and certificate trust for the disposable test'
     $hosts = Join-Path $env:SystemRoot 'System32/drivers/etc/hosts'
     Add-Content -LiteralPath $hosts -Encoding Ascii -Value "`r`n127.0.0.1 dlp.test"
     $serverCertificate = Trust-Certificate (Join-Path $work 'linux-ca.cer') 'Root'
-    $signerPath = Join-Path $downloads 'dlpsimple-test-signer.cer'
-    $signerCertificate = Trust-Certificate $signerPath 'Root'
-    $null = Trust-Certificate $signerPath 'TrustedPublisher'
     Write-Host 'Checking the original Linux HTTPS endpoint from Windows'
     $health = Invoke-RestMethod "$origin/healthz" -TimeoutSec 15
     if ($health.status -ne 'ok') { throw 'Windows could not reach the Linux HTTPS endpoint.' }
-    $installer = Join-Path $downloads 'DLPsimple-Setup-win-x64.exe'
-    $check = Get-AuthenticodeSignature -FilePath $installer
-    if ($check.Status -ne 'Valid' -or $check.SignerCertificate.Thumbprint -ne $signerCertificate) {
-        throw 'Unexpected signer on the published Windows installer.'
+    $arguments = @{ Work = $work; Output = $output; Origin = $origin; Distro = $distro }
+    if ($candidate) {
+        $arguments.Installer = $CandidateInstaller
+        $arguments.CandidateVersion = $candidateVersion
+        Write-Host "Testing the built Windows installer and Linux image from $candidateCommit"
     }
-    Write-Host "Published installer Authenticode verified: $($check.Status)"
-    & (Join-Path $PSScriptRoot 'direct-windows-client.ps1') -Installer $installer -Work $work -Output $output -Origin $origin -Distro $distro
+    else {
+        $signerPath = Join-Path $downloads 'dlpsimple-test-signer.cer'
+        $signerCertificate = Trust-Certificate $signerPath 'Root'
+        $null = Trust-Certificate $signerPath 'TrustedPublisher'
+        $installer = Join-Path $downloads 'DLPsimple-Setup-win-x64.exe'
+        $check = Get-AuthenticodeSignature -FilePath $installer
+        if ($check.Status -ne 'Valid' -or $check.SignerCertificate.Thumbprint -ne $signerCertificate) {
+            throw 'Unexpected signer on the published Windows installer.'
+        }
+        Write-Host "Published installer Authenticode verified: $($check.Status)"
+        $arguments.Installer = $installer
+    }
+    & (Join-Path $PSScriptRoot 'direct-windows-client.ps1') @arguments
 }
 finally {
     if ($serverCertificate) { Remove-Item -LiteralPath "Cert:\LocalMachine\Root\$serverCertificate" -ErrorAction SilentlyContinue }

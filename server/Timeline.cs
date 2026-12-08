@@ -9,6 +9,7 @@ internal static partial class Devices
         CASE
           WHEN d.source_kind <> 'windows' THEN d.source_kind
           WHEN e.source = 'windows-security' THEN 'windows-security'
+          WHEN e.source IN ('windows-print','windows-file-audit','windows-usb-audit') THEN e.source
           WHEN e.category = 'powershell' AND e.source IN ('windows-powershell','powershell-7') THEN 'powershell'
           ELSE 'windows'
         END
@@ -208,7 +209,7 @@ internal static partial class Devices
         var configuredFilter = Store.Require(configuredAccount, "Назначенная учётная запись", 160, 0);
         var originFilter = string.IsNullOrEmpty(origin) ? "" : Store.EnumValue(origin, "Источник хронологии",
             "browser", "windows-security", "powershell", "wef", "windows", "directory", "corporate", "security", "exchange", "keycloak",
-            DocumentGateway.Source);
+            "windows-print", "windows-file-audit", "windows-usb-audit", DocumentGateway.Source);
         var mediaType = material switch
         {
             null or "" => "",

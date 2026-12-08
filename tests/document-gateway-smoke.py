@@ -4,15 +4,37 @@ from datetime import datetime, timezone, timedelta
 from hashlib import sha256
 from pathlib import Path
 import importlib.util
+from io import BytesIO
 import json
 import subprocess
 import tempfile
 import uuid
+from xml.sax.saxutils import escape
+from zipfile import ZipFile, ZIP_DEFLATED
 
 
 spec=importlib.util.spec_from_file_location('server_smoke', Path(__file__).with_name('server-smoke.py'))
 test=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(test)
+
+DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+
+
+def word_document(runs, extra=None):
+    output = BytesIO()
+    text = ''.join(f'<w:r><w:t xml:space="preserve">{escape(run)}</w:t></w:r>' for run in runs)
+    with ZipFile(output, 'w', ZIP_DEFLATED) as archive:
+        archive.writestr('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            f'<Override PartName="/word/document.xml" ContentType="{DOCX.replace(".document", ".document.main")}+xml"/></Types>')
+        archive.writestr('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+            'Target="word/document.xml"/></Relationships>')
+        archive.writestr('word/document.xml', '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            f'<w:body><w:p>{text}</w:p></w:body></w:document>')
+        if extra:
+            archive.writestr(*extra)
+    return output.getvalue()
 
 
 def smoke(config, scratch):
@@ -23,6 +45,8 @@ def smoke(config, scratch):
              '--cacert',config.s3_ca,
              '--aws-sigv4','aws:amz:us-east-1:s3','--user',auth['AWS_ACCESS_KEY_ID']+':'+auth['AWS_SECRET_ACCESS_KEY'],
              '-X',method,config.s3_origin.rstrip('/')+'/'+path]
+        if method=='HEAD':
+            args.insert(1,'--head')
         if config.s3_connect_to:
             args[1:1]=['--connect-to',config.s3_connect_to]
         response=subprocess.check_output(args)
@@ -85,17 +109,28 @@ def smoke(config, scratch):
     detect=operation('dictionary',b'A nonsecret internal-fixture training-marker memo\n',201,'transferred')
     sent=operation('allowed-change',fingerprint+b'Changed; no exact SHA-256 match.\n',201,'transferred')
     invalid=operation('unscannable',b'%PDF-test mislabeled',422,'unscannable','application/pdf')
-    for label in ['exact','dictionary']:
+    operation('docx-split-runs',word_document(['Fixture ', 'EMP-', 'SYN-283719']),403,'blocked',DOCX)
+    operation('docx-allowed',word_document(['Training ', 'internal-fixture ', 'memo']),201,'transferred',DOCX)
+    operation('docx-unsupported-part',word_document(['Training'],('word/embeddings/item.bin',b'fixture')),422,'unscannable',DOCX)
+    operation('docx-external-part',word_document(['Training'],('word/_rels/document.xml.rels',b'<Relationships '
+        b'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship '
+        b'Id="rId9" Type="https://example.invalid/type" Target="https://example.invalid/text" '
+        b'TargetMode="External"/></Relationships>')),422,'unscannable',DOCX)
+    operation('docx-mislabeled',b'not an OPC archive',422,'unscannable',DOCX)
+    for label in ['exact','dictionary','docx-split-runs','docx-allowed']:
         identifier,text,status,decision,media=planned[label]
         replay=call('PUT','/device/documents/'+identifier,key=input_key,status=200 if status==201 else status,
                     headers={'Content-Type':media},raw=text)
         assert replay['decision']==decision and replay['repeated'],replay
         call('PUT','/device/documents/'+identifier,key=input_key,status=409,headers={'Content-Type':media},raw=text+b'changed')
     incidents=call('GET','/incidents',actor='owner')
-    expected={planned[key][0] for key in ('exact','regex','dictionary')}
-    assert expected <= {row['eventId'] for row in incidents},incidents
+    expected={planned[key][0] for key in ('exact','regex','dictionary','docx-split-runs','docx-allowed')}
+    assert expected == {row['eventId'] for row in incidents},incidents
     events=call('GET',test.params('/events',deviceId=source['deviceId'],category='file'),actor='owner')
-    assert len(events)==7 and all('documentText' not in e['context'] and e['account'] is None for e in events),events
+    assert len(events)==sum(2 if entry[3]=='transferred' else 1 for entry in planned.values())
+    assert all('documentText' not in e['context'] and e['account'] is None for e in events),events
+    card=call('GET','/events/coverage/'+source['deviceId'],actor='owner')
+    assert card['registration']['kind']=='document-gateway' and card['sources'][0]['count']==len(events),card
     case=call('POST','/cases',actor='owner',status=201,data=dict(title='Проверка предотвращения передачи файлов',
         severity='medium',description='Шлюз DLPsimple передаёт документы в реальное хранилище SeaweedFS через согласованный S3-канал.',
         basis='Синтетические материалы стенда. Проверены исход DLP и наличие объекта в целевой системе.',
@@ -104,8 +139,9 @@ def smoke(config, scratch):
     for entry in events:
         call('POST',path+'/events',actor='owner',data={'eventId':entry['id']},status=204)
     call('PATCH',path,actor='owner',status=204,data=dict(status='review',
-        findings='Шлюз отклонил документ с точным SHA-256 и документ с контрольным шаблоном. По их ключам хранилище вернуло 404. '
-                 'Документ со словарным признаком поступил в хранилище и создал инцидент. Версия с другим SHA-256 поступила в хранилище.',
+        findings='Шлюз остановил передачу по SHA-256 и по контрольному шаблону в TXT и DOCX. '
+                 'В DOCX идентификатор был разделён на форматные фрагменты. По запрещённым ключам хранилище вернуло 404. '
+                 'Два документа со словарным признаком доставлены и создали инциденты. Исходные байты извлечены из бакета.',
         limitations='Это проверка только согласованного S3-канала. Исход определяется на документном шлюзе и подтверждается независимым чтением из бакета. '
                     'Файлы, отправляемые другими способами, в область этого испытания не входят.'))
     artifacts=Path(config.output)
@@ -116,7 +152,7 @@ def smoke(config, scratch):
     (artifacts/'gateway-receipts.json').write_text(json.dumps({label: dict(operation=identifier,
         sha256=sha256(text).hexdigest(), decision=decision, http=status, destinationHttp=200 if decision=='transferred' else 404)
         for label,(identifier,text,status,decision,media) in planned.items()},ensure_ascii=False,indent=2)+'\n')
-    print(f'Real S3 bucket: two prevented transfers confirmed absent; dictionary incident transferred; unrecoverable PDF absent; valid bytes retrieved; 7 events; case {case["id"]}')
+    print(f'Real S3 bucket: three prevented transfers confirmed absent; TXT and DOCX classification; unsupported inputs absent; original bytes retrieved; {len(events)} events; case {case["id"]}')
 
 if __name__ == '__main__':
     parser=argparse.ArgumentParser(description='Exercise DLPsimple against an isolated real S3 fixture.')

@@ -20,10 +20,10 @@ internal static class DocumentGateway
     private static async Task<IResult> Submit(Guid operation, HttpContext http, Store store, Secrets secrets, StorageLimits limits)
     {
         var media = http.Request.ContentType;
-        if (operation == Guid.Empty || media is not ("text/plain" or "application/pdf") ||
+        if (operation == Guid.Empty || media is not ("text/plain" or "application/pdf" or WordDocument.Media) ||
             http.Request.ContentLength is not > 0 or > Investigations.MaxImage ||
             (media == "text/plain" && http.Request.ContentLength > 128 * 1024))
-            throw new RequestError("Требуется идентификатор операции и один документ UTF-8 TXT до 128 КиБ или PDF до 8 МиБ.");
+            throw new RequestError("Требуется идентификатор операции и один документ UTF-8 TXT до 128 КиБ, PDF или текстовый DOCX до 8 МиБ.");
 
         var token = http.RequestAborted;
         await using var db = await store.Open(token);
@@ -176,6 +176,8 @@ internal static class DocumentGateway
     {
         if (media == "application/pdf" && !bytes.AsSpan().StartsWith("%PDF-"u8))
             return null;
+        if (media == WordDocument.Media)
+            return WordDocument.Extract(bytes, token);
         try
         {
             var text = await Investigations.Extract(media, bytes, token);

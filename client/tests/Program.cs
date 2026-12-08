@@ -4,6 +4,15 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using DLPsimple.Client;
 
+if (args is ["--windows-file-audit", var directory, var since])
+{
+    if (!OperatingSystem.IsWindows())
+        throw new PlatformNotSupportedException("The native file audit smoke requires Windows.");
+    await WindowsFileAuditSmoke.VerifyAsync(directory, DateTime.Parse(since, null,
+        System.Globalization.DateTimeStyles.RoundtripKind));
+    return;
+}
+
 if (args is ["--transport" or "--transport-audit" or "--administrative-audit", var executable])
 {
     if (!OperatingSystem.IsWindows())
@@ -35,6 +44,55 @@ Require(captionPolicy.HasWindowTitles("NOTEPAD.exe") &&
     "Only exact approved titles for permitted applications enter the event payload");
 var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
 const string secret = "SYNTHETIC_SECRET_FROM_SCRIPT";
+
+var printPolicy = policy with { Categories = ["print"], Printers = ["Approved Queue"] };
+const string printSid = "S-1-5-21-1-2-3-1000";
+ClientEvent? Printed(string? actor, string printer, string job = "12", string pages = "1") =>
+    PrintAudit.Project(deviceId, 20, timestamp, printSid, actor, printer, job, pages, printPolicy);
+var print = Printed(printSid, "approved queue");
+Require(print is { Category: "print", Source: "windows-print", Session: null, Result: "reported",
+    Action: "print-job-completed" } && print.Context.Count == 5 && print.Context["printer"] == "Approved Queue" &&
+    print.Context["printJobId"] == "12" && print.Context["pages"] == "1" &&
+    Printed(printSid, "Approved Queue")?.Id == print.Id, "wrong print projection or unstable replay identity");
+Require(Printed(null, "Approved Queue") is null && Printed("S-1-5-18", "Approved Queue") is null &&
+    Printed(printSid, "Other Queue") is null && Printed(printSid, "Approved Queue", "-1") is null &&
+    Printed(printSid, "Approved Queue", pages: "0")?.Context.ContainsKey("pages") == false,
+    "print policy or optional counts leaked unrelated data");
+
+var files = policy with { Categories = ["file", "usb"], Applications = ["notepad.exe"],
+    FileScopes = [@"corp|C:\Corporate\Documents", @"legal|C:\Corporate\Documents\Legal"] };
+var nativeFile = new Dictionary<string, string?>
+{
+    ["SubjectUserSid"] = "S-1-5-21-1-2-3-1000", ["SubjectLogonId"] = "0x137",
+    ["ObjectType"] = "File", ["ObjectName"] = @"c:\corporate\documents\Legal\example.txt",
+    ["AccessMask"] = "0x100003", ["ProcessName"] = @"C:\Windows\Notepad.exe",
+    ["CommandLine"] = secret
+};
+ClientEvent? FileEvent(int code, bool success = true, bool failure = false) =>
+    WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", code, code, timestamp,
+        nativeFile, files, auditSuccess: success, auditFailure: failure);
+var access = FileEvent(4663);
+Require(access is { Source: "windows-file-audit", Result: "success", Action: "file-read-written" } &&
+    access.Context["scopeId"] == "legal" && access.Context["relativePath"] == "example.txt" &&
+    access.Context["accessMask"] == "0x3" && access.Context["application"] == "notepad.exe" &&
+    access.Context["policyVersion"] == "2" &&
+    !JsonSerializer.Serialize(access, options).Contains(secret), "file scope, masking or projected operation failed");
+Require(FileEvent(4656) is null && FileEvent(4656, success: false, failure: true) is { Action: "file-access-denied" } &&
+    FileEvent(4663, success: false, failure: true) is null, "unexpected access result was reported");
+foreach (var outside in new[] { @"C:\Corporate\Documents-Other\draft.txt", @"C:\Corporate\Documents\..\draft.txt",
+    @"C:\Corporate\Documents\example.txt:private", @"\\host\share\Example.txt", @"C:\Corporate\Documents" })
+{
+    nativeFile["ObjectName"] = outside;
+    Require(FileEvent(4663) is null, "a file outside the approved scope was reported");
+}
+nativeFile["ClassId"] = "{4d36e967-e325-11ce-bfc1-08002be10318}";
+nativeFile["DeviceId"] = @"USBSTOR\Disk&SyntheticVendor\SYNTHETIC_SECRET_FROM_SCRIPT";
+var usb = FileEvent(6416);
+Require(usb is { Category: "usb", Source: "windows-usb-audit", Account: null, Session: null,
+    Action: "usb-disk-recognized", Result: "success" } && usb.Context["protocol"] == "usbstor" &&
+    usb.Context.Count == 3 && !JsonSerializer.Serialize(usb, options).Contains(secret), "USB evidence disclosed the device ID or actor");
+nativeFile["DeviceId"] = @"USB\Keyboard\Synthetic";
+Require(FileEvent(6416) is null, "unsupported USB class was reported");
 
 var fields = new Dictionary<string, string?>
 {
@@ -125,6 +183,21 @@ var script = WindowsEvents.Convert(deviceId, "PowerShellCore/Operational", "Powe
 Require(script is { Account: "S-1-5-21-1-2-3-1000", Source: "powershell-7", Action: "script-block-processed" } &&
     script.Context.Count == 5 && !JsonSerializer.Serialize(script, options).Contains(secret), "PowerShell payload was unsafe");
 const string runspace = "1b8674f7-1c05-4d58-9183-45dd23c159c0";
+var moduleContext = $"Host Application = {secret}\r\nRunspace ID = {runspace}\r\nPipeline ID = 9\r\nCommand Name = Set-LocalGroup\r\nCommand Type = Cmdlet\r\n";
+powershell["ContextInfo"] = moduleContext;
+powershell["Payload"] = secret;
+ClientEvent? ModuleEvent() => WindowsEvents.Convert(deviceId, "Microsoft-Windows-PowerShell/Operational",
+    "Microsoft-Windows-PowerShell", 4103, 4103, timestamp, powershell, policy);
+var cmdlet = ModuleEvent();
+Require(cmdlet is { Action: "administrative-cmdlet-observed", Result: "observed", Session: null } &&
+    cmdlet.Context.Count == 4 && cmdlet.Context["commandName"] == "Set-LocalGroup" && cmdlet.Context["runspaceId"] == runspace &&
+    !JsonSerializer.Serialize(cmdlet, options).Contains(secret), "PowerShell module audit retained unexpected context or outcome");
+foreach (var value in new[] { moduleContext + moduleContext, moduleContext.Replace("Set-LocalGroup", "Write-Output"),
+    moduleContext.Replace("Type = Cmdlet", "Type = Function") })
+{
+    powershell["ContextInfo"] = value;
+    Require(ModuleEvent() is null, "PowerShell module audit accepted an ambiguous or unsupported cmdlet");
+}
 powershell["RunspaceId"] = runspace.ToUpperInvariant();
 foreach (var (eventId, action, result) in new[]
 {

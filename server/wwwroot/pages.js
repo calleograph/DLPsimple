@@ -7,7 +7,7 @@ export const commonCategories = {
   session: 'Сессии Windows', application: 'Приложения', process: 'Процессы', powershell: 'PowerShell',
   administration: 'Администрирование', diagnostic: 'Диагностика', browser: 'Браузер', directory: 'Каталог',
   corporate: 'Корпоративный источник', security: 'Безопасность', 'test-screenshot': 'Тестовый снимок',
-  file: 'Файлы и передача',
+  file: 'Файлы и передача', print: 'Печать Windows',
 };
 const policyCategories = { ...commonCategories, 'software-inventory': 'Установленные приложения Windows',
   'hardware-inventory': 'Оборудование Windows' };
@@ -15,7 +15,8 @@ const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журн�
   wef: 'Коллектор WEF', windows: 'Агент Windows', directory: 'Каталог', corporate: 'Корпоративная система',
   exchange: 'Exchange Server',
   keycloak: 'Keycloak',
-  'document-gateway': 'Документный шлюз',
+  'document-gateway': 'Документный шлюз', 'windows-print': 'Журнал печати Windows',
+  'windows-file-audit': 'Доступ к файлам Windows', 'windows-usb-audit': 'USB-накопители Windows',
   security: 'Система безопасности' };
 
 export const categoryName = (value) => policyCategories[value] || val(value);
@@ -473,6 +474,8 @@ const sourceLabels = {
   session: 'Сеансы Windows', focus: 'Фокус приложений', 'windows-security': 'Процессы Windows Security',
   'windows-session-audit': 'Сеансы Windows Security',
   'windows-administration': 'Администрирование Windows Security',
+  'windows-file-audit': 'Доступ к файлам Windows Security',
+  'windows-usb-audit': 'Распознавание USB-накопителей',
   'windows-powershell': 'Windows PowerShell', 'powershell-7': 'PowerShell 7', 'windows-events': 'Прочие события Windows',
   browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности', exchange: 'Exchange', keycloak: 'Keycloak Admin Events',
   'document-gateway': 'Документный шлюз S3',
@@ -554,6 +557,10 @@ export async function policies(main, { refresh }) {
       hint: 'Одно имя исполняемого файла на строку.' }),
     field('Разрешённые заголовки окон', 'windowTitles', { type: 'textarea', rows: 3, value: list(current.windowTitles).join('\n'),
       hint: 'Точные пары на отдельных строках в формате имя.exe|Заголовок. Включайте только заранее известные заголовки без персональных данных.' }),
+    field('Каталоги файлового аудита Windows', 'fileScopes', { type: 'textarea', rows: 3, value: list(current.fileScopes).join('\n'),
+      hint: 'По одному каталогу на строку в формате код|C:\\Corporate\\Documents. Нужна политика аудита Windows и SACL каталога.' }),
+    field('Разрешённые очереди печати Windows', 'printers', { type: 'textarea', rows: 3, value: list(current.printers).join('\n'),
+      hint: 'Одно точное имя локальной очереди на строку. Требуется журнал PrintService/Operational.' }),
     field('Контакт администратора', 'contact', { value: current.contact || '' }),
     contentControl,
     field('Описание', 'description', { type: 'textarea', value: current.description || '', required: true, rows: 3, maxlength: 360 })], 'Опубликовать политику', async (data) => {
@@ -561,6 +568,8 @@ export async function policies(main, { refresh }) {
       await api('/policies', { method: 'POST', body: { enabled: data.has('enabled'), categories: data.getAll('category'),
         group, contentFields: data.getAll('content'),
         windowTitles: data.get('windowTitles').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        fileScopes: data.get('fileScopes').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        printers: data.get('printers').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         applications: data.get('applications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean), contact: data.get('contact'), description: data.get('description') } });
       if (group !== scope) location.hash = navigate(group);
       else await refresh();

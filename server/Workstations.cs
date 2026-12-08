@@ -57,6 +57,9 @@ internal static class Workstations
                 ('windows','windows-administration','windows-administration',ARRAY['administration']),
                 ('windows','windows-powershell','windows-powershell',ARRAY['powershell']),
                 ('windows','powershell-7','powershell-7',ARRAY['powershell']),
+                ('windows','windows-file-audit','windows-file-audit',ARRAY['file']),
+                ('windows','windows-usb-audit','windows-usb-audit',ARRAY['usb']),
+                ('windows','windows-print','windows-print',ARRAY['print']),
                 ('browser','browser','browser',ARRAY['browser']),
                 ('corporate','corporate','corporate',ARRAY['corporate']),
                 ('keycloak','keycloak','keycloak-admin',ARRAY['corporate']),
@@ -76,7 +79,8 @@ internal static class Workstations
                   WHEN source='windows-session' AND category='application' THEN 'focus'
                   WHEN source='windows-security' AND category='session' THEN 'windows-session-audit'
                   WHEN source='windows-security' AND category='administration' THEN 'windows-administration'
-                  WHEN source IN ('windows-security','windows-powershell','powershell-7') THEN source
+                  WHEN source IN ('windows-security','windows-powershell','powershell-7','windows-print',
+                                  'windows-file-audit','windows-usb-audit') THEN source
                   ELSE 'windows-events' END AS bucket,
                   count(*) AS records,min(occurred_at) first_at,max(occurred_at) last_at,max(received_at) received_at
                 FROM received GROUP BY device_id,bucket
