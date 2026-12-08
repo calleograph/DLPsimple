@@ -249,17 +249,58 @@ def verify_windows_operations(call, device_id, key, item):
                                context=dict(target_context, eventId="4726"))
     wrong_source = dict(reset_failed, id=str(uuid.uuid4()), source="windows-powershell")
     wrong_category = dict(reset_failed, id=str(uuid.uuid4()), category="diagnostic")
+    logon = dict(item, id=str(uuid.uuid4()), category="session", source="windows-security", session="0x1f", account=actor,
+                 action="interactive-logon", result="success",
+                 context={"eventId": "4624", "recordId": "30", "logonType": "10", "commandText": "SYNTHETIC_IGNORED"})
+    network_logon = dict(logon, id=str(uuid.uuid4()), context=dict(logon["context"], logonType="3"))
+    false_logon = dict(logon, id=str(uuid.uuid4()), action="interactive-logoff")
+    unlock = dict(logon, id=str(uuid.uuid4()), action="workstation-unlocked",
+                  context={"eventId": "4801", "recordId": "31", "wtsSessionId": "2"})
+    invalid_wts = dict(unlock, id=str(uuid.uuid4()), context=dict(unlock["context"], wtsSessionId="rdp"))
+    policy_change = dict(reset_failed, id=str(uuid.uuid4()), action="audit-policy-changed", result="success",
+                         context={"eventId": "4719", "recordId": "32", "objectId": str(uuid.uuid4()),
+                                  "auditChange": "success-added"})
+    raw_policy = dict(policy_change, id=str(uuid.uuid4()), context=dict(policy_change["context"], auditChange="free text"))
     response = call("POST", "/device/events", key=key,
                     data={"events": [powershell, membership, reset_failed, invalid_runspace, false_success, invalid_sid,
-                                     invalid_target, unconfirmed_result, unsupported_failure, wrong_source, wrong_category]})
-    expect(response == {"accepted": 3, "discarded": 8, "duplicates": 0}, "typed Windows outcome and identifier validation")
+                                     invalid_target, unconfirmed_result, unsupported_failure, wrong_source, wrong_category,
+                                     logon, network_logon, false_logon, unlock, invalid_wts, policy_change, raw_policy]})
+    expect(response == {"accepted": 6, "discarded": 12, "duplicates": 0}, "typed Windows outcome and identifier validation")
     rows = call("GET", params("/events", deviceId=device_id, account=actor), actor="analyst")
     expect({row["id"]: row["context"] for row in rows} == {
         powershell["id"]: {"eventId": "4106", "recordId": "17", "scriptBlockId": block, "runspaceId": runspace},
         membership["id"]: {"eventId": "4733", "recordId": "23",
                            "groupSid": "S-1-5-21-1-2-3-1001", "memberSid": "S-1-5-21-1-2-3-1002"},
         reset_failed["id"]: target_context,
+        logon["id"]: {"eventId": "4624", "recordId": "30", "logonType": "10"},
+        unlock["id"]: unlock["context"],
+        policy_change["id"]: policy_change["context"],
     }, "analyst timeline returns only the native event allowlist")
+
+
+def verify_forwarded_operations(call, item):
+    registration = call("POST", "/sources", actor="owner", data={"name": "isolated-directory-forwarder", "kind": "wef"})
+    source = registration["deviceId"]
+    call("PATCH", "/devices/" + source + "/group", actor="owner", status=204, data={"group": "test-forwarded-typed"})
+    call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["directory", "security"],
+         applications=[], group="test-forwarded-typed", description="Scoped projected directory changes and USB disk recognition"))
+    context = {"eventId": "5136", "recordId": "405", "originHost": "dc.example.test",
+               "directoryAttribute": "userAccountControl", "objectId": str(uuid.uuid4()), "operationId": str(uuid.uuid4())}
+    change = dict(item, id=str(uuid.uuid4()), category="directory", source="windows-event-forwarding",
+                  account="S-1-5-21-1-2-3-1000", session="0xc7", action="directory-attribute-value-added",
+                  result="success", context=dict(context, reason="SYNTHETIC_IGNORED"))
+    unknown_attribute = dict(change, id=str(uuid.uuid4()), context=dict(context, directoryAttribute="unicodePwd"))
+    disk = dict(item, id=str(uuid.uuid4()), category="security", source="windows-event-forwarding", account=None,
+                session=None, action="usb-disk-recognized", result="success",
+                context={"eventId": "6416", "recordId": "671", "originHost": "pc.example.test", "protocol": "usbstor"})
+    assigned_user = dict(disk, id=str(uuid.uuid4()), account=change["account"])
+    result = call("POST", "/device/events", key=registration["deviceToken"],
+                  data={"events": [change, unknown_attribute, disk, assigned_user]})
+    expect(result == {"accepted": 2, "discarded": 2, "duplicates": 0}, "typed forwarded audit filters")
+    rows = {row["id"]: row for row in call("GET", params("/events", deviceId=source), actor="analyst")}
+    expect(rows[change["id"]]["context"] == context and rows[change["id"]]["eventHostname"] == "dc.example.test" and
+           rows[disk["id"]]["account"] is None and rows[disk["id"]]["eventHostname"] == "pc.example.test",
+           "only approved directory projection and machine-level USB evidence are exposed")
 
 
 def verify_observations(call, device_id, key, item, now):
@@ -610,6 +651,7 @@ def smoke(config):
         verify_browser_binding(call)
         verify_exchange_tracking(call, config, directory, source["deviceToken"])
         verify_windows_operations(call, device["deviceId"], key, item)
+        verify_forwarded_operations(call, item)
         verify_observations(call, device["deviceId"], key, item, now)
 
         case = call("POST", "/cases", actor="owner", status=201,
@@ -644,6 +686,12 @@ def smoke(config):
         call("POST", path + "/members", actor="owner", status=204, data={"username": analyst["username"]})
         accessible = call("GET", path, actor="analyst")
         expect(len(accessible["events"]) == 2 and len(accessible["materials"]) == 3, "case links")
+        related_query = params("/events/related", subjectDeviceId=device["deviceId"],
+                               **{"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": now.isoformat()})
+        call("GET", related_query, actor="admin", status=403)
+        related = call("GET", related_query, actor="analyst")
+        expect([(row["id"], row["events"], row["snapshots"]) for row in related["cases"]] == [(case["id"], 1, 1)],
+               "subject shows only its linked events and PNGs in cases accessible to the analyst")
         screenshots = call("GET", case_timeline, actor="analyst")
         expect([row["id"] for row in screenshots] == [event_id], "PNG filter runs before the timeline limit")
         expect([{key: row[key] for key in ("id", "contentType", "filename")} for row in screenshots[0]["materials"]] ==
@@ -661,6 +709,8 @@ def smoke(config):
                                     basis="Synthetic test", severity="low"))
         other_path = "/cases/" + other_case["id"]
         call("POST", other_path + "/events", actor="owner", status=204, data={"eventId": event_id})
+        expect([row["id"] for row in call("GET", related_query, actor="analyst")["cases"]] == [case["id"]],
+               "subject evidence does not expose another case")
         other_material = call("POST", other_path + "/materials", actor="owner", status=201, upload=(document, event_id))
         call("GET", other_path + "/materials/" + other_material["id"], actor="analyst", status=404)
         follow_up = call("GET", params("/events", caseId=case["id"], material="text"), actor="analyst")
@@ -739,13 +789,14 @@ def smoke(config):
         expect({"view_material", "export_case", "revoke_device", "search_timeline_subjects"} <= {row["action"] for row in audit},
                "administrative and evidence audit")
         phrase = "Synthetic configuration archive passphrase"
+        policy_groups = {policy["group"] for policy in call("GET", "/policies", actor="owner")}
         config = call("POST", "/configuration/export", actor="owner", data={"passphrase": phrase}, binary=True)
         expect(config.startswith(b"DLPcfg1") and b"Synthetic trials" not in config, "encrypted configuration")
         restore = dict(passphrase=phrase, content=base64.b64encode(config).decode())
         call("POST", "/configuration/import", actor="owner", status=400,
              data=dict(restore, passphrase="Synthetic incorrect passphrase"))
         restored = call("POST", "/configuration/import", actor="owner", data=restore)
-        expect(restored["organization"] == "Synthetic trials" and restored["policies"] == 3, "portable configuration")
+        expect(restored["organization"] == "Synthetic trials" and restored["policies"] == len(policy_groups), "portable configuration")
         group = "Inventory Trial"
         token = call("POST", "/enrollment-tokens", actor="admin", data={"group": group})["token"]
         inventory_device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname="inventory-client"))

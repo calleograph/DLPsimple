@@ -6,7 +6,8 @@ import { browserBindingEditor } from './browser-binding.js';
 import { incidentDelivery } from './integration-actions.js';
 
 const sourceTypes = { browser: 'Браузер', wef: 'Windows Event Forwarding', directory: 'Каталог',
-  corporate: 'Корпоративная система', security: 'Система информационной безопасности', exchange: 'Exchange Server', keycloak: 'Keycloak Admin Events' };
+  corporate: 'Корпоративная система', security: 'Система информационной безопасности', exchange: 'Exchange Server',
+  keycloak: 'Keycloak Admin Events', 'document-gateway': 'Документный шлюз S3' };
 const supportedFields = {
   action: 'Действие', result: 'Результат', source: 'Источник', account: 'Учётная запись', provider: 'Поставщик событий',
   channel: 'Канал', domain: 'Домен', application: 'Имя приложения', processName: 'Имя процесса',
@@ -15,6 +16,7 @@ const supportedFields = {
   sha256: 'Контрольная сумма SHA-256', policyVersion: 'Версия политики', sourceState: 'Состояние источника',
   messageText: 'Текст корпоративного сообщения', searchQuery: 'Поисковый запрос корпоративного источника',
   commandText: 'Текст команды корпоративного источника',
+  documentText: 'Извлечённый текст документа', documentMedia: 'Тип документа', documentBytes: 'Размер документа в байтах',
 };
 const modes = { equals: 'Точное совпадение', contains: 'Содержит', regex: 'Регулярное выражение', dictionary: 'Словарь' };
 const statuses = { new: 'Новый', review: 'На рассмотрении', resolved: 'Решён' };
@@ -22,14 +24,18 @@ const severity = { low: 'neutral', medium: 'info', high: 'warn', critical: 'bad'
 const severityPill = (value) => pill(severityNames[value] || val(value), severity[value]);
 
 export async function sources(main, { refresh }) {
-  const items = list(await api('/sources'));
+  const [items, integrations] = await Promise.all([api('/sources').then(list), api('/integrations').then(list)]);
+  const destinations = new Map(integrations.filter(item => item.kind === 's3').map(item => [item.id, item.name]));
   const feedback = h('div', { role: 'status' });
   const exchangeScope = field('Код области Exchange', 'exchangeScope', {
     maxlength: 48, pattern: '[a-z0-9][a-z0-9._\\-]{0,47}', autocomplete: 'off',
     hint: 'Укажите согласованный код, например audit-inbox-a.',
   });
+  const destination = field('Хранилище назначения', 'destinationId', {
+    choices: Object.fromEntries([['', 'Выберите S3-хранилище'], ...destinations]),
+  });
   const create = form([field('Название источника', 'name', { required: true, maxlength: 120 }),
-    field('Тип источника', 'kind', { choices: sourceTypes, required: true }), exchangeScope], 'Зарегистрировать источник', async (values) => {
+    field('Тип источника', 'kind', { choices: sourceTypes, required: true }), exchangeScope, destination], 'Зарегистрировать источник', async (values) => {
     const result = await api('/sources', { method: 'POST', body: Object.fromEntries(values) });
     const copied = h('small', { role: 'status' });
     create.replaceWith(h('section', { class: 'mfa-key' }, h('h3', {}, 'Данные зарегистрированного источника'),
@@ -39,14 +45,19 @@ export async function sources(main, { refresh }) {
         button('Ключ сохранён', { tone: 'primary', onclick: refresh })), copied));
     main.querySelector('.mfa-key button').focus();
   });
-  function showExchangeScope() {
-    const needed = create.elements.kind.value === 'exchange';
-    exchangeScope.hidden = !needed;
-    create.elements.exchangeScope.required = needed;
-    create.elements.exchangeScope.disabled = !needed;
+  function showSettings() {
+    const kind = create.elements.kind.value;
+    for (const [field, name, active] of [
+      [exchangeScope, 'exchangeScope', kind === 'exchange'],
+      [destination, 'destinationId', kind === 'document-gateway'],
+    ]) {
+      field.hidden = !active;
+      create.elements[name].required = active;
+      create.elements[name].disabled = !active;
+    }
   }
-  create.elements.kind.addEventListener('change', showExchangeScope);
-  showExchangeScope();
+  create.elements.kind.addEventListener('change', showSettings);
+  showSettings();
   const rows = items.map((item) => {
     const name = item.name || item.hostname || item.id;
     const kind = item.sourceKind || item.kind || item.sourceStatus?.kind;
@@ -65,6 +76,7 @@ export async function sources(main, { refresh }) {
       sourceTypes[kind] || val(kind), mono(item.id), date(lastContact),
       pill(item.revoked ? 'Отозван' : 'Зарегистрирован', item.revoked ? 'bad' : 'good'),
       disclosure('Сведения', [kind === 'exchange' && listDetails([['Код области Exchange', item.exchangeScope]]),
+        kind === 'document-gateway' && listDetails([['Хранилище назначения', destinations.get(item.destinationId) || 'Недоступно']]),
         item.sourceStatus && metadata(item.sourceStatus), !item.revoked && deviceGroupForm(item, refresh),
         kind === 'browser' && !item.revoked && browserBindingEditor(item, refresh), revoke])];
   });
@@ -96,18 +108,29 @@ export async function rules(main, { refresh }) {
     group.querySelector('select').focus();
     add.disabled = extra.children.length >= 7;
   } });
+  const effect = field('Действие шлюза', 'effect', {
+    choices: { detect: 'Зарегистрировать инцидент', block: 'Остановить передачу и зарегистрировать инцидент' },
+  });
   const create = form([field('Название правила', 'label', { maxlength: 120, required: true }),
     h('div', { class: 'field-row' }, field('Категория', 'category', { choices: { '': 'Все категории', ...commonCategories } }),
       field('Критичность', 'severity', { choices: severityNames, value: 'medium' })),
+    effect,
     h('fieldset', { class: 'rule-group' }, h('legend', {}, 'Основное условие'), ruleCondition()), extra,
     h('div', { class: 'actions' }, add)], 'Создать правило', async (values) => {
     const fields = values.getAll('field');
     const comparisons = values.getAll('mode');
     const patterns = values.getAll('pattern');
     const [first, ...conditions] = fields.map((fieldName, index) => ({ field: fieldName, mode: comparisons[index], pattern: patterns[index] }));
-    await api('/rules', { method: 'POST', body: { ...first, conditions, label: values.get('label'), category: values.get('category'), severity: values.get('severity') } });
+    await api('/rules', { method: 'POST', body: { ...first, conditions, label: values.get('label'), category: values.get('category'),
+      severity: values.get('severity'), effect: values.get('effect') } });
     await refresh();
   });
+  function showEffect() {
+    effect.hidden = create.elements.category.value !== 'file';
+    create.elements.effect.disabled = effect.hidden;
+  }
+  create.elements.category.addEventListener('change', showEffect);
+  showEffect();
   const rows = items.map((item) => {
     const conditions = [item, ...list(item.conditions)].map((clause) => h('li', {}, `${supportedFields[clause.field] || clause.field} · ${modes[clause.mode]} · `, mono(clause.pattern)));
     const disable = item.enabled && button('Отключить', { tone: 'danger-text', onclick: async () => {
@@ -115,7 +138,9 @@ export async function rules(main, { refresh }) {
       try { await api(`/rules/${id(item.id)}/disable`, { method: 'POST' }); await refresh(); }
       catch (error) { feedback.replaceChildren(errorMessage(error)); }
     } });
-    return [h('strong', {}, item.label), item.category ? categoryName(item.category) : 'Все категории', severityPill(item.severity),
+    return [h('div', { class: 'cell-stack' }, h('strong', {}, item.label),
+      item.effect === 'block' && h('small', {}, 'Останавливает передачу')),
+      item.category ? categoryName(item.category) : 'Все категории', severityPill(item.severity),
       pill(item.enabled ? 'Включено' : 'Выключено', item.enabled ? 'good' : 'neutral'), disclosure('Условия', [h('ul', { class: 'condition-list' }, conditions), disable])];
   });
   main.replaceChildren(title('Правила анализа', 'Инцидент возникает, когда событие соответствует всем условиям правила.'), feedback,
@@ -124,7 +149,10 @@ export async function rules(main, { refresh }) {
 }
 
 export async function incidents(main, { refresh }) {
-  const [items, connectors] = await Promise.all([api('/incidents').then(list), api('/integration-actions').then(list)]);
+  const eventId = new URLSearchParams(location.hash.split('?')[1] || '').get('eventId');
+  const [items, connectors] = await Promise.all([
+    api(eventId ? `/incidents?eventId=${id(eventId)}` : '/incidents').then(list), api('/integration-actions').then(list),
+  ]);
   const rows = items.map((item) => [date(item.createdAt), h('div', { class: 'cell-stack' }, h('strong', {}, val(item.label)), h('small', {}, val(item.action))),
     severityPill(item.severity), pill(statuses[item.status] || val(item.status), item.status === 'resolved' ? 'good' : 'info'),
     disclosure('Открыть', [listDetails([['Событие', mono(item.eventId)], ['Устройство', mono(item.deviceId)]]),
@@ -134,7 +162,8 @@ export async function incidents(main, { refresh }) {
         await api(`/incidents/${id(item.id)}/status`, { method: 'POST', body: Object.fromEntries(values) });
         await refresh();
       })])]);
-  main.replaceChildren(title('Инциденты', 'Срабатывания правил на поступивших событиях.', button('Обновить', { symbol: 'refresh', onclick: refresh })),
+  main.replaceChildren(title('Инциденты', eventId ? 'Срабатывания правил на выбранном событии.' : 'Срабатывания правил на поступивших событиях.',
+    eventId ? link('Все инциденты', '#incidents', { tone: 'quiet' }) : button('Обновить', { symbol: 'refresh', onclick: refresh })),
     panel('Срабатывания', table('Инциденты', ['Создан', 'Правило и событие', 'Критичность', 'Статус', 'Управление'], rows, 'Срабатываний правил пока нет.')));
 }
 
@@ -145,6 +174,7 @@ const integrationStatus = (value) => value === 'ok' ? pill('Связь подт�
   : value === 'error' ? pill('Ошибка проверки', 'bad') : pill('Не проверено');
 const probeStages = { address: 'Адрес каталога', bind: 'TLS и служебный вход', search: 'Чтение Base DN', complete: 'Чтение Base DN подтверждено' };
 const integrationOperations = { incident_notice: 'Уведомление об инциденте', incident_syslog: 'Отправка события в SIEM',
+  document_delivery: 'Передача проверенного документа',
   material_analysis: 'Анализ материала', material_s3_copy: 'Сохранение копии в S3', material_s3_read: 'Чтение копии из S3',
   directory_sync: 'Синхронизация каталога' };
 

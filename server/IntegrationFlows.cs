@@ -189,7 +189,7 @@ internal static class IntegrationFlows
         });
     }
 
-    private static async Task<Connector> ReadConnector(NpgsqlConnection db, Secrets secrets, Guid id, string kind,
+    internal static async Task<Connector> ReadConnector(NpgsqlConnection db, Secrets secrets, Guid id, string kind,
         bool lockConnector = false)
     {
         var sql = "SELECT endpoint,configuration FROM integration_settings WHERE id=$1 AND kind=$2";
@@ -201,7 +201,7 @@ internal static class IntegrationFlows
         return new(id, Integrations.Endpoint(row.GetString(0), kind), details);
     }
 
-    private static async Task<IResult> DoFlow(NpgsqlConnection db, Connector connector, string operation, CancellationToken cancellation,
+    internal static async Task<IResult> DoFlow(NpgsqlConnection db, Connector connector, string operation, CancellationToken cancellation,
         Func<CancellationToken, Task<IResult>> work, int seconds = 15)
     {
         if (!await TransferSlots.WaitAsync(TimeSpan.FromSeconds(2), cancellation))
@@ -239,7 +239,7 @@ internal static class IntegrationFlows
         }
     }
 
-    private static AmazonS3Client S3Client(Connector connector) => new(
+    internal static AmazonS3Client S3Client(Connector connector) => new(
         new BasicAWSCredentials(connector.Details.Username, connector.Details.Password), new AmazonS3Config
         {
             ServiceURL = connector.Uri.GetLeftPart(UriPartial.Authority),
@@ -247,7 +247,7 @@ internal static class IntegrationFlows
         });
 
     private static string ObjectKey(Guid id, Guid material) => $"dlpsimple/evidence/{id:D}/{material:D}.bin";
-    private sealed record Connector(Guid Id, Uri Uri, Integrations.Details Details);
+    internal sealed record Connector(Guid Id, Uri Uri, Integrations.Details Details);
     internal sealed record ConnectorInput(Guid IntegrationId);
     internal sealed record DeliveryInput(Guid IntegrationId, string? Kind);
 }

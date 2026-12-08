@@ -9,7 +9,7 @@ internal static partial class Devices
 {
     internal static readonly string[] Categories =
         ["session", "application", "process", "powershell", "administration", "diagnostic", "browser", "directory",
-         "corporate", "security", "test-screenshot", SoftwareInventory.Category, HardwareInventory.Category];
+         "corporate", "security", "test-screenshot", DocumentGateway.Category, SoftwareInventory.Category, HardwareInventory.Category];
     private static readonly HashSet<string> MetadataKeys = new(StringComparer.Ordinal)
     {
         "eventId", "recordId", "provider", "channel", "logonType", "processName", "application", "idleMs",
@@ -17,7 +17,8 @@ internal static partial class Devices
         "sourceState", "targetAccount", "groupId", "appLabel", "policyVersion", "ruleId", "protocol",
         "seconds", "processId", "parentProcessId", "scriptBlockId", "messageNumber", "messageTotal",
         "groupSid", "memberSid", "sha256", "width", "height", "originHost", "runspaceId", "exchangeScope", "windowTitle",
-        "targetSid", "activityState", "realmId", "actorRealmId"
+        "targetSid", "activityState", "realmId", "actorRealmId", "documentMedia", "documentBytes",
+        "wtsSessionId", "auditChange", "directoryAttribute"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -29,6 +30,7 @@ internal static partial class Devices
         api.MapGet("/device/policy", CurrentPolicy);
         api.MapPost("/device/heartbeat", Heartbeat);
         api.MapPost("/device/events", Ingest);
+        DocumentGateway.Map(api);
         HardwareInventory.Map(api);
         FleetGroups.Map(api);
         api.MapGet("/devices", List).RequireAuthorization("manage");
@@ -44,6 +46,7 @@ internal static partial class Devices
         api.MapGet("/fleet/versions", FleetVersions).RequireAuthorization("manage");
         api.MapGet("/events", Timeline).RequireAuthorization("investigate");
         api.MapGet("/events/subjects", SearchSubjects).RequireAuthorization("investigate");
+        api.MapGet("/events/related", RelatedEvents).RequireAuthorization("investigate");
         api.MapGet("/events/activity", Activity).RequireAuthorization("investigate");
     }
 
@@ -133,11 +136,13 @@ internal static partial class Devices
                 'id',d.id,'hostname',d.hostname,'os',d.os,'version',d.version,'registeredAt',d.registered_at,
                 'lastSeen',d.last_seen,'policyVersion',d.policy_version,'queueDepth',d.queue_depth,
                 'error',d.error,'sourceStatus',d.source_status,'revoked',d.revoked,'sourceKind',d.source_kind,'group',d.group_name,
-                'lastEventReceivedAt',d.last_event_received_at,'exchangeScope',d.exchange_scope)
+                'lastEventReceivedAt',d.last_event_received_at,'exchangeScope',d.exchange_scope,
+                'destinationId',g.integration_id)
                 || CASE WHEN b.source_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('browserBinding',
                     jsonb_build_object('deviceId',b.device_id,'hostname',subject.hostname,
                         'configuredAccount',b.configured_account,'boundAt',b.bound_at,'active',NOT subject.revoked)) END x
-                FROM devices d LEFT JOIN browser_bindings b ON b.source_id=d.id
+                FROM devices d LEFT JOIN document_gateways g ON g.device_id=d.id
+                LEFT JOIN browser_bindings b ON b.source_id=d.id
                 LEFT JOIN devices subject ON subject.id=b.device_id
                 WHERE (d.source_kind<>'windows')=$1 ORDER BY d.hostname,d.id LIMIT 10000) inventory
             """, sources);
@@ -189,7 +194,8 @@ internal static partial class Devices
     private static async Task<IResult> RegisterSource(SourceInput input, HttpContext http, Store store)
     {
         var name = Store.Require(input.Name, "Имя источника", 128);
-        var kind = Store.EnumValue(input.Kind, "Тип источника", "browser", "wef", "directory", "corporate", "security", "exchange", "keycloak");
+        var kind = Store.EnumValue(input.Kind, "Тип источника", "browser", "wef", "directory", "corporate", "security",
+            "exchange", "keycloak", DocumentGateway.Source);
         var exchangeScope = kind == "exchange" ? Store.Require(input.ExchangeScope, "Код области Exchange", 48) : "";
         if (kind == "exchange" && !ExchangeScope().IsMatch(exchangeScope))
             throw new RequestError("Используйте строчные латинские буквы, цифры, точку, дефис или подчёркивание в коде области.");
@@ -197,10 +203,16 @@ internal static partial class Devices
         var id = Guid.NewGuid();
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
+        if (kind == DocumentGateway.Source && (input.DestinationId is not { } target ||
+            await Store.Scalar<Guid>(db, "SELECT id FROM integration_settings WHERE id=$1 AND kind='s3' FOR KEY SHARE", target)
+                == Guid.Empty))
+            throw new RequestError("Выберите отдельное S3-хранилище для документного шлюза.");
         await Store.Execute(db, """
             INSERT INTO devices (id,secret_digest,hostname,os,version,source_kind,exchange_scope)
             VALUES($1,$2,$3,'Источник аудита','v1',$4,NULLIF($5,''))
             """, id, Secrets.Digest(secret), name, kind, exchangeScope);
+        if (kind == DocumentGateway.Source)
+            await Store.Execute(db, "INSERT INTO document_gateways(device_id,integration_id) VALUES($1,$2)", id, input.DestinationId!.Value);
         await Store.Audit(db, Accounts.Actor(http), "create_audit_source", id.ToString());
         await tx.CommitAsync();
         return Results.Ok(new { deviceId = id, deviceToken = secret });
@@ -302,6 +314,7 @@ internal static partial class Devices
                     "administration" or "diagnostic" or "test-screenshot",
                 "wef" => category is "session" or "process" or "powershell" or "administration" or "directory" or "security",
                 "exchange" or "keycloak" => category == "corporate",
+                DocumentGateway.Source => false,
                 _ => category == sourceKind
             };
             if (!enabled || !categories.Contains(category) || !allowedBySource)
@@ -321,6 +334,11 @@ internal static partial class Devices
             var session = canIdentifyAccount ? Store.Require(entry.Session, "Сеанс", 96, 0) : "";
             var action = Store.Require(entry.Action, "Действие", 120);
             var source = Store.Require(entry.Source, "Источник", 128);
+            if (source == DocumentGateway.Source)
+            {
+                discarded++;
+                continue;
+            }
             if (fields.TryGetValue("windowTitle", out var caption) &&
                 (sourceKind != "windows" || category != "application" || source != "windows-session" ||
                  action is not ("foreground-entered" or "foreground-left" or "foreground-observed") || app is null ||
@@ -355,7 +373,18 @@ internal static partial class Devices
                 fields.Remove("realmId");
                 fields.Remove("actorRealmId");
             }
+            if (source == NextcloudActivity.Source &&
+                !NextcloudActivity.Validate(sourceKind, device, entry.Id, action, result, account, session, fields))
+            {
+                discarded++;
+                continue;
+            }
             if (sourceKind == "windows" && !ValidateWindowsOperation(category, source, action, result, account, session, fields))
+            {
+                discarded++;
+                continue;
+            }
+            if (!ValidateForwardedOperation(sourceKind, category, source, action, result, account, session, fields))
             {
                 discarded++;
                 continue;
@@ -364,6 +393,8 @@ internal static partial class Devices
             {
                 fields.Remove("runspaceId");
                 fields.Remove("targetSid");
+                fields.Remove("wtsSessionId");
+                fields.Remove("auditChange");
             }
             var context = JsonSerializer.Serialize(fields);
             var binding = browserBinding is not null && entry.OccurredAt.UtcDateTime >= browserBinding.BoundAt ? browserBinding : null;
@@ -415,6 +446,53 @@ internal static partial class Devices
         string session, Dictionary<string, string> fields)
     {
         var eventId = fields.GetValueOrDefault("eventId");
+        var nativeSession = eventId switch
+        {
+            "4624" => "interactive-logon",
+            "4634" => "interactive-logoff",
+            "4647" => "user-initiated-logoff",
+            "4800" => "workstation-locked",
+            "4801" => "workstation-unlocked",
+            _ => null
+        };
+        if (nativeSession is not null || action is "interactive-logon" or "interactive-logoff" or "user-initiated-logoff"
+            or "workstation-locked" or "workstation-unlocked")
+        {
+            if (category != "session" || source != "windows-security" || action != nativeSession ||
+                result != "success" || !ValidSid(account) || !ValidSession(session) || !ValidRecordId(fields))
+                return false;
+            if (eventId is "4624" or "4634")
+            {
+                if (fields.GetValueOrDefault("logonType") is not ("2" or "10" or "11" or "12") || session == "0x0")
+                    return false;
+                Keep(fields, ["eventId", "recordId", "logonType"]);
+            }
+            else if (eventId is "4800" or "4801")
+            {
+                if (fields.TryGetValue("wtsSessionId", out var wts) &&
+                    !uint.TryParse(wts, NumberStyles.None, CultureInfo.InvariantCulture, out _))
+                    return false;
+                Keep(fields, ["eventId", "recordId", "wtsSessionId"]);
+            }
+            else
+                Keep(fields, ["eventId", "recordId"]);
+            return true;
+        }
+
+        fields.Remove("wtsSessionId");
+        if (eventId == "4719" || action == "audit-policy-changed")
+        {
+            var changes = fields.GetValueOrDefault("auditChange")?.Split(',');
+            if (category != "administration" || source != "windows-security" || eventId != "4719" ||
+                action != "audit-policy-changed" || result != "success" || !ValidSid(account) || !ValidSession(session) ||
+                !ValidRecordId(fields) || !NormalizeGuid(fields, "objectId") || changes is not { Length: >= 1 and <= 2 } ||
+                changes.Any(change => change is not ("success-removed" or "failure-removed" or "success-added" or "failure-added")))
+                return false;
+            Keep(fields, ["eventId", "recordId", "objectId", "auditChange"]);
+            return true;
+        }
+        fields.Remove("auditChange");
+
         var accountAction = eventId switch
         {
             "4720" => "account-created",
@@ -422,10 +500,11 @@ internal static partial class Devices
             "4724" => "account-password-reset-attempted",
             "4725" => "account-disabled",
             "4726" => "account-deleted",
+            "4738" => "account-modified",
             _ => null
         };
         if (accountAction is not null || action is "account-created" or "account-enabled" or
-            "account-password-reset-attempted" or "account-disabled" or "account-deleted")
+            "account-password-reset-attempted" or "account-disabled" or "account-deleted" or "account-modified")
         {
             if (category != "administration" || source != "windows-security" || action != accountAction ||
                 (result != "success" && (eventId != "4724" || result != "failure")) ||
@@ -612,7 +691,7 @@ internal static partial class Devices
     internal static string? NullableString(NpgsqlDataReader rows, int index) =>
         rows.IsDBNull(index) ? null : rows.GetString(index);
 
-    internal sealed record SourceInput(string? Name, string? Kind, string? ExchangeScope);
+    internal sealed record SourceInput(string? Name, string? Kind, string? ExchangeScope, Guid? DestinationId);
     internal sealed record GroupInput(string? Group);
     internal sealed record TokenInput(int? Minutes, string? Group);
     internal sealed record EnrollInput(string? Token, string? Hostname, string? Os, string? Version);
@@ -628,10 +707,26 @@ internal static partial class Devices
         public string DeliveryHostname => Hostname;
         public string ActionLabel => (Source, Action) switch
         {
+            ("windows-security", "interactive-logon") => "Вход в интерактивный сеанс",
+            ("windows-security", "interactive-logoff") => "Завершение интерактивного сеанса",
+            ("windows-security", "user-initiated-logoff") => "Запрос выхода из сеанса",
+            ("windows-security", "workstation-locked") => "Блокировка рабочего места",
+            ("windows-security", "workstation-unlocked") => "Разблокировка рабочего места",
+            ("windows-session", "remote-connected") => "Удалённый сеанс подключён по уведомлению WTS",
+            ("windows-session", "remote-disconnected") => "Удалённый сеанс отключён по уведомлению WTS",
+            ("windows-security", "process-started") => "Запуск процесса",
+            ("windows-security", "process-exited") => "Завершение процесса",
+            ("windows-security", "audit-policy-changed") => "Изменение системной политики аудита",
+            ("windows-event-forwarding", "directory-attribute-value-added") => "Добавление значения атрибута каталога",
+            ("windows-event-forwarding", "directory-attribute-value-removed") => "Удаление значения атрибута каталога",
+            ("windows-event-forwarding", "usb-disk-recognized") => "Windows распознала USB-накопитель",
+            ("windows-event-forwarding", "session-reconnected") => "Штатный аудит подтверждает подключение к сеансу",
+            ("windows-event-forwarding", "session-disconnected") => "Штатный аудит подтверждает отключение от сеанса",
             ("windows-security", "account-created") => "Создание учётной записи",
             ("windows-security", "account-enabled") => "Включение учётной записи",
             ("windows-security", "account-disabled") => "Отключение учётной записи",
             ("windows-security", "account-deleted") => "Удаление учётной записи",
+            ("windows-security", "account-modified") => "Изменение учётной записи",
             ("windows-security", "account-password-reset-attempted") => "Попытка сброса пароля",
             ("windows-security", "group-member-added") => "Добавление участника группы",
             ("windows-security", "group-member-removed") => "Удаление участника группы",
@@ -645,17 +740,30 @@ internal static partial class Devices
             ("keycloak-admin", "user-created") => "Создание пользователя",
             ("keycloak-admin", "user-updated") => "Изменение пользователя",
             ("keycloak-admin", "user-deleted") => "Удаление пользователя",
+            (NextcloudActivity.Source, "file-created") => "Создание файла в Nextcloud",
+            (NextcloudActivity.Source, "file-changed") => "Изменение файла в Nextcloud",
+            (NextcloudActivity.Source, "file-deleted") => "Удаление файла в Nextcloud",
+            (NextcloudActivity.Source, "file-restored") => "Восстановление файла в Nextcloud",
+            ("managed-browser", "active-domain") => "Разрешённый домен во вкладке",
+            (DocumentGateway.Source, "document-submitted") => "Проверка документа перед отправкой",
+            (DocumentGateway.Source, "document-transferred") => "Документ принят хранилищем",
             ("approved-receipt-winforms", "request-approved") => "Согласование заявки",
             _ => Action
         };
         public string? ResultLabel => (Source, Result) switch
         {
-            ("windows-security" or "keycloak-admin", "success") => "Успех по аудиту",
+            (DocumentGateway.Source, "blocked") => "Передача предотвращена",
+            (DocumentGateway.Source, "unscannable") => "Передача остановлена, документ не прошёл анализ",
+            (DocumentGateway.Source, "pending") => "Документ разрешён к отправке",
+            (DocumentGateway.Source, "transferred") => "Доставка подтверждена",
+            ("windows-security" or "windows-event-forwarding" or "keycloak-admin", "success") => "Успех по аудиту",
             ("windows-security" or "keycloak-admin", "failure") => "Отказ по аудиту",
             ("windows-powershell" or "powershell-7", "completed") => "Вызов завершён",
             ("windows-powershell" or "powershell-7", "started") => "Вызов начат",
             ("windows-session", "observed") => "Наблюдалось",
             ("approved-receipt-winforms", "approved") => "Согласована",
+            (NextcloudActivity.Source, "success") => "Зарегистрировано Nextcloud",
+            ("managed-browser", "observed") => "Наблюдалось",
             _ => Result
         };
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

@@ -53,12 +53,14 @@ internal static class Workstations
                 ('windows','session','session',ARRAY['session']),
                 ('windows','focus','focus',ARRAY['application']),
                 ('windows','windows-security','windows-security',ARRAY['process']),
+                ('windows','windows-session-audit','windows-session-audit',ARRAY['session']),
                 ('windows','windows-administration','windows-administration',ARRAY['administration']),
                 ('windows','windows-powershell','windows-powershell',ARRAY['powershell']),
                 ('windows','powershell-7','powershell-7',ARRAY['powershell']),
                 ('browser','browser','browser',ARRAY['browser']),
                 ('corporate','corporate','corporate',ARRAY['corporate']),
                 ('keycloak','keycloak','keycloak-admin',ARRAY['corporate']),
+                ('document-gateway','document-gateway','document-gateway',ARRAY['file']),
                 ('exchange','exchange','exchange',ARRAY['corporate']),
                 ('directory','directory','directory',ARRAY['directory']),
                 ('security','security','security',ARRAY['security']),
@@ -72,6 +74,7 @@ internal static class Workstations
                 SELECT device_id,CASE WHEN source_kind<>'windows' THEN source_kind
                   WHEN source='windows-session' AND category='session' THEN 'session'
                   WHEN source='windows-session' AND category='application' THEN 'focus'
+                  WHEN source='windows-security' AND category='session' THEN 'windows-session-audit'
                   WHEN source='windows-security' AND category='administration' THEN 'windows-administration'
                   WHEN source IN ('windows-security','windows-powershell','powershell-7') THEN source
                   ELSE 'windows-events' END AS bucket,

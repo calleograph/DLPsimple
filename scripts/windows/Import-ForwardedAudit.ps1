@@ -39,7 +39,11 @@ $events = @{
     4728 = @('directory', 'group-member-added', 'SubjectUserSid', 'SubjectLogonId')
     4732 = @('directory', 'group-member-added', 'SubjectUserSid', 'SubjectLogonId')
     4756 = @('directory', 'group-member-added', 'SubjectUserSid', 'SubjectLogonId')
+    4729 = @('directory', 'group-member-removed', 'SubjectUserSid', 'SubjectLogonId')
+    4733 = @('directory', 'group-member-removed', 'SubjectUserSid', 'SubjectLogonId')
+    4757 = @('directory', 'group-member-removed', 'SubjectUserSid', 'SubjectLogonId')
     5136 = @('directory', 'directory-object-modified', 'SubjectUserSid', 'SubjectLogonId')
+    6416 = @('security', 'usb-disk-recognized', '', '')
     4104 = @('powershell', 'script-block-processed', '', '')
 }
 $ids = @($events.Keys | Where-Object { $policy.categories -contains $events[$_][0] })
@@ -88,6 +92,9 @@ try {
             if ($row.Id -eq 4104 -and $row.ProviderName -notin @('Microsoft-Windows-PowerShell', 'PowerShellCore')) { return }
             if ($row.Id -ne 4104 -and $row.ProviderName -ne 'Microsoft-Windows-Security-Auditing') { return }
             $meta = @{ originHost = $row.MachineName; eventId = [string]$row.Id; recordId = [string]$row.RecordId }
+            $action = $rule[1]
+            $outcome = 'observed'
+            $auditSuccess = ($row.Keywords -band [long][System.Diagnostics.Eventing.Reader.StandardEventKeywords]::AuditSuccess) -ne 0
             switch ($row.Id) {
                 { $_ -in 4624, 4634 } {
                     $logonType = Read-Field $row 'LogonType'
@@ -99,17 +106,40 @@ try {
                     if (-not $application -or $policy.applications -notcontains $application) { return }
                     $meta.application = $application
                 }
-                { $_ -in 4728, 4732, 4756 } {
+                { $_ -in 4728, 4729, 4732, 4733, 4756, 4757 } {
                     $group = Read-Field $row 'TargetSid'
                     $member = Read-Field $row 'MemberSid'
-                    if ($group -match '^S-1-[0-9-]+$') { $meta.groupSid = $group }
-                    if ($member -match '^S-1-[0-9-]+$') { $meta.memberSid = $member }
+                    if (!$auditSuccess -or $group -cnotmatch '^S-1-(?:[0-9]+-)*[0-9]+$' -or
+                        $member -cnotmatch '^S-1-(?:[0-9]+-)*[0-9]+$') { return }
+                    $meta.groupSid = $group
+                    $meta.memberSid = $member
+                    $outcome = 'success'
                 }
                 5136 {
-                    $result = [Guid]::Empty
-                    if ([Guid]::TryParse((Read-Field $row 'ObjectGUID'), [ref]$result)) {
-                        $meta.objectId = [string]$result
+                    $object = [Guid]::Empty
+                    $correlation = [Guid]::Empty
+                    $attribute = Read-Field $row 'AttributeLDAPDisplayName'
+                    if (!$auditSuccess -or $attribute -cnotin @('member', 'userAccountControl', 'servicePrincipalName', 'nTSecurityDescriptor') -or
+                        ![Guid]::TryParse((Read-Field $row 'ObjectGUID'), [ref]$object) -or $object -eq [Guid]::Empty -or
+                        ![Guid]::TryParse((Read-Field $row 'OpCorrelationID'), [ref]$correlation) -or $correlation -eq [Guid]::Empty) { return }
+                    $action = switch (Read-Field $row 'OperationType') {
+                        '%%14674' { 'directory-attribute-value-added' }
+                        '%%14675' { 'directory-attribute-value-removed' }
+                        default { $null }
                     }
+                    if (!$action) { return }
+                    $meta.objectId = [string]$object
+                    $meta.operationId = [string]$correlation
+                    $meta.directoryAttribute = $attribute
+                    $outcome = 'success'
+                }
+                6416 {
+                    $class = [Guid]::Empty
+                    if (!$auditSuccess -or ![Guid]::TryParse((Read-Field $row 'ClassId'), [ref]$class) -or
+                        $class -ne [Guid]'4d36e967-e325-11ce-bfc1-08002be10318' -or
+                        (Read-Field $row 'DeviceId') -notlike 'USBSTOR\*') { return }
+                    $meta.protocol = 'usbstor'
+                    $outcome = 'success'
                 }
                 4104 {
                     $result = [Guid]::Empty
@@ -123,13 +153,14 @@ try {
             if ($account -notmatch '^S-1-[0-9-]+$') { $account = $null }
             $session = Read-Field $row $rule[3]
             if ($session -notmatch '^0x[a-fA-F0-9]{1,16}$') { $session = $null }
+            if ($row.Id -in 4728, 4729, 4732, 4733, 4756, 4757, 5136 -and (!$account -or !$session)) { return }
             $utc = $row.TimeCreated.ToUniversalTime().ToString('o')
             $fingerprint = "$key|$($row.MachineName)|$($row.ProviderName)|$($row.Id)|$($row.RecordId)|$utc"
             $digest = $hash.ComputeHash([Text.Encoding]::UTF8.GetBytes($fingerprint))
             $guid = [Guid]::new([byte[]]$digest[0..15])
             $queue.Add(@{
                 id = [string]$guid; occurredAt = $utc; category = $rule[0]; source = 'windows-event-forwarding'
-                account = $account; session = $session; action = $rule[1]; result = 'observed'; context = $meta
+                account = $account; session = $session; action = $action; result = $outcome; context = $meta
             })
             if ($queue.Count -ge 50) { Send-Batch $queue }
         } finally { $row.Dispose() }

@@ -74,6 +74,7 @@ jobs:
           dotnet build server/DlpSimple.Server.csproj -c Release --no-restore
           dotnet run --project client/tests/DLPsimple.Client.Tests.csproj -c Release
           node client/browser/test.mjs
+          python3 tests/test-nextcloud-activity.py
       - name: Build and verify the Linux image
         run: |
           docker build --file server/Dockerfile --tag dlpsimple-server:ci \

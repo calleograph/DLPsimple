@@ -26,7 +26,8 @@ export function subjectSearch({ period = () => ({}), destination = timelineHref,
           hint: item.sourceKind === 'wef' ? 'Коллектор WEF' : item.sourceKind === 'windows' ? 'Рабочая станция' : 'Источник событий',
         }))],
         ['Учётные записи', 'users', list(data.accounts).map(item => ({
-          label: item.account, stamp: item.lastSeenAt, value: { account: item.account }, hint: 'Логин из события',
+          label: item.directoryName || item.account, stamp: item.lastSeenAt, value: { account: item.account },
+          hint: item.directoryName ? `SID из события · ${item.account}` : 'Учётная запись из события',
         }))],
         ['Назначенные учётные записи', 'users', list(data.configuredAccounts).map(item => ({
           label: item.configuredAccount, stamp: item.lastSeenAt, value: { configuredAccount: item.configuredAccount },

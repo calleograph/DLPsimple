@@ -20,7 +20,7 @@ internal static class ContentRules
             SELECT coalesce(jsonb_agg(x ORDER BY created_at DESC),'[]')::text
             FROM (SELECT created_at,jsonb_build_object('id',id,'label',label,'category',category,
                         'field',field,'mode',mode,'pattern',pattern,'conditions',conditions,'enabled',enabled,
-                        'severity',severity,'createdAt',created_at) x
+                        'severity',severity,'effect',effect,'createdAt',created_at) x
                   FROM content_rules ORDER BY created_at DESC LIMIT 200) r
             """));
     }
@@ -31,11 +31,21 @@ internal static class ContentRules
         var category = string.IsNullOrEmpty(input.Category) ? "" :
             Store.EnumValue(input.Category, "Категория", Devices.Categories);
         var severity = Store.EnumValue(input.Severity, "Критичность", "low", "medium", "high", "critical");
+        var effect = Store.EnumValue(input.Effect ?? "detect", "Действие правила", "detect", "block");
         var first = Validate(new Condition(input.Field, input.Mode, input.Pattern));
         var conditions = input.Conditions ?? [];
         if (conditions.Length > 7 || conditions.Any(x => x is null))
             throw new RequestError("У правила может быть до восьми условий.");
         var additional = conditions.Select(condition => Validate(condition!)).ToArray();
+        if (effect == "block" && category != DocumentGateway.Category)
+            throw new RequestError("Блокировка доступна для передачи через документный шлюз.");
+        if (category != DocumentGateway.Category && additional.Prepend(first).Any(c => c.Field == "documentText"))
+            throw new RequestError("Текст документа доступен только в правилах документного шлюза.");
+        if (category == DocumentGateway.Category && additional.Prepend(first).Any(c => c.Field == "result"))
+            throw new RequestError("Правило шлюза применяется до того, как известен результат доставки.");
+        if (category == DocumentGateway.Category && additional.Prepend(first).Any(c => c.Field == "sha256" &&
+            (c.Mode != "equals" || !Regex.IsMatch(c.Pattern!, @"\A[0-9a-fA-F]{64}\z"))))
+            throw new RequestError("Для отпечатка укажите точное совпадение и полный SHA-256.");
         var id = Guid.NewGuid();
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
@@ -43,10 +53,10 @@ internal static class ContentRules
         if (await Store.Scalar<long>(db, "SELECT count(*) FROM content_rules WHERE enabled") >= 64)
             throw new RequestError("Допустимо не более 64 действующих правил.", 409);
         await Store.Execute(db, """
-            INSERT INTO content_rules(id,label,category,field,mode,pattern,conditions,enabled,severity)
-            VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,true,$8)
+            INSERT INTO content_rules(id,label,category,field,mode,pattern,conditions,enabled,severity,effect)
+            VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,true,$8,$9)
             """, id,label,category,first.Field,first.Mode,first.Pattern,
-            JsonSerializer.Serialize(additional, JsonSerializerOptions.Web),severity);
+            JsonSerializer.Serialize(additional, JsonSerializerOptions.Web),severity,effect);
         await Store.Audit(db, Accounts.Actor(http), "create_content_rule", id.ToString());
         await tx.CommitAsync();
         return Results.Ok(new { id });
@@ -56,6 +66,7 @@ internal static class ContentRules
     {
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
+        await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185744)");
         if (await Store.Execute(db, "UPDATE content_rules SET enabled=false WHERE id=$1 AND enabled", id) != 1)
             throw new RequestError("Действующее правило не найдено.", 404);
         await Store.Audit(db, Accounts.Actor(http), "disable_content_rule", id.ToString());
@@ -63,7 +74,7 @@ internal static class ContentRules
         return Results.NoContent();
     }
 
-    private static async Task<IResult> Incidents(HttpContext http, Store store)
+    private static async Task<IResult> Incidents(Guid? eventId, HttpContext http, Store store)
     {
         await using var db = await store.Open();
         await Store.Audit(db, Accounts.Actor(http), "view_incidents", "incidents");
@@ -72,8 +83,10 @@ internal static class ContentRules
             FROM (SELECT i.created_at,jsonb_build_object('id',i.id,'ruleId',i.rule_id,'label',i.rule_label,
                          'eventId',i.event_id,'severity',i.severity,'status',i.status,
                          'createdAt',i.created_at,'deviceId',e.device_id,'action',e.action) x
-                  FROM incidents i JOIN events e ON e.id=i.event_id ORDER BY i.created_at DESC LIMIT 300) r
-            """));
+                  FROM incidents i JOIN events e ON e.id=i.event_id
+                  WHERE ($1='00000000-0000-0000-0000-000000000000'::uuid OR i.event_id=$1)
+                  ORDER BY i.created_at DESC LIMIT 300) r
+            """, eventId.GetValueOrDefault()));
     }
 
     private static async Task<IResult> UpdateIncident(Guid id, IncidentInput input, HttpContext http, Store store)
@@ -91,7 +104,7 @@ internal static class ContentRules
     private static Condition Validate(Condition input)
     {
         var field = Store.Require(input.Field, "Поле правила", 64);
-        if (field is not ("action" or "result" or "source" or "account") && !Devices.IsMetadata(field))
+        if (field is not ("action" or "result" or "source" or "account" or "documentText") && !Devices.IsMetadata(field))
             throw new RequestError("Укажите поддерживаемое поле правила.");
         var mode = Store.EnumValue(input.Mode, "Сравнение", "equals", "contains", "regex", "dictionary");
         var pattern = mode == "dictionary"
@@ -131,13 +144,13 @@ internal static class ContentRules
     {
         var list = new List<Rule>();
         await using var command = Store.Command(db,
-            "SELECT id,label,category,field,mode,pattern,conditions::text,severity FROM content_rules WHERE enabled LIMIT 64");
+            "SELECT id,label,category,field,mode,pattern,conditions::text,severity,effect FROM content_rules WHERE enabled LIMIT 64");
         await using var rows = await command.ExecuteReaderAsync();
         while (await rows.ReadAsync())
         {
             var conditions = JsonSerializer.Deserialize<Condition[]>(rows.GetString(6), JsonSerializerOptions.Web) ?? [];
             var first = new Condition(rows.GetString(3), rows.GetString(4), rows.GetString(5));
-            list.Add(new Rule(rows.GetGuid(0), rows.GetString(1), rows.GetString(2), rows.GetString(7),
+            list.Add(new Rule(rows.GetGuid(0), rows.GetString(1), rows.GetString(2), rows.GetString(7), rows.GetString(8),
                 conditions.Prepend(first).Select(Compile).ToArray()));
         }
         return list;
@@ -146,35 +159,39 @@ internal static class ContentRules
     internal static async Task Match(NpgsqlConnection db, IReadOnlyList<Rule> rules, Guid eventId, string category,
         string source, string account, string action, string result, IReadOnlyDictionary<string, string> metadata)
     {
+        var matched = rules.Where(rule => Matches(rule, category, source, account, action, result, metadata));
+        await RecordIncidents(db, matched, eventId);
+    }
+
+    internal static bool Matches(Rule rule, string category, string source, string account, string action, string result,
+        IReadOnlyDictionary<string, string> metadata, bool failClosed = false) =>
+        (rule.Category.Length == 0 || rule.Category == category) && rule.Conditions.All(condition =>
+            condition.Matches(condition.Field switch
+            {
+                "source" => source,
+                "account" => account,
+                "action" => action,
+                "result" => result,
+                _ => metadata.GetValueOrDefault(condition.Field)
+            }, failClosed));
+
+    internal static async Task RecordIncidents(NpgsqlConnection db, IEnumerable<Rule> rules, Guid eventId)
+    {
         foreach (var rule in rules)
-        {
-            if (rule.Category.Length > 0 && rule.Category != category)
-                continue;
-            if (!rule.Conditions.All(condition =>
-                condition.Matches(condition.Field switch
-                {
-                    "source" => source,
-                    "account" => account,
-                    "action" => action,
-                    "result" => result,
-                    _ => metadata.GetValueOrDefault(condition.Field)
-                })))
-                continue;
             await Store.Execute(db, """
                 INSERT INTO incidents(id,rule_id,rule_label,event_id,severity)
                 VALUES($1,$2,$3,$4,$5) ON CONFLICT(rule_id,event_id) DO NOTHING
                 """, Guid.NewGuid(), rule.Id, rule.Label, eventId, rule.Severity);
-        }
     }
 
     internal sealed record RuleInput(string? Label, string? Category, string? Field, string? Mode,
-        string? Pattern, string? Severity, Condition?[]? Conditions);
+        string? Pattern, string? Severity, Condition?[]? Conditions, string? Effect);
     internal sealed record IncidentInput(string? Status);
     internal sealed record Condition(string? Field, string? Mode, string? Pattern);
-    internal sealed record Rule(Guid Id, string Label, string Category, string Severity, CompiledCondition[] Conditions);
+    internal sealed record Rule(Guid Id, string Label, string Category, string Severity, string Effect, CompiledCondition[] Conditions);
     internal sealed record CompiledCondition(string Field, string Mode, string Pattern, Regex? Regex, string[] Words)
     {
-        internal bool Matches(string? raw)
+        internal bool Matches(string? raw, bool failClosed)
         {
             if (raw is null) return false;
             try
@@ -188,7 +205,7 @@ internal static class ContentRules
                     _ => false
                 };
             }
-            catch (RegexMatchTimeoutException)
+            catch (RegexMatchTimeoutException) when (!failClosed)
             {
                 return false;
             }

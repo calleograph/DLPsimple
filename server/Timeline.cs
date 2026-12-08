@@ -40,11 +40,12 @@ internal static partial class Devices
           AND ($11='' OR lower(e.configured_account)=lower($11))
         """;
 
-    private static async Task<IResult> SearchSubjects(HttpContext http, Store store, string? q,
+    private static async Task<IResult> SearchSubjects(HttpContext http, Store store, Secrets secrets, string? q,
         DateTimeOffset? from, DateTimeOffset? to, int? limit)
     {
         var (start, end) = Period(from, to);
-        var prefix = EscapeLike(Store.Require(q, "Поиск объекта", 160, 2)) + "%";
+        var term = Store.Require(q, "Поиск объекта", 160, 2);
+        var prefix = EscapeLike(term) + "%";
         var count = Math.Clamp(limit ?? 20, 1, 50);
         await using var db = await store.Open();
         var devices = await Store.Json(db, """
@@ -63,18 +64,24 @@ internal static partial class Devices
                 ORDER BY last_event.occurred_at DESC NULLS LAST,d.id LIMIT $4
             ) matches
             """, start, end, prefix, count);
+        var aliases = await DirectoryProfiles.EventAccountNames(db, secrets, term);
         var accounts = await Store.Json(db, """
-            SELECT coalesce(jsonb_agg(jsonb_build_object('account',account,'lastSeenAt',occurred_at)
+            SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('account',account,
+                       'lastSeenAt',occurred_at,'directoryName',CASE WHEN source_kind IN ('windows','wef')
+                           THEN $5::jsonb->>lower(account) END))
                        ORDER BY occurred_at DESC,id),'[]')::text
             FROM (
                 SELECT * FROM (
-                    SELECT DISTINCT ON (lower(account)) account,occurred_at,id FROM events
-                    WHERE category<>'browser' AND lower(account) LIKE lower($3) AND occurred_at >= $1 AND occurred_at <= $2
-                    ORDER BY lower(account),occurred_at DESC,id
+                    SELECT DISTINCT ON (lower(e.account)) e.account,e.occurred_at,e.id,d.source_kind FROM events e
+                    JOIN devices d ON d.id=e.device_id
+                    WHERE e.category<>'browser' AND e.occurred_at >= $1 AND e.occurred_at <= $2
+                      AND (lower(e.account) LIKE lower($3) OR
+                          (d.source_kind IN ('windows','wef') AND $5::jsonb ? lower(e.account)))
+                    ORDER BY lower(e.account),e.occurred_at DESC,e.id
                 ) latest
                 ORDER BY occurred_at DESC,id LIMIT $4
             ) matches
-            """, start, end, prefix, count);
+            """, start, end, prefix, count, JsonSerializer.Serialize(aliases));
         var configuredAccounts = await Store.Json(db, """
             SELECT coalesce(jsonb_agg(jsonb_build_object('configuredAccount',configured_account,'lastSeenAt',occurred_at)
                        ORDER BY occurred_at DESC,id),'[]')::text
@@ -91,6 +98,40 @@ internal static partial class Devices
         await Store.Audit(db, Accounts.Actor(http), "search_timeline_subjects", "events");
         return configuredAccounts.GetArrayLength() > 0 ? Results.Ok(new { devices, accounts, configuredAccounts }) :
             Results.Ok(new { devices, accounts });
+    }
+
+    private static async Task<IResult> RelatedEvents(Guid? deviceId, Guid? subjectDeviceId, string? account,
+        string? configuredAccount, DateTimeOffset? from, DateTimeOffset? to, HttpContext http, Store store)
+    {
+        if (deviceId.GetValueOrDefault() == Guid.Empty && subjectDeviceId.GetValueOrDefault() == Guid.Empty &&
+            string.IsNullOrWhiteSpace(account) && string.IsNullOrWhiteSpace(configuredAccount))
+            throw new RequestError("Выберите компьютер, источник или учётную запись.");
+        var (filters, _) = TimelineFilters(from, to, null, deviceId, null, account, null, null, null,
+            subjectDeviceId, configuredAccount);
+        await using var db = await store.Open(http.RequestAborted);
+        var result = await Store.Json(db, $$"""
+            WITH matched AS NOT MATERIALIZED (
+                SELECT e.id,e.occurred_at FROM events e JOIN devices d ON d.id=e.device_id
+                {{TimelineWhere}}
+            ), cases_found AS (
+                SELECT c.id,c.title,c.status,c.starts_at AS "startsAt",c.ends_at AS "endsAt",
+                    max(e.occurred_at) latest,count(DISTINCT e.id) events,
+                    count(DISTINCT m.id) snapshots
+                FROM case_members member JOIN cases c ON c.id=member.case_id
+                JOIN case_events l ON l.case_id=c.id JOIN matched e ON e.id=l.event_id
+                LEFT JOIN materials m ON m.case_id=c.id AND m.event_id=e.id AND m.content_type='image/png'
+                WHERE member.user_id=$12
+                GROUP BY c.id ORDER BY latest DESC,c.id LIMIT 30
+            ), hits AS (
+                SELECT i.id,i.rule_label label,i.severity,i.status,i.event_id AS "eventId",e.occurred_at AS "occurredAt"
+                FROM incidents i JOIN matched e ON e.id=i.event_id
+                ORDER BY e.occurred_at DESC,i.id LIMIT 30
+            )
+            SELECT jsonb_build_object('cases',coalesce((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.latest DESC,c.id) FROM cases_found c),'[]'),
+                'incidents',coalesce((SELECT jsonb_agg(to_jsonb(i) ORDER BY i."occurredAt" DESC,i.id) FROM hits i),'[]'))::text
+            """, [.. filters, Accounts.UserId(http)]);
+        await Store.Audit(db, Accounts.Actor(http), "view_related_investigations", "timeline");
+        return Results.Ok(result);
     }
 
     private static async Task<IResult> Timeline(HttpContext http, Store store, Secrets secrets, DateTimeOffset? from,
@@ -166,7 +207,8 @@ internal static partial class Devices
         var accountFilter = Store.Require(account, "Учётная запись", 160, 0);
         var configuredFilter = Store.Require(configuredAccount, "Назначенная учётная запись", 160, 0);
         var originFilter = string.IsNullOrEmpty(origin) ? "" : Store.EnumValue(origin, "Источник хронологии",
-            "browser", "windows-security", "powershell", "wef", "windows", "directory", "corporate", "security", "exchange", "keycloak");
+            "browser", "windows-security", "powershell", "wef", "windows", "directory", "corporate", "security", "exchange", "keycloak",
+            DocumentGateway.Source);
         var mediaType = material switch
         {
             null or "" => "",

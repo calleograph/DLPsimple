@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Xml;
+using Npgsql;
 
 internal static class Reports
 {
@@ -22,6 +23,8 @@ internal static class Reports
         var detail = await Investigations.Detail(db, secrets, id, Accounts.UserId(http));
         var selection = ReportSelection.Read(http.Request, type, from, to);
         var report = selection.Apply(detail);
+        var evidence = type is ("html" or "pdf" or "zip") && selection.Sections.Contains("summary")
+            ? await EvidenceSummary(db, report) : default;
         var name = $"DLPsimple-{id:D}.{type}";
         byte[] result;
         string media;
@@ -43,7 +46,7 @@ internal static class Reports
                 {
                     var previews = await Previews(db, secrets, report);
                     result = await LocalTools.Run("weasyprint", ["-", "-"],
-                        Encoding.UTF8.GetBytes(Html(report, selection, previews)), 64 * 1024 * 1024,
+                        Encoding.UTF8.GetBytes(Html(report, selection, evidence, previews)), 64 * 1024 * 1024,
                         TimeSpan.FromSeconds(45), http.RequestAborted);
                     media = "application/pdf";
                 }
@@ -65,7 +68,7 @@ internal static class Reports
                 using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
                 {
                     var manifest = new List<object>();
-                    PutWithHash(zip, manifest, "report.html", Encoding.UTF8.GetBytes(Html(report, selection, localFiles: true)));
+                    PutWithHash(zip, manifest, "report.html", Encoding.UTF8.GetBytes(Html(report, selection, evidence, localFiles: true)));
                     PutWithHash(zip, manifest, "events.csv", Csv(report.Events));
                     PutWithHash(zip, manifest, "case.json", JsonSerializer.SerializeToUtf8Bytes(report, JsonSerializerOptions.Web));
                     foreach (var item in report.Materials)
@@ -82,13 +85,42 @@ internal static class Reports
             }
             default:
                 media = "text/html; charset=utf-8";
-                result = Encoding.UTF8.GetBytes(Html(report, selection, await Previews(db, secrets, report)));
+                result = Encoding.UTF8.GetBytes(Html(report, selection, evidence, await Previews(db, secrets, report)));
                 break;
         }
         await Store.Audit(db, Accounts.Actor(http), "export_case", $"{id}:{type}");
         await tx.CommitAsync();
         return Results.File(result, media, name);
     }
+
+    private static Task<JsonElement> EvidenceSummary(NpgsqlConnection db, Investigations.CaseDetail report) =>
+        Store.Json(db, """
+            WITH linked AS (
+                SELECT id,device_id,account,session,occurred_at
+                FROM events WHERE id=ANY($1)
+            ), intervals AS (
+                SELECT e.device_id,e.account,e.session,o.application,o.activity_state,
+                    tstzrange(greatest(e.occurred_at-o.duration_ms*interval '1 ms',$2),
+                              least(e.occurred_at,$3),'[)') span
+                FROM linked e JOIN workstation_observations o ON o.event_id=e.id
+                WHERE e.occurred_at>$2 AND e.occurred_at<=$3
+            ), unions AS (
+                SELECT device_id,account,session,application,activity_state,range_agg(span) spans
+                FROM intervals GROUP BY device_id,account,session,application,activity_state
+            ), totals AS (
+                SELECT d.hostname,u.account,u.session,u.application,u.activity_state,
+                    round(sum(extract(epoch FROM upper(span)-lower(span))*1000))::bigint duration
+                FROM unions u JOIN devices d ON d.id=u.device_id CROSS JOIN LATERAL unnest(u.spans) span
+                GROUP BY u.device_id,d.hostname,u.account,u.session,u.application,u.activity_state
+                ORDER BY duration DESC,u.device_id,u.account,u.session,u.application,u.activity_state LIMIT 101
+            ), hits AS (
+                SELECT i.id,i.rule_label,i.event_id,i.severity FROM incidents i JOIN linked e ON e.id=i.event_id
+                ORDER BY i.created_at,i.id LIMIT 101
+            )
+            SELECT jsonb_build_object(
+                'activity',coalesce((SELECT jsonb_agg(to_jsonb(t)) FROM totals t),'[]'::jsonb),
+                'incidents',coalesce((SELECT jsonb_agg(to_jsonb(h)) FROM hits h),'[]'::jsonb))::text
+            """, report.Events.Select(item => item.Id).ToArray(), report.From, report.To);
 
     private static async Task<Dictionary<Guid, string>> Previews(Npgsql.NpgsqlConnection db, Secrets secrets,
         Investigations.CaseDetail report)
@@ -116,12 +148,22 @@ internal static class Reports
         var fields = item.Source switch
         {
             "windows-security" when item.Category == "administration" =>
-                new[] { "eventId", "recordId", "targetSid", "groupSid", "memberSid" },
+                new[] { "eventId", "recordId", "targetSid", "groupSid", "memberSid", "objectId", "auditChange" },
+            "windows-security" when item.Category == "session" =>
+                ["eventId", "recordId", "logonType", "wtsSessionId"],
+            "windows-security" when item.Category == "process" =>
+                ["eventId", "recordId", "application", "processId", "parentProcessId", "status"],
+            "windows-event-forwarding" when item.Origin == "wef" =>
+                ["eventId", "recordId", "logonType", "groupSid", "memberSid", "directoryAttribute", "objectId", "operationId", "protocol"],
             "windows-powershell" or "powershell-7" when item.Category == "powershell" =>
                 new[] { "eventId", "recordId", "runspaceId", "scriptBlockId" },
             "windows-session" when item.Action is "session-observed" or "foreground-observed" =>
                 new[] { "application", "activityState", "durationMs" },
             "keycloak-admin" when item.Origin == "keycloak" => ["operationId", "objectId", "realmId", "actorRealmId"],
+            "nextcloud-activity" when item.Origin == "corporate" => ["operationId", "objectId"],
+            "document-gateway" when item.Origin == "document-gateway" =>
+                ["operationId", "sha256", "objectId", "documentMedia", "documentBytes", "policyVersion"],
+            "managed-browser" when item.Origin == "browser" => ["domain"],
             "approved-receipt-winforms" when item.Origin == "corporate" => ["objectId", "actionId", "appLabel"],
             "exchange-tracking" when item.Origin == "exchange" => ["eventId", "objectId", "exchangeScope"],
             _ => Array.Empty<string>()
@@ -157,7 +199,7 @@ internal static class Reports
 
     private static string Stamp(DateTime date) => date.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss.fff'Z'",
         CultureInfo.InvariantCulture);
-    private static string Html(Investigations.CaseDetail report, ReportSelection selection,
+    private static string Html(Investigations.CaseDetail report, ReportSelection selection, JsonElement evidence,
         Dictionary<Guid, string>? previews = null,
         bool localFiles = false)
     {
@@ -205,9 +247,13 @@ internal static class Reports
             {
                 var operations = report.Events.Where(item => item.Category == "corporate").ToArray();
                 if (operations.Length > 0) EventRows("Операции корпоративных систем", operations);
-                var observations = report.Events.Where(item => item.Action is "session-observed" or "foreground-observed").ToArray();
-                if (observations.Length > 0) EventRows("Наблюдавшиеся интервалы Windows", observations);
+                var resources = report.Events.Where(item => item.Category == "browser").ToArray();
+                if (resources.Length > 0) EventRows("Корпоративные ресурсы", resources);
+                var transfers = report.Events.Where(item => item.Category == DocumentGateway.Category).ToArray();
+                if (transfers.Length > 0) EventRows("Решения о передаче документов", transfers);
             }
+            if (evidence.ValueKind == JsonValueKind.Object)
+                EvidenceTables(evidence);
         }
         if (selection.Sections.Contains("security"))
             EventRows("События безопасности и административные операции",
@@ -289,6 +335,54 @@ internal static class Reports
             if (!string.IsNullOrEmpty(value))
                 html.Append("<span class=\"secondary\">").Append(E(value)).Append("</span>");
         }
+
+        void EvidenceTables(JsonElement data)
+        {
+            var activity = data.GetProperty("activity");
+            if (activity.GetArrayLength() > 0)
+            {
+                html.Append("""
+                    <h2>Наблюдавшееся время Windows</h2><p>Учтены измеренные интервалы по связанным записям. Время сеанса и фокуса может пересекаться.</p>
+                    <table><thead><tr><th>Компьютер</th><th>Учётная запись</th><th>Сеанс</th><th>Объект</th><th>Состояние</th><th>Секунды</th></tr></thead><tbody>
+                    """);
+                foreach (var row in activity.EnumerateArray().Take(100))
+                {
+                    var app = row.GetProperty("application").GetString();
+                    var state = row.GetProperty("activity_state").GetString() switch
+                    {
+                        "active" => "Активность", "idle" => "Простой", _ => "Активность не определена"
+                    };
+                    EvidenceRow(row.GetProperty("hostname").GetString(), row.GetProperty("account").GetString(),
+                        row.GetProperty("session").GetString(), string.IsNullOrEmpty(app) ? "Наблюдение сеанса" : app,
+                        state, (row.GetProperty("duration").GetInt64() / 1000m).ToString("0.###", CultureInfo.GetCultureInfo("ru-RU")));
+                }
+                html.Append("</tbody></table>");
+                if (activity.GetArrayLength() > 100)
+                    html.Append("<p>Показаны 100 самых длительных строк. Сузьте период для подробностей.</p>");
+            }
+            var hits = data.GetProperty("incidents");
+            if (hits.GetArrayLength() == 0)
+                return;
+            html.Append("""
+                <h2>Срабатывания политик безопасности</h2><table><thead>
+                <tr><th>Правило</th><th>Критичность</th><th>Инцидент</th><th>Связанное событие</th></tr>
+                </thead><tbody>
+                """);
+            foreach (var row in hits.EnumerateArray().Take(100))
+                EvidenceRow(row.GetProperty("rule_label").GetString(), row.GetProperty("severity").GetString(),
+                    row.GetProperty("id").GetString(), row.GetProperty("event_id").GetString());
+            html.Append("</tbody></table>");
+            if (hits.GetArrayLength() > 100)
+                html.Append("<p>Показаны первые 100 срабатываний. Сузьте период для подробностей.</p>");
+        }
+
+        void EvidenceRow(params string?[] values)
+        {
+            html.Append("<tr>");
+            foreach (var value in values)
+                html.Append("<td>").Append(E(value ?? "")).Append("</td>");
+            html.Append("</tr>");
+        }
     }
 
     private static string Category(string value) => value switch
@@ -299,6 +393,7 @@ internal static class Reports
         "corporate" => "Корпоративные приложения",
         "diagnostic" => "Диагностика",
         "directory" => "Каталог",
+        "file" => "Документы",
         "powershell" => "PowerShell",
         "process" => "Процессы",
         "security" => "Безопасность",
