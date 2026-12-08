@@ -1,1 +1,1 @@
-DLPsimple · [Выпуски](https://github.com/calleograph/DLPsimple/releases) · [Исходники и лицензия](https://github.com/calleograph/DLPsimple)
+[Обзор DLPsimple](Home) · [Выпуски](https://github.com/calleograph/DLPsimple/releases) · [Репозиторий](https://github.com/calleograph/DLPsimple) · [Лицензия Apache 2.0](https://github.com/calleograph/DLPsimple/blob/main/LICENSE)
