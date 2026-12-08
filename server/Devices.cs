@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using DLPsimple.AuditProtocol;
 using Npgsql;
 
 internal static partial class Devices
@@ -426,7 +427,7 @@ internal static partial class Devices
             }
             if (sourceKind != "windows")
             {
-                if (action == DLPsimple.AuditProtocol.PowerShellAudit.Action)
+                if (action == PowerShellAudit.Action)
                 {
                     discarded++;
                     continue;
@@ -575,12 +576,12 @@ internal static partial class Devices
         }
 
         fields.Remove("targetSid");
-        if (action == DLPsimple.AuditProtocol.PowerShellAudit.Action || eventId == "4103")
+        if (action == PowerShellAudit.Action || eventId == "4103")
         {
             if ((category, source, eventId, action, result) !=
-                ("powershell", "windows-powershell", "4103", DLPsimple.AuditProtocol.PowerShellAudit.Action, "observed") ||
+                ("powershell", "windows-powershell", "4103", PowerShellAudit.Action, "observed") ||
                 !ValidSid(account) || session.Length != 0 || !ValidRecordId(fields) || !NormalizeGuid(fields, "runspaceId") ||
-                !DLPsimple.AuditProtocol.PowerShellAudit.IsAdministrativeCmdlet(fields.GetValueOrDefault("commandName")))
+                !PowerShellAudit.IsAdministrativeCmdlet(fields.GetValueOrDefault("commandName")))
                 return false;
 
             Keep(fields, ["eventId", "recordId", "runspaceId", "commandName"]);
@@ -801,7 +802,7 @@ internal static partial class Devices
             ("windows-security", "account-password-reset-attempted") => "Попытка сброса пароля",
             ("windows-security", "group-member-added") => "Добавление участника группы",
             ("windows-security", "group-member-removed") => "Удаление участника группы",
-            ("windows-powershell", DLPsimple.AuditProtocol.PowerShellAudit.Action) => "Наблюдался административный командлет",
+            ("windows-powershell", PowerShellAudit.Action) => "Наблюдался административный командлет",
             ("windows-powershell" or "powershell-7", "script-invocation-started") => "Начало вызова PowerShell",
             ("windows-powershell" or "powershell-7", "script-invocation-ended") => "Завершение вызова PowerShell",
             ("windows-session", "session-observed") => "Измеренный интервал сеанса",

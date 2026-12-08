@@ -20,7 +20,7 @@ fi
 repository=$1
 handoff=$2
 release=$3
-candidate_commit=${4:-}
+candidate_image=${4:-}
 tag=v0.4.0
 base="https://github.com/calleograph/DLPsimple/releases/download/$tag"
 for _ in {1..30}; do
@@ -34,10 +34,9 @@ fi
 
 docker pull postgres:17
 docker pull caddy:2-alpine
-if [[ -n "$candidate_commit" ]]; then
-    [[ $candidate_commit =~ ^[0-9a-f]{40}$ ]]
+if [[ -n "$candidate_image" ]]; then
     image=dlpsimple:direct-candidate
-    docker build --build-arg "DLP_COMMIT=$candidate_commit" -f "$repository/server/Dockerfile" -t "$image" "$repository"
+    docker image load -i "$candidate_image"
     bash "$repository/install.sh" --server-image "$image" --state-dir /root/dlp-state \
         --project dlpdirect --public-origin https://dlp.test:18443 --self-signed
 else

@@ -109,7 +109,7 @@ function Write-EnrollmentToken([string]$Token) {
     Move-Item -LiteralPath $pending -Destination (Join-Path $profile 'enroll.token')
 }
 
-function Read-WorkstationInBrowser([string]$DeviceId) {
+function Read-WorkstationInBrowser([string]$DeviceId, [string]$FileReadAction = '', [string]$FileWriteAction = '') {
     $driverFile = Join-Path $env:EDGEWEBDRIVER 'msedgedriver.exe'
     $driver = Start-Process -FilePath $driverFile -ArgumentList '--port=19515' -PassThru
     $driverBase = 'http://127.0.0.1:19515'
@@ -145,14 +145,17 @@ function Read-WorkstationInBrowser([string]$DeviceId) {
 const text = document.body.innerText;
 const coverage = [...document.querySelectorAll('details')].find((item) => item.querySelector('summary')?.innerText.includes('Покрытие источников'));
 if (coverage) coverage.open = true;
+const actions = [...document.querySelectorAll('tbody strong')].map((item) => item.innerText);
 return text.includes('Добавление участника группы') && text.includes('Удаление участника группы') &&
-    coverage?.innerText.includes('Администрирование Windows Security');
+    coverage?.innerText.includes('Администрирование Windows Security') &&
+    [...arguments].filter(Boolean).every((action) => actions.includes(action));
 '@
-        $null = Wait-For 'both native operations rendered in the workstation card' {
-            (Browser-Post '/execute/sync' @{ script = $verifyBrowserScript; args = @() }).value
+        $null = Wait-For 'all expected native operations rendered in the workstation card' {
+            (Browser-Post '/execute/sync' @{ script = $verifyBrowserScript; args = @($FileReadAction, $FileWriteAction) }).value
         } 45
         $screen = (Invoke-RestMethod "$browser/screenshot" -TimeoutSec 15).value
-        [IO.File]::WriteAllBytes((Join-Path $Output 'direct-windows-linux-workstation.png'), [Convert]::FromBase64String($screen))
+        $screenName = if ($FileReadAction) { 'direct-windows-linux-file-workstation.png' } else { 'direct-windows-linux-workstation.png' }
+        [IO.File]::WriteAllBytes((Join-Path $Output $screenName), [Convert]::FromBase64String($screen))
         Write-Host 'Native operations and coverage rendered in the workstation card'
     }
     finally {
@@ -213,27 +216,37 @@ function Read-NativeWorkstationSources([string]$DeviceId) {
     Write-Host "Verified native PrintService 307 $($included.recordId), preserved job $($included.printJobId) and pages $($included.pages)."
 
     $fileSince = [datetime](& (Join-Path $PSScriptRoot 'windows-file-audit-fixture.ps1') -Directory $fileScope -Phase exercise)
-    $fileEvent = Wait-For 'a native file write in the approved Windows scope' {
-        Call-Api GET "/events?subjectDeviceId=$DeviceId&category=file&limit=100" | Where-Object {
-            $_.source -eq 'windows-file-audit' -and $_.action -in 'file-written','file-read-written' -and
+    $filePair = Wait-For 'native file read and write in the approved Windows scope' {
+        $inScope = @(Call-Api GET "/events?subjectDeviceId=$DeviceId&category=file&limit=100" | Where-Object {
+            $_.source -eq 'windows-file-audit' -and
             $_.context.scopeId -eq 'fixture' -and $_.context.relativePath -eq 'audit-proof.txt'
-        } | Select-Object -First 1
+        })
+        $read = $inScope | Where-Object action -EQ 'file-read' | Select-Object -First 1
+        $write = $inScope | Where-Object { $_.action -in 'file-written','file-read-written' } | Select-Object -First 1
+        if ($read -and $write) { @{ read = $read; write = $write } }
     }
-    $primaryFile = Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4663; StartTime=$fileSince.ToLocalTime() } |
-        Where-Object { $_.RecordId.ToString() -eq $fileEvent.context.recordId } | Select-Object -First 1
-    if (!$primaryFile) { throw 'The case file event could not be matched to Windows Security 4663.' }
-    $primaryFields = @{}
-    foreach ($dataField in ([xml]$primaryFile.ToXml()).Event.EventData.Data) {
-        $primaryFields[$dataField.Name] = $dataField.'#text'
-    }
+    $primaryFiles = @(Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4663; StartTime=$fileSince.ToLocalTime() })
     $expectedPath = Join-Path $fileScope 'audit-proof.txt'
-    $actualPath = $primaryFields.ObjectName
-    $matchesPath = $actualPath -eq $expectedPath -or
-        ($actualPath -match '^\\Device\\HarddiskVolume[0-9]+\\' -and
-         $actualPath.EndsWith($expectedPath.Substring(2), [StringComparison]::OrdinalIgnoreCase))
-    if (!$matchesPath -or $fileEvent.account -ne $sid.Value -or $primaryFields.SubjectUserSid -ne $sid.Value -or
-        [math]::Abs(([datetime]$fileEvent.occurredAt - $primaryFile.TimeCreated.ToUniversalTime()).TotalMilliseconds) -gt 1) {
-        throw 'The case file event could not be matched to Windows Security 4663.'
+    $fileProof = @{}
+    foreach ($operation in 'read', 'write') {
+        $fileEvent = $filePair[$operation]
+        $primaryFile = $primaryFiles | Where-Object { $_.RecordId.ToString() -eq $fileEvent.context.recordId } | Select-Object -First 1
+        if (!$primaryFile) { throw "The case $operation event could not be matched to Windows Security 4663." }
+        $primaryFields = @{}
+        foreach ($dataField in ([xml]$primaryFile.ToXml()).Event.EventData.Data) {
+            $primaryFields[$dataField.Name] = $dataField.'#text'
+        }
+        $actualPath = $primaryFields.ObjectName
+        $matchesPath = $actualPath -eq $expectedPath -or
+            ($actualPath -match '^\\Device\\HarddiskVolume[0-9]+\\' -and
+             $actualPath.EndsWith($expectedPath.Substring(2), [StringComparison]::OrdinalIgnoreCase))
+        $originalAccess = '0x{0:x}' -f ([Convert]::ToUInt32($primaryFields.AccessMask.Substring(2), 16) -band 7)
+        if (!$matchesPath -or $fileEvent.account -ne $sid.Value -or $primaryFields.SubjectUserSid -ne $sid.Value -or
+            $fileEvent.session -ne $primaryFields.SubjectLogonId -or $fileEvent.context.accessMask -ne $originalAccess -or
+            [math]::Abs(([datetime]$fileEvent.occurredAt - $primaryFile.TimeCreated.ToUniversalTime()).TotalMilliseconds) -gt 1) {
+            throw "The case $operation event could not be matched to Windows Security 4663."
+        }
+        $fileProof[$operation] = @{ windowsRecordId = $primaryFile.RecordId.ToString(); linux = $fileEvent }
     }
     $fileItems = @(Call-Api GET "/events?subjectDeviceId=$DeviceId&category=file&limit=100")
     if ($fileItems | Where-Object { $_.context.relativePath -eq 'outside-proof.txt' }) {
@@ -251,10 +264,11 @@ function Read-NativeWorkstationSources([string]$DeviceId) {
         Where-Object { $_.context.recordId -eq $excluded.recordId }) {
         throw 'An excluded print job was reported after the source processed both native records.'
     }
-    Write-Host "Verified native Windows PrintService $($included.recordId), scoped Security $($primaryFile.RecordId); USB storage disks present: $usbDisks."
+    Write-Host "Verified native PrintService $($included.recordId), scoped Security read $($fileProof.read.windowsRecordId) and write $($fileProof.write.windowsRecordId); USB storage disks present: $usbDisks."
     @{
         print = @{ windows = $included; linux = $printEvent; excludedRecordId = $excluded.recordId }
-        file = @{ windowsRecordId = $primaryFile.RecordId.ToString(); linux = $fileEvent }
+        file = $fileProof.write
+        fileRead = $fileProof.read
         usbDisksPresent = $usbDisks
     }
 }
@@ -318,6 +332,9 @@ try {
     $totp = $owner.totpSecret | python -c "import runpy,sys; print(runpy.run_path('tests/server-smoke.py')['code'](sys.stdin.read().strip()))"
     if ($LASTEXITCODE -ne 0 -or $totp -notmatch '^[0-9]{6}$') { throw 'Could not calculate the test TOTP.' }
     $null = Call-Api POST '/login' @{ username = $owner.username; password = $password; code = $totp }
+    if ($candidate -and (Call-Api GET '/overview').commit -ne $env:GITHUB_SHA) {
+        throw 'The tested Linux server does not match the candidate commit.'
+    }
     $policyInput = @{
         enabled = $true; categories = @('administration', 'process', 'session', 'application')
         applications = @('cmd.exe', 'notepad.exe', 'mmc.exe')
@@ -447,16 +464,17 @@ try {
 
     if ($candidate) {
         $sources = Read-NativeWorkstationSources $device.id
-        foreach ($event in $sources.print.linux, $sources.file.linux) {
+        foreach ($event in $sources.print.linux, $sources.file.linux, $sources.fileRead.linux) {
             $null = Call-Api POST "/cases/$($case.id)/events" @{ eventId = $event.id }
         }
         $null = Call-Api PATCH "/cases/$($case.id)" @{
             status = 'review'
-            findings = "$findings Спулер Windows и файловый аудит подтвердили отдельные записи печати и записи файла."
+            findings = "$findings Спулер Windows и файловый аудит подтвердили отдельные события печати, чтения и записи файла."
             limitations = "$limitations Печать выполнена в локальную программную очередь. Физических USB-накопителей обнаружено: $($sources.usbDisksPresent)."
         }
-        $recordIds = @($online.id, $offline.id, $sources.print.linux.id, $sources.file.linux.id)
-        $pdfContents = @($added.recordId, $removed.recordId, $allowedQueue, 'scopeId', 'printer', 'События нескольких источников на одном компьютере')
+        $recordIds = @($online.id, $offline.id, $sources.print.linux.id, $sources.file.linux.id, $sources.fileRead.linux.id)
+        $pdfContents = @($added.recordId, $removed.recordId, $allowedQueue, $sources.file.windowsRecordId,
+            $sources.fileRead.windowsRecordId, 'scopeId', 'printer', 'События нескольких источников на одном компьютере')
         Export-DirectCase $case.id $Output $recordIds $pdfContents
         $evidence.workstationSources = $sources
         $evidence | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $Output 'direct-windows-linux-evidence.json') -Encoding UTF8
@@ -466,6 +484,7 @@ try {
         Export-DirectCase $case.id $Output ($recordIds + $sources.powershell.linux.id) ($pdfContents + $sources.powershell.windows.commandName)
         $evidence | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $Output 'direct-windows-linux-evidence.json') -Encoding UTF8
         Write-Host "Verified Windows PowerShell 4103 $($sources.powershell.windows.recordId) in the case and management PDF."
+        Read-WorkstationInBrowser $device.id $sources.fileRead.linux.actionLabel $sources.file.linux.actionLabel
 
         return
     }

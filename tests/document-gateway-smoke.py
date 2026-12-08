@@ -111,8 +111,11 @@ def smoke(config, scratch):
     detect=operation('dictionary',b'A nonsecret internal-fixture training-marker memo\n',201,'transferred')
     sent=operation('allowed-change',fingerprint+b'Changed; no exact SHA-256 match.\n',201,'transferred')
     invalid=operation('unscannable',b'%PDF-test mislabeled',422,'unscannable','application/pdf')
-    operation('docx-split-runs',word_document(['Fixture ', 'EMP-', 'SYN-283719']),403,'blocked',DOCX)
-    operation('docx-allowed',word_document(['Training ', 'internal-fixture ', 'memo']),201,'transferred',DOCX)
+    office = Path(config.office_directory) if config.office_directory else None
+    split_runs = (office/'office-block.docx').read_bytes() if office else word_document(['Fixture ', 'EMP-', 'SYN-283719'])
+    allowed_docx = (office/'office-copy.docx').read_bytes() if office else word_document(['Training ', 'internal-fixture ', 'memo'])
+    operation('docx-split-runs',split_runs,403,'blocked',DOCX)
+    operation('docx-allowed',allowed_docx,201,'transferred',DOCX)
     operation('docx-unsupported-part',word_document(['Training'],('word/embeddings/item.bin',b'fixture')),422,'unscannable',DOCX)
     operation('docx-external-part',word_document(['Training'],('word/_rels/document.xml.rels',b'<Relationships '
         b'xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship '
@@ -166,6 +169,7 @@ if __name__ == '__main__':
     parser.add_argument('--s3-ca',required=True)
     parser.add_argument('--s3-connect-to')
     parser.add_argument('--s3-credentials',required=True,help='Private fixture env file with AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and S3_BUCKET')
+    parser.add_argument('--office-directory',help='Optional Writer-produced office-block.docx and office-copy.docx fixtures with the same markers')
     parser.add_argument('--output',required=True)
     with tempfile.TemporaryDirectory(prefix='dlpsimple-file-gateway-check-') as scratch:
         smoke(parser.parse_args(), scratch)
