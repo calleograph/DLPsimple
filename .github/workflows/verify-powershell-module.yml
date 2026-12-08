@@ -1,0 +1,24 @@
+name: Verify native PowerShell module audit
+on:
+  push:
+    branches: ['verify/windows-powershell-source-*']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        name: Project the native 4103 record from an approved cmdlet
+        run: |
+          $name='DLPVerify' + [guid]::NewGuid().ToString('N').Substring(0,8)
+          $null = New-LocalGroup -Name $name
+          try {
+            $report = & ./scripts/release/windows-powershell-module-fixture.ps1 -Group $name
+            if ($report.commandName -ne 'Set-LocalGroup' -or !$report.stateVerified) { throw 'Expected native cmdlet metadata and verified group state.' }
+            $report | ConvertTo-Json -Compress
+          } finally { Remove-LocalGroup -Name $name }
