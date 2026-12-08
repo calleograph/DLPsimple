@@ -7,7 +7,7 @@ internal static partial class Devices
         string result, string account, string session, Dictionary<string, string> fields)
     {
         var directoryChange = action is "directory-attribute-value-added" or "directory-attribute-value-removed";
-        var usbRecognition = action == "usb-disk-recognized";
+        var usbRecognition = action == "usb-disk-recognized" && source != WindowsAssetAudit.UsbSource;
         var groupChange = kind == "wef" && (action == "group-member-removed" ||
             action == "group-member-added" && result == "success");
         if (!directoryChange && !usbRecognition && !groupChange)

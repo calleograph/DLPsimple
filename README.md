@@ -10,11 +10,11 @@ DLPsimple помогает службе ИБ выявить событие в у
 
 | Задача | Где искать ответ |
 | --- | --- |
-| Установить сервер и войти впервые | [Руководство по развёртыванию](https://github.com/calleograph/DLPsimple/blob/v0.5.0/DEPLOYMENT.md) |
-| Подключить компьютер к серверу | [Руководство клиента Windows](https://github.com/calleograph/DLPsimple/blob/v0.5.0/client/README.md) |
-| Собрать хронологию и подготовить материалы дела | [Работа с расследованиями](https://github.com/calleograph/DLPsimple/blob/v0.5.0/docs/INVESTIGATIONS.md) |
-| Определить подходящий источник события | [Источники аудита](https://github.com/calleograph/DLPsimple/blob/v0.5.0/docs/SOURCES.md) и [API](https://github.com/calleograph/DLPsimple/blob/v0.5.0/docs/API.md) |
-| Спланировать проверку в организации | [Программа испытаний](https://github.com/calleograph/DLPsimple/blob/v0.5.0/docs/TESTING.md), [границы поставки](https://github.com/calleograph/DLPsimple/blob/v0.5.0/docs/LIMITATIONS.md) и [оценка хранилища](https://github.com/calleograph/DLPsimple/blob/v0.5.0/docs/CAPACITY.md) |
+| Установить сервер и войти впервые | [Руководство по развёртыванию](https://github.com/calleograph/DLPsimple/blob/v0.6.0/DEPLOYMENT.md) |
+| Подключить компьютер к серверу | [Руководство клиента Windows](https://github.com/calleograph/DLPsimple/blob/v0.6.0/client/README.md) |
+| Собрать хронологию и подготовить материалы дела | [Работа с расследованиями](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/INVESTIGATIONS.md) |
+| Определить подходящий источник события | [Источники аудита](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/SOURCES.md) и [API](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/API.md) |
+| Спланировать проверку в организации | [Программа испытаний](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/TESTING.md), [границы поставки](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/LIMITATIONS.md) и [оценка хранилища](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/CAPACITY.md) |
 
 Инструкции по ролям и сценариям собраны в [GitHub Wiki](https://github.com/calleograph/DLPsimple/wiki). Отличия опубликованного v0.2.0 от первоначальных требований зафиксированы в [матрице требований](docs/PRODUCT-GAP-AUDIT.md).
 
@@ -22,7 +22,7 @@ DLPsimple помогает службе ИБ выявить событие в у
 
 ## Что есть в DLPsimple
 
-Windows Security подтверждает события сеансов и административные операции. Nextcloud и Keycloak передают свои штатные записи. Управляемый шлюз S3 проверяет документ до отправки и отдельно фиксирует решение правила и ответ принимающего хранилища. [Источники аудита](docs/SOURCES.md) · [Документный шлюз](docs/DOCUMENT-GATEWAY.md)
+Windows подтверждает события сеансов, административные операции, обращения к разрешённым каталогам и задания выбранных очередей печати. Nextcloud, Keycloak и Postfix передают штатные записи выполненных операций. Шлюз S3 проверяет TXT, PDF и поддерживаемые текстовые DOCX до отправки и фиксирует решение правила и ответ хранилища. [Источники аудита](docs/SOURCES.md) · [Документный шлюз](docs/DOCUMENT-GATEWAY.md) · [Контрольная приёмка](docs/SOURCE-EVIDENCE-060.md)
 
 Аналитик ищет компьютер, учётную запись или дело. При проверке записи доступны компьютер события, доставивший источник и подтверждённый результат. Для корпоративных приложений предусмотрено разрешение на загрузку одного снимка в связанное событие. PNG, PDF и TXT хранятся с проверкой SHA-256. Снимки доступны в галерее, поиск по извлечённому тексту действует внутри дела. В карточке компьютера видно, какие источники прислали данные за период и когда поступила последняя диагностика. В конструкторе HTML и PDF выбираются период и состав отчёта. CSV, XLSX и ZIP используют полную хронологию дела.
 
@@ -30,11 +30,11 @@ Windows Security подтверждает события сеансов и ад�
 
 Консоль использует отдельные роли и обязательный одноразовый код аутентификатора (TOTP). Для установки и обновления сервера проверяются подписанные артефакты. Состояние экземпляра можно сохранить в зашифрованной резервной копии и восстановить в отдельном проекте. [Модель угроз и правила безопасности](SECURITY.md), [архитектура](ARCHITECTURE.md).
 
-## Как получить v0.5.0
+## Как получить v0.6.0
 
-[Тестовый выпуск v0.5.0](https://github.com/calleograph/DLPsimple/releases/tag/v0.5.0) содержит Linux-комплект для AMD64, архив серверного образа и EXE для Windows x64. Для проверки Linux-комплекта нужен доверенный публичный PEM-ключ релиза. Установщик Windows подписан самоподписанным тестовым сертификатом без доверенной отметки времени. Используйте этот пакет в изолированном тестовом окружении.
+[Тестовый выпуск v0.6.0](https://github.com/calleograph/DLPsimple/releases/tag/v0.6.0) содержит Linux-комплект для AMD64, архив серверного образа и EXE для Windows x64. Для проверки Linux-комплекта нужен доверенный публичный PEM-ключ релиза. Установщик Windows подписан самоподписанным тестовым сертификатом без доверенной отметки времени. Используйте этот пакет в изолированном тестовом окружении.
 
-Порядок проверки подписей, условия для TLS и режим установки на общем хосте описаны в [руководстве по развёртыванию](https://github.com/calleograph/DLPsimple/blob/v0.5.0/DEPLOYMENT.md). Перед пилотом пройдите [испытания](https://github.com/calleograph/DLPsimple/blob/v0.5.0/docs/TESTING.md) на выбранных Windows-сборках, в нужных сеансах RDP и с действующей политикой Kaspersky.
+Порядок проверки подписей, условия для TLS и режим установки на общем хосте описаны в [руководстве по развёртыванию](https://github.com/calleograph/DLPsimple/blob/v0.6.0/DEPLOYMENT.md). Перед пилотом пройдите [испытания](https://github.com/calleograph/DLPsimple/blob/v0.6.0/docs/TESTING.md) на выбранных Windows-сборках, в нужных сеансах RDP и с действующей политикой Kaspersky.
 
 ## Сборка из исходников
 

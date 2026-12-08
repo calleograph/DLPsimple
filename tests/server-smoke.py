@@ -261,14 +261,21 @@ def verify_windows_operations(call, device_id, key, item):
                          context={"eventId": "4719", "recordId": "32", "objectId": str(uuid.uuid4()),
                                   "auditChange": "success-added"})
     raw_policy = dict(policy_change, id=str(uuid.uuid4()), context=dict(policy_change["context"], auditChange="free text"))
+    cmdlet_projection = {"eventId": "4103", "recordId": "38", "runspaceId": runspace, "commandName": "Set-LocalGroup"}
+    cmdlet = dict(powershell, id=str(uuid.uuid4()), source="windows-powershell", action="administrative-cmdlet-observed",
+                  result="observed", context=dict(cmdlet_projection, reason="private host command line"))
+    other_cmdlet = dict(cmdlet, id=str(uuid.uuid4()), context=dict(cmdlet_projection, commandName="Write-Output"))
+    false_cmdlet_success = dict(cmdlet, id=str(uuid.uuid4()), result="success")
     response = call("POST", "/device/events", key=key,
                     data={"events": [powershell, membership, reset_failed, invalid_runspace, false_success, invalid_sid,
                                      invalid_target, unconfirmed_result, unsupported_failure, wrong_source, wrong_category,
-                                     logon, network_logon, false_logon, unlock, invalid_wts, policy_change, raw_policy]})
-    expect(response == {"accepted": 6, "discarded": 12, "duplicates": 0}, "typed Windows outcome and identifier validation")
+                                     logon, network_logon, false_logon, unlock, invalid_wts, policy_change, raw_policy,
+                                     cmdlet, other_cmdlet, false_cmdlet_success]})
+    expect(response == {"accepted": 7, "discarded": 14, "duplicates": 0}, "typed Windows outcome and identifier validation")
     rows = call("GET", params("/events", deviceId=device_id, account=actor), actor="analyst")
     expect({row["id"]: row["context"] for row in rows} == {
         powershell["id"]: {"eventId": "4106", "recordId": "17", "scriptBlockId": block, "runspaceId": runspace},
+        cmdlet["id"]: cmdlet_projection,
         membership["id"]: {"eventId": "4733", "recordId": "23",
                            "groupSid": "S-1-5-21-1-2-3-1001", "memberSid": "S-1-5-21-1-2-3-1002"},
         reset_failed["id"]: target_context,
@@ -301,6 +308,73 @@ def verify_forwarded_operations(call, item):
     expect(rows[change["id"]]["context"] == context and rows[change["id"]]["eventHostname"] == "dc.example.test" and
            rows[disk["id"]]["account"] is None and rows[disk["id"]]["eventHostname"] == "pc.example.test",
            "only approved directory projection and machine-level USB evidence are exposed")
+
+
+def verify_windows_print(call, item):
+    print_policy = dict(enabled=True, categories=["print"], applications=[], group="print-fixture",
+                        description="Synthetic print scope")
+    call("POST", "/policies", actor="owner", data=print_policy, status=400)
+    policy = call("POST", "/policies", actor="owner", data=dict(print_policy, printers=[" Approved Queue ", "approved queue"]))
+    expect(policy["printers"] == ["Approved Queue"], "printer allowlist is canonical and case-insensitive")
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": "print-fixture"})["token"]
+    station = call("POST", "/enroll", data=dict(token=token, hostname="trial-print", os="Windows test", version="0.6.0"))
+    native = {"eventId": "307", "recordId": "12", "printJobId": "3", "printer": "Approved Queue", "pages": "2"}
+    accepted = dict(item, id=str(uuid.uuid4()), category="print", source="windows-print", account="S-1-5-21-1-2-3-1000",
+                    session=None, action="print-job-completed", result="reported", context=dict(native, documentTitle="synthetic title"))
+    wrong_queue = dict(accepted, id=str(uuid.uuid4()), context=dict(native, printer="Other Queue"))
+    wrong_source = dict(accepted, id=str(uuid.uuid4()), source="injected")
+    wrong_result = dict(accepted, id=str(uuid.uuid4()), result="success")
+    wrong_scope = dict(accepted, id=str(uuid.uuid4()), context=dict(native, pages="-2"))
+    response = call("POST", "/device/events", key=station["deviceToken"],
+                    data={"events": [accepted, wrong_queue, wrong_source, wrong_result, wrong_scope]})
+    expect(response == {"accepted": 1, "discarded": 4, "duplicates": 0}, "print trust-boundary limits")
+    displayed = call("GET", params("/events", subjectDeviceId=station["deviceId"], origin="windows-print"), actor="analyst")
+    expect(len(displayed) == 1 and displayed[0]["id"] == accepted["id"] and displayed[0]["context"] == native,
+           "only approved print metadata is displayed")
+
+
+def verify_windows_assets(call, item):
+    scope = "native-assets"
+    group = {"group": scope}
+    settings = dict(enabled=True, categories=["file", "usb"], applications=["notepad.exe"],
+                    description="Scoped endpoint file and USB audit", **group)
+    for bad_scope in ("test|C:\\", r"test|\\remote\corp", r"test|C:\Corp\..\Private",
+                      r"test|C:\Corp\Docs", r"bad key|C:\Corp\Docs"):
+        invalid = [bad_scope, r"test|D:\Other\Docs"] if bad_scope == r"test|C:\Corp\Docs" else [bad_scope]
+        call("POST", "/policies", actor="owner", status=400, data=dict(settings, fileScopes=invalid))
+    policy = call("POST", "/policies", actor="owner", data=dict(settings, fileScopes=[r"corp|C:\Corporate\Docs"]))
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, **group})["token"]
+    device = call("POST", "/enroll", data={"token": token, "hostname": "native-assets-test",
+                  "os": "Windows test", "version": "0.6.0"})
+    context = {"eventId": "4663", "recordId": "200", "scopeId": "corp", "relativePath": r"Reports\example.txt",
+               "accessMask": "0x3", "policyVersion": str(policy["version"]), "application": "notepad.exe"}
+    row = dict(item, id=str(uuid.uuid4()), category="file", source="windows-file-audit",
+               account="S-1-5-21-1-2-3-1000", session="0x1f", action="file-read-written", result="success",
+               context=dict(context, reason="unapproved diagnostic text", originHost="fake-host"))
+    usb = dict(item, id=str(uuid.uuid4()), category="usb", source="windows-usb-audit", action="usb-disk-recognized",
+               result="success", account=None, session=None,
+               context={"eventId": "6416", "recordId": "201", "protocol": "usbstor"})
+    invalid = [dict(row, id=str(uuid.uuid4()), context=dict(context, **override)) for override in (
+        {"scopeId": "other"}, {"relativePath": r"C:\Corporate\Docs\example.txt"},
+        {"relativePath": r"..\sibling.txt"}, {"accessMask": "0x8"},
+        {"policyVersion": str(policy["version"] - 1)})]
+    invalid.extend([dict(row, id=str(uuid.uuid4()), result="failure"),
+                    dict(usb, id=str(uuid.uuid4()), account=row["account"]),
+                    dict(usb, id=str(uuid.uuid4()), source="different-source")])
+    match = dict(category="file", field="action", mode="equals", pattern=row["action"], severity="medium")
+    detection = call("POST", "/rules", actor="owner", data=dict(match, effect="detect", label="Endpoint detection"))
+    block = call("POST", "/rules", actor="owner", data=dict(match, effect="block", label="Gateway filter"))
+    response = call("POST", "/device/events", key=device["deviceToken"], data={"events": [row, usb] + invalid})
+    expect(response == {"accepted": 2, "discarded": len(invalid), "duplicates": 0}, "typed Windows file/USB contract")
+    events = {entry["id"]: entry for entry in call("GET", params("/events", subjectDeviceId=device["deviceId"]), actor="analyst")}
+    expect(events[row["id"]]["context"] == context and events[usb["id"]]["context"] == usb["context"] and
+           events[usb["id"]]["account"] is None, "file metadata and machine-only USB attribution")
+    incident_rules = {incident["ruleId"] for incident in call("GET", "/incidents", actor="analyst")
+                      if incident["eventId"] == row["id"]}
+    expect(detection["id"] in incident_rules and block["id"] not in incident_rules,
+           "endpoint observation triggers detection and cannot be reported as a gateway block")
+    for rule in (detection, block):
+        call("POST", "/rules/" + rule["id"] + "/disable", actor="owner", status=204)
 
 
 def verify_observations(call, device_id, key, item, now):
@@ -652,6 +726,8 @@ def smoke(config):
         verify_exchange_tracking(call, config, directory, source["deviceToken"])
         verify_windows_operations(call, device["deviceId"], key, item)
         verify_forwarded_operations(call, item)
+        verify_windows_assets(call, item)
+        verify_windows_print(call, item)
         verify_observations(call, device["deviceId"], key, item, now)
 
         case = call("POST", "/cases", actor="owner", status=201,

@@ -156,11 +156,18 @@ internal static class Reports
             "windows-event-forwarding" when item.Origin == "wef" =>
                 ["eventId", "recordId", "logonType", "groupSid", "memberSid", "directoryAttribute", "objectId", "operationId", "protocol"],
             "windows-powershell" or "powershell-7" when item.Category == "powershell" =>
-                new[] { "eventId", "recordId", "runspaceId", "scriptBlockId" },
+                new[] { "eventId", "recordId", "runspaceId", "scriptBlockId", "commandName" },
             "windows-session" when item.Action is "session-observed" or "foreground-observed" =>
                 new[] { "application", "activityState", "durationMs" },
+            "windows-file-audit" when item.Origin == "windows-file-audit" =>
+                ["eventId", "recordId", "scopeId", "relativePath", "accessMask", "application", "policyVersion"],
+            "windows-usb-audit" when item.Origin == "windows-usb-audit" => ["eventId", "recordId", "protocol"],
+            "windows-print" when item.Origin == "windows-print" => ["eventId", "recordId", "printJobId", "printer", "pages"],
             "keycloak-admin" when item.Origin == "keycloak" => ["operationId", "objectId", "realmId", "actorRealmId"],
             "nextcloud-activity" when item.Origin == "corporate" => ["operationId", "objectId"],
+            "nextcloud-talk" when item.Origin == "nextcloud-talk" => ["operationId", "objectId", "appLabel", "messageText"],
+            "nextcloud-files-search" when item.Origin == "nextcloud-files-search" => ["operationId", "objectId", "actionId", "resultCount", "searchQuery"],
+            "postfix-delivery" when item.Origin == "postfix-delivery" => ["operationId", "objectId", "protocol", "eventId", "recordId"],
             "document-gateway" when item.Origin == "document-gateway" =>
                 ["operationId", "sha256", "objectId", "documentMedia", "documentBytes", "policyVersion"],
             "managed-browser" when item.Origin == "browser" => ["domain"],
@@ -249,9 +256,12 @@ internal static class Reports
                 if (operations.Length > 0) EventRows("Операции корпоративных систем", operations);
                 var resources = report.Events.Where(item => item.Category == "browser").ToArray();
                 if (resources.Length > 0) EventRows("Корпоративные ресурсы", resources);
-                var transfers = report.Events.Where(item => item.Category == DocumentGateway.Category).ToArray();
+                var transfers = report.Events.Where(item => item.Source == DocumentGateway.Source).ToArray();
                 if (transfers.Length > 0) EventRows("Решения о передаче документов", transfers);
+                var workplace = report.Events.Where(item => item.Source is "windows-file-audit" or "windows-usb-audit" or "windows-print").ToArray();
+                if (workplace.Length > 0) EventRows("Файлы, USB и печать на рабочих местах", workplace);
             }
+            SourceAssociations(report.Events);
             if (evidence.ValueKind == JsonValueKind.Object)
                 EvidenceTables(evidence);
         }
@@ -336,6 +346,41 @@ internal static class Reports
                 html.Append("<span class=\"secondary\">").Append(E(value)).Append("</span>");
         }
 
+        void SourceAssociations(IReadOnlyList<Devices.AuditEvent> events)
+        {
+            var groups = events.Where(item => item.SubjectDeviceId is not null ||
+                    item.Origin is "windows" or "windows-security" or "powershell" or "windows-print" or "windows-file-audit" or "windows-usb-audit")
+                .GroupBy(item => item.SubjectDeviceId ?? item.DeviceId)
+                .Where(group => group.Select(item => item.Source).Distinct(StringComparer.Ordinal).Skip(1).Any()).Take(101).ToArray();
+            if (groups.Length > 0)
+            {
+                html.Append("<h2>События нескольких источников на одном компьютере</h2>"
+                    + "<p>Записи сопоставлены по регистрации Windows или явной привязке источника к ней. Принадлежность действий одному человеку проверяется отдельно.</p>"
+                    + "<table><thead><tr><th>Компьютер</th><th>Источники и число записей</th><th>Интервал UTC</th></tr></thead><tbody>");
+                foreach (var group in groups.Take(100))
+                    EvidenceRow(group.Select(item => item.EventHostname).FirstOrDefault(name => name is not null),
+                        string.Join("\n", group.GroupBy(item => item.Source).OrderBy(source => source.Key, StringComparer.Ordinal)
+                            .Select(source => $"{source.Key} · {source.Count()}")),
+                        $"{Stamp(group.Min(item => item.OccurredAt))} — {Stamp(group.Max(item => item.OccurredAt))}");
+                html.Append("</tbody></table>");
+                if (groups.Length > 100) html.Append("<p>Показаны первые 100 компьютеров.</p>");
+            }
+            var domains = events.Where(item => item.Source == "managed-browser" && item.Origin == "browser" &&
+                    item.Context.ValueKind == JsonValueKind.Object && item.Context.TryGetProperty("domain", out var domain) &&
+                    domain.ValueKind == JsonValueKind.String)
+                .GroupBy(item => item.Context.GetProperty("domain").GetString()).OrderByDescending(group => group.Count())
+                .ThenBy(group => group.Key, StringComparer.Ordinal).Take(101).ToArray();
+            if (domains.Length == 0)
+                return;
+            html.Append("<h2>Активные домены в управляемом браузере</h2>"
+                + "<p>Указано количество зарегистрированных наблюдений. Время на домене источник не измеряет.</p>"
+                + "<table><thead><tr><th>Домен</th><th>Записей</th></tr></thead><tbody>");
+            foreach (var group in domains.Take(100))
+                EvidenceRow(group.Key, group.Count().ToString(CultureInfo.InvariantCulture));
+            html.Append("</tbody></table>");
+            if (domains.Length > 100) html.Append("<p>Показаны первые 100 доменов.</p>");
+        }
+
         void EvidenceTables(JsonElement data)
         {
             var activity = data.GetProperty("activity");
@@ -395,10 +440,12 @@ internal static class Reports
         "directory" => "Каталог",
         "file" => "Документы",
         "powershell" => "PowerShell",
+        "print" => "Печать",
         "process" => "Процессы",
         "security" => "Безопасность",
         "session" => "Сеансы Windows",
         "test-screenshot" => "Тестовые снимки",
+        "usb" => "USB-накопители",
         _ => value,
     };
 

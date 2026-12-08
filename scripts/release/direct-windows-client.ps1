@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][string]$Work,
     [Parameter(Mandatory)][string]$Output,
     [Parameter(Mandatory)][string]$Origin,
-    [Parameter(Mandatory)][string]$Distro
+    [Parameter(Mandatory)][string]$Distro,
+    [string]$CandidateVersion
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +15,11 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'tru
 $api = "$Origin/api/v1"
 $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
 $headers = @{ 'X-DLP-Request' = '1' }
+$candidate = ![string]::IsNullOrWhiteSpace($CandidateVersion)
+$expectedVersion = if ($candidate) { $CandidateVersion } else { '0.4.0' }
+$allowedQueue = 'DLPverify Native Queue'
+$excludedQueue = 'DLPverify Excluded Queue'
+$fileScope = Join-Path $env:RUNNER_TEMP 'dlp-native-files'
 $account = [Security.Principal.WindowsIdentity]::GetCurrent()
 $sid = $account.User
 $profile = Join-Path $env:LOCALAPPDATA 'DLPsimple'
@@ -178,6 +184,102 @@ function Read-InstalledClientActivity([string]$DeviceId) {
     }
 }
 
+function Read-NativeWorkstationSources([string]$DeviceId) {
+    $print = & powershell.exe -NoProfile -File (Join-Path $PSScriptRoot 'direct-windows-print.ps1') -AllowedPrinter $allowedQueue -ExcludedPrinter $excludedQueue
+    if ($LASTEXITCODE -ne 0) { throw 'The Windows printer fixture did not produce both primary records.' }
+    $nativePrints = @($print | Where-Object { $_ -match '^\{' } | ForEach-Object { $_ | ConvertFrom-Json })
+    if ($nativePrints.Count -ne 2) { throw 'Two real PrintService 307 events are required.' }
+    $included = $nativePrints | Where-Object printer -eq $allowedQueue
+    $excluded = $nativePrints | Where-Object printer -eq $excludedQueue
+    $printEvent = Wait-For 'allowed PrintService 307 in the real Linux timeline' {
+        $items = @(Call-Api GET "/events?subjectDeviceId=$DeviceId&category=print&origin=windows-print&limit=100")
+        if ($items | Where-Object { $_.context.recordId -eq $excluded.recordId }) {
+            throw 'The agent reported a print queue excluded by the policy.'
+        }
+        $items | Where-Object { $_.context.recordId -eq $included.recordId } | Select-Object -First 1
+    }
+    $printKeys = $printEvent.context.PSObject.Properties.Name
+    if ($printEvent.source -ne 'windows-print' -or $printEvent.action -ne 'print-job-completed' -or
+        $printEvent.result -ne 'reported' -or $printEvent.account -ne $included.actorSid -or $null -ne $printEvent.session -or
+        $printEvent.context.eventId -ne '307' -or $printEvent.context.printer -ne $included.printer -or
+        $printEvent.context.printJobId -ne $included.printJobId -or $printEvent.context.pages -ne $included.pages -or
+        @($printKeys | Where-Object { $_ -notin 'eventId','recordId','printJobId','printer','pages' }).Count -ne 0 -or
+        [math]::Abs(([datetime]$printEvent.occurredAt - [datetime]$included.created).TotalMilliseconds) -gt 1) {
+        throw 'DLPsimple did not preserve the approved projection from the original print job.'
+    }
+
+    @{ windows = $included; linux = $printEvent; excludedRecordId = $excluded.recordId } |
+        ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $Output 'direct-print-source.json') -Encoding UTF8
+    Write-Host "Verified native PrintService 307 $($included.recordId), preserved job $($included.printJobId) and pages $($included.pages)."
+
+    $fileSince = [datetime](& (Join-Path $PSScriptRoot 'windows-file-audit-fixture.ps1') -Directory $fileScope -Phase exercise)
+    $fileEvent = Wait-For 'a native file write in the approved Windows scope' {
+        Call-Api GET "/events?subjectDeviceId=$DeviceId&category=file&limit=100" | Where-Object {
+            $_.source -eq 'windows-file-audit' -and $_.action -in 'file-written','file-read-written' -and
+            $_.context.scopeId -eq 'fixture' -and $_.context.relativePath -eq 'audit-proof.txt'
+        } | Select-Object -First 1
+    }
+    $primaryFile = Get-WinEvent -FilterHashtable @{ LogName='Security'; Id=4663; StartTime=$fileSince.ToLocalTime() } |
+        Where-Object { $_.RecordId.ToString() -eq $fileEvent.context.recordId } | Select-Object -First 1
+    if (!$primaryFile) { throw 'The case file event could not be matched to Windows Security 4663.' }
+    $primaryFields = @{}
+    foreach ($dataField in ([xml]$primaryFile.ToXml()).Event.EventData.Data) {
+        $primaryFields[$dataField.Name] = $dataField.'#text'
+    }
+    $expectedPath = Join-Path $fileScope 'audit-proof.txt'
+    $actualPath = $primaryFields.ObjectName
+    $matchesPath = $actualPath -eq $expectedPath -or
+        ($actualPath -match '^\\Device\\HarddiskVolume[0-9]+\\' -and
+         $actualPath.EndsWith($expectedPath.Substring(2), [StringComparison]::OrdinalIgnoreCase))
+    if (!$matchesPath -or $fileEvent.account -ne $sid.Value -or $primaryFields.SubjectUserSid -ne $sid.Value -or
+        [math]::Abs(([datetime]$fileEvent.occurredAt - $primaryFile.TimeCreated.ToUniversalTime()).TotalMilliseconds) -gt 1) {
+        throw 'The case file event could not be matched to Windows Security 4663.'
+    }
+    $fileItems = @(Call-Api GET "/events?subjectDeviceId=$DeviceId&category=file&limit=100")
+    if ($fileItems | Where-Object { $_.context.relativePath -eq 'outside-proof.txt' }) {
+        throw 'The agent reported a file outside the approved scope.'
+    }
+
+    # The hosted VM cannot provide a physical insertion when it has no USB storage hardware.
+    $usbDisks = @(Get-Disk | Where-Object BusType -eq USB).Count
+    $null = Wait-For 'a PrintService heartbeat after both native jobs' {
+        $health = Call-Api GET "/events/coverage/$DeviceId"
+        $health.sources | Where-Object { $_.source -eq 'windows-print' -and $_.status -in 'ready','bookmark-recovered' -and
+            $_.heartbeatAt -and [datetime]$_.heartbeatAt -gt [datetime]$excluded.created } | Select-Object -First 1
+    }
+    if (Call-Api GET "/events?subjectDeviceId=$DeviceId&category=print&origin=windows-print&limit=100" |
+        Where-Object { $_.context.recordId -eq $excluded.recordId }) {
+        throw 'An excluded print job was reported after the source processed both native records.'
+    }
+    Write-Host "Verified native Windows PrintService $($included.recordId), scoped Security $($primaryFile.RecordId); USB storage disks present: $usbDisks."
+    @{
+        print = @{ windows = $included; linux = $printEvent; excludedRecordId = $excluded.recordId }
+        file = @{ windowsRecordId = $primaryFile.RecordId.ToString(); linux = $fileEvent }
+        usbDisksPresent = $usbDisks
+    }
+}
+
+function Read-NativePowerShell([string]$DeviceId) {
+    $powershellRecord = & (Join-Path $PSScriptRoot 'windows-powershell-module-fixture.ps1') -Group $groupName
+    $powershellEvent = Wait-For 'native allowlisted 4103 cmdlet invocation in the real Linux timeline' {
+        Call-Api GET "/events?subjectDeviceId=$DeviceId&category=powershell&limit=100" | Where-Object {
+            $_.source -eq 'windows-powershell' -and $_.action -eq 'administrative-cmdlet-observed' -and
+            $_.context.recordId -eq $powershellRecord.recordId
+        } | Select-Object -First 1
+    }
+    if ($powershellEvent.result -ne 'observed' -or $powershellEvent.account -ne $powershellRecord.actorSid -or
+        $powershellEvent.context.runspaceId -ne $powershellRecord.runspaceId -or
+        $powershellEvent.context.commandName -ne $powershellRecord.commandName -or
+        [math]::Abs(([datetime]$powershellEvent.occurredAt - [datetime]$powershellRecord.created).TotalMilliseconds) -gt 1) {
+        throw 'DLPsimple did not preserve the approved projection from the original PowerShell invocation.'
+    }
+    if (($powershellEvent.context | ConvertTo-Json -Compress).Contains('DLPsyntheticAdministrativeDescription060') -or
+        @($powershellEvent.context.PSObject.Properties.Name | Where-Object { $_ -notin 'eventId','recordId','runspaceId','commandName' }).Count -ne 0) {
+        throw 'The event included information outside the approved PowerShell projection.'
+    }
+    @{ windows = $powershellRecord; linux = $powershellEvent }
+}
+
 function Export-DirectCase([string]$CaseId, [string]$Directory, [string[]]$ExpectedEvents, [string[]]$ExpectedPdf) {
     $pdf = Join-Path $Directory 'direct-windows-linux-report.pdf'
     $csv = Join-Path $Directory 'direct-windows-linux-events.csv'
@@ -216,32 +318,46 @@ try {
     $totp = $owner.totpSecret | python -c "import runpy,sys; print(runpy.run_path('tests/server-smoke.py')['code'](sys.stdin.read().strip()))"
     if ($LASTEXITCODE -ne 0 -or $totp -notmatch '^[0-9]{6}$') { throw 'Could not calculate the test TOTP.' }
     $null = Call-Api POST '/login' @{ username = $owner.username; password = $password; code = $totp }
-    $policy = Call-Api POST '/policies' @{
+    $policyInput = @{
         enabled = $true; categories = @('administration', 'process', 'session', 'application')
         applications = @('cmd.exe', 'notepad.exe', 'mmc.exe')
-        description = 'Direct enrollment and native Windows Security acceptance'
+        description = 'Direct enrollment and native Windows workstation acceptance'
     }
+    if ($candidate) {
+        & auditpol.exe '/set' '/subcategory:{0CCE921D-69AE-11D9-BED3-505054503030}' '/success:enable' '/failure:enable' | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'The fixture could not enable native Audit File System.' }
+        & (Join-Path $PSScriptRoot 'windows-file-audit-fixture.ps1') -Directory $fileScope -Phase configure
+        $policyInput.categories += @('print','file','usb')
+        $policyInput.printers = @($allowedQueue)
+        $policyInput.fileScopes = @("fixture|$fileScope")
+    }
+    if ($candidate) { $policyInput.categories += 'powershell' }
+    $policy = Call-Api POST '/policies' $policyInput
     $token = (Call-Api POST '/enrollment-tokens' @{ minutes = 15 }).token
 
     $install = Start-Process -FilePath $Installer -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-') -PassThru -Wait
     if ($install.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe)) { throw 'The signed installer failed.' }
-    $signature = Get-AuthenticodeSignature -FilePath $exe
-    $expected = (Get-AuthenticodeSignature -FilePath $Installer).SignerCertificate.Thumbprint
-    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $expected -or
-        (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike '0.4.0*' -or
+    if (!$candidate) {
+        $signature = Get-AuthenticodeSignature -FilePath $exe
+        $expectedSigner = (Get-AuthenticodeSignature -FilePath $Installer).SignerCertificate.Thumbprint
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Thumbprint -ne $expectedSigner) {
+            throw 'Unexpected signer on the installed binary.'
+        }
+    }
+    if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -notlike "$expectedVersion*" -or
         (Get-ItemPropertyValue 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' DLPsimple) -ne ('"' + $exe + '"')) {
-        throw 'Installed binary or normal Windows autostart is inconsistent with the signed release.'
+        throw 'Installed binary or normal Windows autostart is inconsistent with the package under test.'
     }
     @{ serverUrl = $Origin; managedUi = $true } | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding UTF8
     Write-EnrollmentToken $token
     $installed = Start-Process -FilePath $exe -PassThru
     $device = Wait-For 'enrollment, applied policy and native source heartbeat' {
-        Call-Api GET '/devices' | Where-Object { $_.hostname -eq $env:COMPUTERNAME -and $_.version -eq '0.4.0' -and
+        Call-Api GET '/devices' | Where-Object { $_.hostname -eq $env:COMPUTERNAME -and $_.version -eq $expectedVersion -and
             $_.policyVersion -eq $policy.version -and $_.sourceStatus.'windows-security' -in 'ready', 'bookmark-recovered' } |
             Select-Object -First 1
     }
     if (Test-Path -LiteralPath (Join-Path $profile 'enroll.token')) { throw 'The enrollment token was not consumed.' }
-    Write-Host "Published Windows v$($device.version) registered with real Linux server and policy v$($device.policyVersion)"
+    Write-Host "Installed Windows v$($device.version) registered with real Linux server and policy v$($device.policyVersion)"
 
     $group = New-LocalGroup -Name $groupName
     Add-LocalGroupMember -Group $groupName -Member $account.Name
@@ -302,7 +418,7 @@ try {
     }
 
     $case = Call-Api POST '/cases' @{
-        title = 'Прямая доставка Windows Security на Linux'; description = 'Изолированный стенд с опубликованным DLPsimple 0.4.0.'
+        title = 'Прямая доставка аудита Windows на Linux'; description = "Изолированный стенд DLPsimple $expectedVersion."
         basis = 'Синтетическое изменение локальной группы в одноразовой Windows VM'; severity = 'low'
         from = $since.ToString('o'); to = [DateTime]::UtcNow.AddMinutes(6).ToString('o')
     }
@@ -318,7 +434,8 @@ try {
     $null = New-Item -ItemType Directory -Force $baseline
     Export-DirectCase $case.id $baseline @($online.id, $offline.id) @($added.recordId, $removed.recordId)
     $evidence = @{
-        release = 'v0.4.0'; windowsVersion = [Environment]::OSVersion.VersionString
+        release = "v$expectedVersion"; candidate = $candidate; testCommit = $env:GITHUB_SHA
+        windowsVersion = [Environment]::OSVersion.VersionString
         linuxKernel = (wsl.exe --distribution $Distro --user root -- uname -r).Trim()
         workstationId = $device.id; policyVersion = $policy.version; caseId = $case.id
         online = @{ windows = $added; linux = $online }
@@ -327,6 +444,31 @@ try {
     $evidence | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $baseline 'direct-windows-linux-evidence.json') -Encoding UTF8
     Write-Host "Verified actual Linux investigation, report PDF and CSV, and native Windows records $($added.recordId) and $($removed.recordId)"
     Read-WorkstationInBrowser $device.id
+
+    if ($candidate) {
+        $sources = Read-NativeWorkstationSources $device.id
+        foreach ($event in $sources.print.linux, $sources.file.linux) {
+            $null = Call-Api POST "/cases/$($case.id)/events" @{ eventId = $event.id }
+        }
+        $null = Call-Api PATCH "/cases/$($case.id)" @{
+            status = 'review'
+            findings = "$findings Спулер Windows и файловый аудит подтвердили отдельные записи печати и записи файла."
+            limitations = "$limitations Печать выполнена в локальную программную очередь. Физических USB-накопителей обнаружено: $($sources.usbDisksPresent)."
+        }
+        $recordIds = @($online.id, $offline.id, $sources.print.linux.id, $sources.file.linux.id)
+        $pdfContents = @($added.recordId, $removed.recordId, $allowedQueue, 'scopeId', 'printer', 'События нескольких источников на одном компьютере')
+        Export-DirectCase $case.id $Output $recordIds $pdfContents
+        $evidence.workstationSources = $sources
+        $evidence | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $Output 'direct-windows-linux-evidence.json') -Encoding UTF8
+        Write-Host 'The management PDF includes directly delivered print and file records and common workstation correlation.'
+        $sources.powershell = Read-NativePowerShell $device.id
+        $null = Call-Api POST "/cases/$($case.id)/events" @{ eventId = $sources.powershell.linux.id }
+        Export-DirectCase $case.id $Output ($recordIds + $sources.powershell.linux.id) ($pdfContents + $sources.powershell.windows.commandName)
+        $evidence | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $Output 'direct-windows-linux-evidence.json') -Encoding UTF8
+        Write-Host "Verified Windows PowerShell 4103 $($sources.powershell.windows.recordId) in the case and management PDF."
+
+        return
+    }
 
     $activity = Read-InstalledClientActivity $device.id
     foreach ($event in $activity.focus, $activity.session) {

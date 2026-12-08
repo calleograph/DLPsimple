@@ -1,0 +1,47 @@
+name: Verify Windows workstation audit against candidate Linux
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'verify/windows-sources-*'
+
+permissions:
+  contents: read
+
+jobs:
+  direct:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Install pinned Inno Setup compiler
+        shell: pwsh
+        run: ./scripts/release/windows-tooling.ps1
+      - name: Build the candidate Windows package
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          dotnet publish client/DLPsimple.Client.csproj -c Release -r win-x64 --self-contained true "-p:Version=$version" -o client/artifacts/win-x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $env:DLP_ISCC "/DAppBuildVersion=$version" client/installer/DLPsimple.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Exercise native workstation sources and export their investigation
+        shell: pwsh
+        run: ./scripts/release/verify-windows-linux.ps1 -CandidateInstaller ./client/artifacts/installer/DLPsimple-Setup-win-x64.exe
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: windows-linux-v060-evidence
+          path: ${{ runner.temp }}/dlp-direct-evidence/
+          if-no-files-found: warn
+          retention-days: 7

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text.Json;
+using DLPsimple.AuditProtocol;
 using Npgsql;
 
 internal static class Administration
@@ -12,7 +13,8 @@ internal static class Administration
     private const string PolicyJson = """
         jsonb_build_object('version',version,'enabled',enabled,'categories',categories,'applications',applications,
                            'contact',contact,'description',description,'createdAt',created_at,'author',author,
-                           'group',group_name,'contentFields',content_fields,'windowTitles',window_titles)
+                           'group',group_name,'contentFields',content_fields,'windowTitles',window_titles,
+                           'fileScopes',windows_file_scopes,'printers',printers)
         """;
 
     internal static void Map(RouteGroupBuilder api)
@@ -130,17 +132,36 @@ internal static class Administration
                 throw new RequestError("Укажите разрешённое приложение и точный заголовок через символ |.");
             return application.Trim().ToLowerInvariant() + "|" + Store.Require(title, "Разрешённый заголовок окна", 160);
         }).Distinct(StringComparer.Ordinal).ToArray();
+        if (input.FileScopes is { Length: > 32 })
+            throw new RequestError("Добавьте не более 32 областей файлового аудита Windows.");
+        var scopes = (input.FileScopes ?? []).Select(value =>
+        {
+            if (!WindowsFileScope.TryParse(value, out var scope))
+                throw new RequestError("Укажите код области и точный локальный каталог Windows через символ |.");
+            return scope;
+        }).ToArray();
+        if (scopes.Select(scope => scope.Id).Distinct().Count() != scopes.Length ||
+            scopes.Select(scope => scope.Root).Distinct(StringComparer.OrdinalIgnoreCase).Count() != scopes.Length)
+            throw new RequestError("Коды и каталоги областей файлового аудита должны быть уникальными.");
+        if (input.Printers is { Length: > 100 })
+            throw new RequestError("Добавьте не более 100 разрешённых очередей печати.");
+        var printers = (input.Printers ?? []).Select(name => Store.Require(name, "Имя очереди печати", 160))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (input.Enabled && categories.Contains("print") && printers.Length == 0)
+            throw new RequestError("Для аудита печати укажите точные имена разрешённых очередей.");
         return new PolicyInput(input.Enabled, categories, apps,
             Store.Require(input.Contact, "Связь с администратором", 240, 0),
-            Store.Require(input.Description, "Описание", 360), group, contentFields, windowTitles);
+            Store.Require(input.Description, "Описание", 360), group, contentFields, windowTitles,
+            scopes.Select(scope => scope.Id + "|" + scope.Root).ToArray(), printers);
     }
 
     internal static Task<int> InsertPolicy(NpgsqlConnection db, PolicyInput input, string actor) =>
         Store.Scalar<int>(db, """
-            INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,window_titles)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING version
+            INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,
+                window_titles,windows_file_scopes,printers)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
-            input.Group, input.ContentFields, input.WindowTitles);
+            input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers);
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -153,8 +174,9 @@ internal static class Administration
         await using var tx = await db.BeginTransactionAsync();
         await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185742)");
         var newVersion = await Store.Scalar<int>(db, """
-            INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,window_titles)
-            SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles
+            INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,
+                window_titles,windows_file_scopes,printers)
+            SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -278,7 +300,8 @@ internal static class Administration
 
     internal sealed record SettingInput(string? Organization, string? Timezone, int RetentionDays, string? PublicOrigin);
     internal sealed record PolicyInput(bool Enabled, string[]? Categories, string[]? Applications, string? Contact,
-        string? Description, string? Group, string[]? ContentFields, string[]? WindowTitles = null);
+        string? Description, string? Group, string[]? ContentFields, string[]? WindowTitles = null,
+        string[]? FileScopes = null, string[]? Printers = null);
     internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
         DateTimeOffset ReleasedAt, string Notes, string CompatibleServer);
 }
