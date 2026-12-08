@@ -17,6 +17,7 @@ const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журн�
   keycloak: 'Keycloak',
   'document-gateway': 'Документный шлюз', 'windows-print': 'Журнал печати Windows',
   'windows-file-audit': 'Доступ к файлам Windows', 'windows-usb-audit': 'USB-накопители Windows',
+  'nextcloud-talk': 'Сообщения Nextcloud Talk', 'nextcloud-files-search': 'Поиск Nextcloud Files',
   security: 'Система безопасности' };
 
 export const categoryName = (value) => policyCategories[value] || val(value);

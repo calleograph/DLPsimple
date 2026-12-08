@@ -49,8 +49,10 @@ def smoke(config, scratch):
             args.insert(1,'--head')
         if config.s3_connect_to:
             args[1:1]=['--connect-to',config.s3_connect_to]
-        response=subprocess.check_output(args)
-        content,_,code=response.rpartition(b'\n')
+        response=subprocess.run(args,stdout=subprocess.PIPE)
+        if response.returncode:
+            raise RuntimeError(f'S3 fixture request failed with curl exit {response.returncode}')
+        content,_,code=response.stdout.rpartition(b'\n')
         return int(code),content
 
     assert call('GET','/healthz')=={'status':'ok'}

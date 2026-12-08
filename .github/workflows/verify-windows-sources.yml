@@ -24,13 +24,15 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 10.0.x
-      - name: Build and install the candidate Windows package
+      - name: Install pinned Inno Setup compiler
+        shell: pwsh
+        run: ./scripts/release/windows-tooling.ps1
+      - name: Build the candidate Windows package
         shell: pwsh
         run: |
           $version = (Get-Content VERSION -Raw).Trim()
           dotnet publish client/DLPsimple.Client.csproj -c Release -r win-x64 --self-contained true "-p:Version=$version" -o client/artifacts/win-x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./scripts/release/windows-tooling.ps1
           & $env:DLP_ISCC "/DAppBuildVersion=$version" client/installer/DLPsimple.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Exercise native workstation sources and export their investigation

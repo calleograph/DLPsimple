@@ -144,6 +144,7 @@ internal sealed class EventCollector(Storage storage, string account)
         var lastSession = cursor?.LastSession;
         var lastFileAudit = cursor?.LastFileAudit;
         var lastUsbAudit = cursor?.LastUsbAudit;
+        var filePaths = stateFile == "file-audit.cursor" ? new WindowsFilePaths(policy.FileScopes) : null;
         var status = "ready";
         for (var index = 0; index < 256; index++)
         {
@@ -157,7 +158,7 @@ internal sealed class EventCollector(Storage storage, string account)
             var utc = created.ToUniversalTime();
             var entry = channel == PrintAudit.Channel
                 ? ReadPrint(record, deviceId, provider, recordId, utc, policy)
-                : ReadWindowsEvent(record, deviceId, channel, provider, recordId, utc, policy);
+                : ReadWindowsEvent(record, deviceId, channel, provider, recordId, utc, policy, filePaths);
             // The profile collector covers its own account. WEC or a separately approved system collector covers machine-wide administration.
             if (entry is not null && (entry.Account == account || entry.Category == "usb"))
             {
@@ -184,9 +185,11 @@ internal sealed class EventCollector(Storage storage, string account)
     }
 
     private ClientEvent? ReadWindowsEvent(EventLogRecord record, Guid deviceId, string channel, string provider,
-        long recordId, DateTime utc, ClientPolicy policy)
+        long recordId, DateTime utc, ClientPolicy policy, WindowsFilePaths? filePaths)
     {
         var fields = ReadFields(record, account);
+        if (filePaths is not null && fields is not null)
+            fields["ObjectName"] = filePaths.ToDos(fields.GetValueOrDefault("ObjectName"));
         var keywords = (StandardEventKeywords)(record.Keywords ?? 0);
         return fields is null ? null :
             WindowsEvents.Convert(deviceId, channel, provider, record.Id, recordId, utc, fields, policy,

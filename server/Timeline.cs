@@ -7,6 +7,7 @@ internal static partial class Devices
 
     private const string TimelineOrigin = """
         CASE
+          WHEN d.source_kind = 'corporate' AND e.source IN ('nextcloud-talk','nextcloud-files-search') THEN e.source
           WHEN d.source_kind <> 'windows' THEN d.source_kind
           WHEN e.source = 'windows-security' THEN 'windows-security'
           WHEN e.source IN ('windows-print','windows-file-audit','windows-usb-audit') THEN e.source
@@ -31,7 +32,7 @@ internal static partial class Devices
           AND ($4='00000000-0000-0000-0000-000000000000'::uuid OR e.device_id=$4)
           AND ($5='' OR (e.action || ' ' || coalesce(e.result,'')) ILIKE $5)
           AND ($6='' OR d.source_kind<>'browser' AND lower(e.account)=lower($6))
-          AND ($7='' OR {{TimelineOrigin}}=$7)
+          AND ($7='' OR {{TimelineOrigin}}=$7 OR ($7='corporate' AND d.source_kind='corporate'))
           AND ($8='00000000-0000-0000-0000-000000000000'::uuid OR EXISTS(
               SELECT 1 FROM case_events l WHERE l.case_id=$8 AND l.event_id=e.id))
           AND ($9='' OR EXISTS(
@@ -209,7 +210,8 @@ internal static partial class Devices
         var configuredFilter = Store.Require(configuredAccount, "Назначенная учётная запись", 160, 0);
         var originFilter = string.IsNullOrEmpty(origin) ? "" : Store.EnumValue(origin, "Источник хронологии",
             "browser", "windows-security", "powershell", "wef", "windows", "directory", "corporate", "security", "exchange", "keycloak",
-            "windows-print", "windows-file-audit", "windows-usb-audit", DocumentGateway.Source);
+            "windows-print", "windows-file-audit", "windows-usb-audit", NextcloudOperations.Talk, NextcloudOperations.Search,
+            DocumentGateway.Source);
         var mediaType = material switch
         {
             null or "" => "",

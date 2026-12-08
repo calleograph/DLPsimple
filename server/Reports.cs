@@ -165,8 +165,8 @@ internal static class Reports
             "windows-print" when item.Origin == "windows-print" => ["eventId", "recordId", "printJobId", "printer", "pages"],
             "keycloak-admin" when item.Origin == "keycloak" => ["operationId", "objectId", "realmId", "actorRealmId"],
             "nextcloud-activity" when item.Origin == "corporate" => ["operationId", "objectId"],
-            "nextcloud-talk" when item.Origin == "corporate" => ["operationId", "objectId", "appLabel", "messageText"],
-            "nextcloud-files-search" when item.Origin == "corporate" => ["operationId", "objectId", "actionId", "resultCount", "searchQuery"],
+            "nextcloud-talk" when item.Origin == "nextcloud-talk" => ["operationId", "objectId", "appLabel", "messageText"],
+            "nextcloud-files-search" when item.Origin == "nextcloud-files-search" => ["operationId", "objectId", "actionId", "resultCount", "searchQuery"],
             "document-gateway" when item.Origin == "document-gateway" =>
                 ["operationId", "sha256", "objectId", "documentMedia", "documentBytes", "policyVersion"],
             "managed-browser" when item.Origin == "browser" => ["domain"],

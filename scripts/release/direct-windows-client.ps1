@@ -232,6 +232,24 @@ function Read-NativeWorkstationSources([string]$DeviceId) {
 
     # The hosted VM cannot provide a physical insertion when it has no USB storage hardware.
     $usbDisks = @(Get-Disk | Where-Object BusType -eq USB).Count
+    $null = Wait-For 'a PrintService heartbeat after both native jobs' {
+        $health = Call-Api GET "/events/coverage/$DeviceId"
+        $health.sources | Where-Object { $_.source -eq 'windows-print' -and $_.status -in 'ready','bookmark-recovered' -and
+            $_.heartbeatAt -and [datetime]$_.heartbeatAt -gt [datetime]$excluded.created } | Select-Object -First 1
+    }
+    if (Call-Api GET "/events?subjectDeviceId=$DeviceId&category=print&origin=windows-print&limit=100" |
+        Where-Object { $_.context.recordId -eq $excluded.recordId }) {
+        throw 'An excluded print job was reported after the source processed both native records.'
+    }
+    Write-Host "Verified native Windows PrintService $($included.recordId), scoped Security $($primaryFile.RecordId); USB storage disks present: $usbDisks."
+    @{
+        print = @{ windows = $included; linux = $printEvent; excludedRecordId = $excluded.recordId }
+        file = @{ windowsRecordId = $primaryFile.RecordId.ToString(); linux = $fileEvent }
+        usbDisksPresent = $usbDisks
+    }
+}
+
+function Read-NativePowerShell([string]$DeviceId) {
     $powershellRecord = & (Join-Path $PSScriptRoot 'windows-powershell-module-fixture.ps1') -Group $groupName
     $powershellEvent = Wait-For 'native allowlisted 4103 cmdlet invocation in the real Linux timeline' {
         Call-Api GET "/events?subjectDeviceId=$DeviceId&category=powershell&limit=100" | Where-Object {
@@ -245,13 +263,11 @@ function Read-NativeWorkstationSources([string]$DeviceId) {
         [math]::Abs(([datetime]$powershellEvent.occurredAt - [datetime]$powershellRecord.created).TotalMilliseconds) -gt 1) {
         throw 'DLPsimple did not preserve the approved projection from the original PowerShell invocation.'
     }
-    Write-Host "Verified native Windows PrintService $($included.recordId), scoped Security $($primaryFile.RecordId); USB storage disks present: $usbDisks."
-    @{
-        print = @{ windows = $included; linux = $printEvent; excludedRecordId = $excluded.recordId }
-        file = @{ windowsRecordId = $primaryFile.RecordId.ToString(); linux = $fileEvent }
-        powershell = @{ windows = $powershellRecord; linux = $powershellEvent }
-        usbDisksPresent = $usbDisks
+    if (($powershellEvent.context | ConvertTo-Json -Compress).Contains('DLPsyntheticAdministrativeDescription060') -or
+        @($powershellEvent.context.PSObject.Properties.Name | Where-Object { $_ -notin 'eventId','recordId','runspaceId','commandName' }).Count -ne 0) {
+        throw 'The event included information outside the approved PowerShell projection.'
     }
+    @{ windows = $powershellRecord; linux = $powershellEvent }
 }
 
 function Export-DirectCase([string]$CaseId, [string]$Directory, [string[]]$ExpectedEvents, [string[]]$ExpectedPdf) {
@@ -421,7 +437,7 @@ try {
 
     if ($candidate) {
         $sources = Read-NativeWorkstationSources $device.id
-        foreach ($event in $sources.print.linux, $sources.file.linux, $sources.powershell.linux) {
+        foreach ($event in $sources.print.linux, $sources.file.linux) {
             $null = Call-Api POST "/cases/$($case.id)/events" @{ eventId = $event.id }
         }
         $null = Call-Api PATCH "/cases/$($case.id)" @{
@@ -429,12 +445,18 @@ try {
             findings = "$findings Спулер Windows и файловый аудит подтвердили отдельные записи печати и записи файла."
             limitations = "$limitations Печать выполнена в локальную программную очередь. Физических USB-накопителей обнаружено: $($sources.usbDisksPresent)."
         }
-        $recordIds = @($online.id, $offline.id, $sources.print.linux.id, $sources.file.linux.id, $sources.powershell.linux.id)
-        $pdfContents = @($added.recordId, $removed.recordId, $allowedQueue, 'scopeId', 'printer', $sources.powershell.windows.commandName, 'События нескольких источников на одном компьютере')
+        $recordIds = @($online.id, $offline.id, $sources.print.linux.id, $sources.file.linux.id)
+        $pdfContents = @($added.recordId, $removed.recordId, $allowedQueue, 'scopeId', 'printer', 'События нескольких источников на одном компьютере')
         Export-DirectCase $case.id $Output $recordIds $pdfContents
         $evidence.workstationSources = $sources
         $evidence | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $Output 'direct-windows-linux-evidence.json') -Encoding UTF8
         Write-Host 'The management PDF includes directly delivered print and file records and common workstation correlation.'
+        $sources.powershell = Read-NativePowerShell $device.id
+        $null = Call-Api POST "/cases/$($case.id)/events" @{ eventId = $sources.powershell.linux.id }
+        Export-DirectCase $case.id $Output ($recordIds + $sources.powershell.linux.id) ($pdfContents + $sources.powershell.windows.commandName)
+        $evidence | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $Output 'direct-windows-linux-evidence.json') -Encoding UTF8
+        Write-Host "Verified Windows PowerShell 4103 $($sources.powershell.windows.recordId) in the case and management PDF."
+
         return
     }
 

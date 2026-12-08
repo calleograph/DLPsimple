@@ -1,6 +1,6 @@
 namespace DLPsimple.AuditProtocol;
 
-internal sealed record WindowsFileScope(string Id, string Root)
+public sealed record WindowsFileScope(string Id, string Root)
 {
     public static bool TryParse(string? value, out WindowsFileScope scope)
     {

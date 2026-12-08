@@ -818,6 +818,7 @@ internal static partial class Devices
         };
         public string? ResultLabel => (Source, Result) switch
         {
+            ("windows-print", "reported") => "Подтверждено журналом печати",
             (DocumentGateway.Source, "blocked") => "Передача предотвращена",
             (DocumentGateway.Source, "unscannable") => "Передача остановлена, документ не прошёл анализ",
             (DocumentGateway.Source, "pending") => "Документ разрешён к отправке",
