@@ -13,6 +13,7 @@ internal sealed class EventCollector(Storage storage, string account)
     internal const string Security = "Security";
     internal const string WindowsPowerShell = "Microsoft-Windows-PowerShell/Operational";
     internal const string PowerShellCore = "PowerShellCore/Operational";
+    private const string PowerShellEvents = "EventID=4104 or EventID=4105 or EventID=4106";
 
     public Dictionary<string, string> Read(Guid deviceId, ClientPolicy policy, DateTime since, CancellationToken cancellationToken)
     {
@@ -20,7 +21,8 @@ internal sealed class EventCollector(Storage storage, string account)
         if (policy.Allows("process"))
             securityIds.Add("EventID=4688 or EventID=4689");
         if (policy.Allows("administration"))
-            securityIds.Add("EventID=1102 or EventID=4697 or EventID=4698 or EventID=4702 or EventID=4728 or EventID=4732 or EventID=4756");
+            securityIds.Add("EventID=1102 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701 or EventID=4702 or " +
+                "EventID=4728 or EventID=4729 or EventID=4732 or EventID=4733 or EventID=4756 or EventID=4757");
 
         return new()
         {
@@ -28,10 +30,10 @@ internal sealed class EventCollector(Storage storage, string account)
                 ? ReadChannel(deviceId, Security, string.Join(" or ", securityIds), "security.cursor", policy, since, cancellationToken)
                 : "disabled",
             ["windows-powershell"] = policy.Allows("powershell")
-                ? ReadChannel(deviceId, WindowsPowerShell, "EventID=4104", "powershell.cursor", policy, since, cancellationToken)
+                ? ReadChannel(deviceId, WindowsPowerShell, PowerShellEvents, "powershell.cursor", policy, since, cancellationToken)
                 : "disabled",
             ["powershell-7"] = policy.Allows("powershell")
-                ? ReadChannel(deviceId, PowerShellCore, "EventID=4104", "powershell-core.cursor", policy, since, cancellationToken)
+                ? ReadChannel(deviceId, PowerShellCore, PowerShellEvents, "powershell-core.cursor", policy, since, cancellationToken)
                 : "disabled"
         };
     }
@@ -95,7 +97,9 @@ internal sealed class EventCollector(Storage storage, string account)
                 continue;
 
             var utc = created.ToUniversalTime();
-            var entry = WindowsEvents.Convert(deviceId, channel, provider, record.Id, recordId, utc, ReadFields(record), policy);
+            var fields = ReadFields(record);
+            var auditSuccess = ((record.Keywords ?? 0) & (long)StandardEventKeywords.AuditSuccess) != 0;
+            var entry = WindowsEvents.Convert(deviceId, channel, provider, record.Id, recordId, utc, fields, policy, auditSuccess);
             // The profile collector covers its own account. WEC or a separately approved system collector covers machine-wide administration.
             if (entry?.Account == account && !storage.Add(entry))
             {
@@ -116,10 +120,11 @@ internal sealed class EventCollector(Storage storage, string account)
         {
             4688 => ["SubjectUserSid", "SubjectLogonId", "NewProcessName", "NewProcessId", "ProcessId"],
             4689 => ["SubjectUserSid", "SubjectLogonId", "ProcessName", "ProcessId", "Status"],
-            4697 or 4698 or 4702 => ["SubjectUserSid", "SubjectLogonId"],
-            4728 or 4732 or 4756 => ["SubjectUserSid", "SubjectLogonId", "TargetSid", "MemberSid"],
+            >= 4697 and <= 4702 => ["SubjectUserSid", "SubjectLogonId"],
+            4728 or 4729 or 4732 or 4733 or 4756 or 4757 => ["SubjectUserSid", "SubjectLogonId", "TargetSid", "MemberSid"],
             1102 => ["SubjectUserSid", "SubjectLogonId"],
             4104 => ["ScriptBlockId", "MessageNumber", "MessageTotal"],
+            4105 or 4106 => ["ScriptBlockId", "RunspaceId"],
             _ => []
         };
         if (fields.Length == 0)
@@ -136,7 +141,7 @@ internal sealed class EventCollector(Storage storage, string account)
                 ? sid.Value
                 : Convert.ToString(values[index], CultureInfo.InvariantCulture);
         }
-        if (record.Id == 4104)
+        if (record.Id is 4104 or 4105 or 4106)
             result["UserID"] = record.UserId?.Value;
         return result;
     }

@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$Installer,
     [string]$ExpectedSigner,
     [switch]$VerifyTransport,
-    [switch]$VerifyAudit
+    [switch]$VerifyAudit,
+    [switch]$VerifyAdministrationAudit
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,8 +30,9 @@ if ((Test-Path -LiteralPath $program) -or (Test-Path -LiteralPath $configDir)) {
     throw 'Тесту установки требуется чистый Windows runner.'
 }
 $legacyConfig = '{ "serverUrl": "https://dlp-ci.example.invalid/" }'
+$managedAcceptance = $VerifyTransport -or $VerifyAdministrationAudit
 $fixtureHash = $null
-if (!$VerifyTransport) {
+if (!$managedAcceptance) {
     New-Item -ItemType Directory -Path $configDir | Out-Null
     $legacyConfig | Set-Content -LiteralPath $config -Encoding utf8
     $fixtureHash = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
@@ -50,12 +52,14 @@ try {
         if ($command -ne ('"' + $executable + '"')) {
             throw 'Неверная запись штатного автозапуска.'
         }
-        if ($attempt -eq 1 -and ($VerifyTransport -or $VerifyAudit)) {
+        if ($attempt -eq 1 -and ($managedAcceptance -or $VerifyAudit)) {
             $tests = Join-Path $PSScriptRoot '../../client/tests/DLPsimple.Client.Tests.csproj'
-            $mode = if ($VerifyAudit) { '--transport-audit' } else { '--transport' }
+            $mode = if ($VerifyAdministrationAudit) { '--administrative-audit' }
+                elseif ($VerifyAudit) { '--transport-audit' }
+                else { '--transport' }
             dotnet run --project $tests -c Release -- $mode $executable
             if ($LASTEXITCODE -ne 0) { throw 'Проверка HTTPS установленного клиента завершилась ошибкой.' }
-            if ($VerifyTransport) {
+            if ($managedAcceptance) {
                 $legacyConfig | Set-Content -LiteralPath $config -Encoding utf8
                 $fixtureHash = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
             }

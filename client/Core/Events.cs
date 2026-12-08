@@ -22,7 +22,7 @@ public static class WindowsEvents
 {
     public static ClientEvent? Convert(
         Guid deviceId, string channel, string provider, int eventId, long recordId, DateTime utc,
-        IReadOnlyDictionary<string, string?> fields, ClientPolicy policy)
+        IReadOnlyDictionary<string, string?> fields, ClientPolicy policy, bool auditSuccess = false)
     {
         if (utc.Kind != DateTimeKind.Utc || recordId <= 0)
             return null;
@@ -63,16 +63,22 @@ public static class WindowsEvents
                     else
                         IncludeNumber(context, "status", Read("Status"), hex: true);
                     break;
-                case 4697 or 4698 or 4702 or 4728 or 4732 or 4756 when policy.Allows("administration"):
+                case 4697 or 4698 or 4699 or 4700 or 4701 or 4702 or 4728 or 4729 or 4732 or 4733 or 4756 or 4757
+                    when policy.Allows("administration"):
                     category = "administration";
                     action = eventId switch
                     {
                         4697 => "service-installed",
                         4698 => "scheduled-task-created",
+                        4699 => "scheduled-task-deleted",
+                        4700 => "scheduled-task-enabled",
+                        4701 => "scheduled-task-disabled",
                         4702 => "scheduled-task-updated",
-                        _ => "group-member-added"
+                        4728 or 4732 or 4756 => "group-member-added",
+                        _ => "group-member-removed"
                     };
-                    if (eventId is 4728 or 4732 or 4756)
+                    result = auditSuccess ? "success" : "observed";
+                    if (eventId is 4728 or 4729 or 4732 or 4733 or 4756 or 4757)
                     {
                         if (Sid(Read("TargetSid")) is { } group)
                             context["groupSid"] = group;
@@ -93,18 +99,32 @@ public static class WindowsEvents
             action = "audit-log-cleared";
             source = "windows-security";
         }
-        else if (eventId == 4104 && policy.Allows("powershell") &&
+        else if (eventId is 4104 or 4105 or 4106 && policy.Allows("powershell") &&
                  ((channel == "Microsoft-Windows-PowerShell/Operational" && provider == "Microsoft-Windows-PowerShell") ||
                   (channel == "PowerShellCore/Operational" && provider == "PowerShellCore")))
         {
             category = "powershell";
-            action = "script-block-processed";
             source = channel == "PowerShellCore/Operational" ? "powershell-7" : "windows-powershell";
             account = Sid(Read("UserID"));
-            if (Guid.TryParse(Read("ScriptBlockId"), out var block))
+            if (eventId == 4104)
+            {
+                action = "script-block-processed";
+                if (Guid.TryParse(Read("ScriptBlockId"), out var processedBlock) && processedBlock != Guid.Empty)
+                    context["scriptBlockId"] = processedBlock.ToString("D");
+                IncludeNumber(context, "messageNumber", Read("MessageNumber"));
+                IncludeNumber(context, "messageTotal", Read("MessageTotal"));
+            }
+            else
+            {
+                if (!Guid.TryParse(Read("ScriptBlockId"), out var block) || block == Guid.Empty ||
+                    !Guid.TryParse(Read("RunspaceId"), out var runspace) || runspace == Guid.Empty)
+                    return null;
+
+                action = eventId == 4105 ? "script-invocation-started" : "script-invocation-ended";
+                result = eventId == 4105 ? "started" : "completed";
                 context["scriptBlockId"] = block.ToString("D");
-            IncludeNumber(context, "messageNumber", Read("MessageNumber"));
-            IncludeNumber(context, "messageTotal", Read("MessageTotal"));
+                context["runspaceId"] = runspace.ToString("D");
+            }
         }
         else
         {

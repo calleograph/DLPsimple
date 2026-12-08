@@ -4,12 +4,13 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using DLPsimple.Client;
 
-if (args is ["--transport" or "--transport-audit", var executable])
+if (args is ["--transport" or "--transport-audit" or "--administrative-audit", var executable])
 {
     if (!OperatingSystem.IsWindows())
         throw new PlatformNotSupportedException("The installed-client smoke requires Windows.");
 
-    await TransportSmoke.RunAsync(executable, auditProcess: args[0] == "--transport-audit");
+    await TransportSmoke.RunAsync(executable, auditProcess: args[0] == "--transport-audit",
+        auditAdministration: args[0] == "--administrative-audit");
     return;
 }
 
@@ -88,6 +89,22 @@ var powershell = new Dictionary<string, string?>
 var script = WindowsEvents.Convert(deviceId, "PowerShellCore/Operational", "PowerShellCore", 4104, 54, timestamp, powershell, policy);
 Require(script is { Account: "S-1-5-21-1-2-3-1000", Source: "powershell-7", Action: "script-block-processed" } &&
     script.Context.Count == 5 && !JsonSerializer.Serialize(script, options).Contains(secret), "PowerShell payload was unsafe");
+const string runspace = "1b8674f7-1c05-4d58-9183-45dd23c159c0";
+powershell["RunspaceId"] = runspace.ToUpperInvariant();
+foreach (var (eventId, action, result) in new[]
+{
+    (4105, "script-invocation-started", "started"), (4106, "script-invocation-ended", "completed")
+})
+{
+    var invocation = WindowsEvents.Convert(deviceId, "Microsoft-Windows-PowerShell/Operational", "Microsoft-Windows-PowerShell",
+        eventId, eventId, timestamp, powershell, policy);
+    Require(invocation is { Source: "windows-powershell" } && invocation.Action == action && invocation.Result == result &&
+        invocation.Context.Count == 4 && invocation.Context["runspaceId"] == runspace &&
+        !JsonSerializer.Serialize(invocation, options).Contains(secret), "script invocation did not preserve the typed correlation fields");
+}
+powershell["RunspaceId"] = secret;
+Require(WindowsEvents.Convert(deviceId, "PowerShellCore/Operational", "PowerShellCore", 4105, 58, timestamp, powershell, policy) is null,
+    "PowerShell invocation accepted a non-GUID runspace value");
 
 var adminFields = new Dictionary<string, string?>
 {
@@ -100,6 +117,16 @@ var adminFields = new Dictionary<string, string?>
 var group = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4728, 42, timestamp, adminFields, policy);
 Require(group is { Session: "0x137", Action: "group-member-added" } &&
     group.Context.ContainsKey("groupSid") && !group.Context.ContainsKey("memberSid"), "incorrect group SID allowlist");
+adminFields["MemberSid"] = "S-1-5-21-1-2-3-3000";
+var removed = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4733, 43, timestamp,
+    adminFields, policy, auditSuccess: true);
+Require(removed is { Action: "group-member-removed", Result: "success" } && removed.Context.Count == 4 &&
+    removed.Context["memberSid"] == adminFields["MemberSid"] && !JsonSerializer.Serialize(removed, options).Contains(secret),
+    "group removal was not represented with typed fields and a native success outcome");
+var taskEvent = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4701, 44, timestamp,
+    adminFields, policy);
+Require(taskEvent is { Action: "scheduled-task-disabled", Result: "observed" } && taskEvent.Context.Count == 2,
+    "a record without the native success keyword was labeled successful or included task content");
 var clear = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Eventlog", 1102, 1, timestamp, adminFields, policy);
 Require(clear is { Account: "S-1-5-21-1-2-3-1000", Action: "audit-log-cleared" }, "audit clearing account missing");
 
