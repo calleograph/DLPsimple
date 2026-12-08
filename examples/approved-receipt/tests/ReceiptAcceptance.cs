@@ -23,6 +23,7 @@ internal static class ReceiptAcceptance
         try
         {
             using var fixture = new Fixture();
+            fixture.CheckTls();
             using var transport = fixture.Client();
             ApprovedRequest saved;
             using (var store = new RequestStore(state))
@@ -68,7 +69,14 @@ internal static class ReceiptAcceptance
 
         catalog.SelectedIndex = 1;
         approve.PerformClick();
-        await WaitFor(() => resend.Enabled && status.Text.Contains("не принял событие", StringComparison.Ordinal), "discarded audit response");
+        try
+        {
+            await WaitFor(() => resend.Enabled && status.Text.Contains("не принял событие", StringComparison.Ordinal), "discarded audit response");
+        }
+        catch (InvalidOperationException error)
+        {
+            throw new InvalidOperationException($"Form status: {status.Text}; requests: {fixture.EventCalls.Count}.", error);
+        }
         var approved = store.Latest ?? throw new InvalidOperationException("Clicking approve did not persist the business state.");
         Require(approved.ItemCode == "training-station" && Find<TextBox>(form, "eventId").Text == approved.Id.ToString("D"),
             "The selected catalog item and stable operation ID are committed and visible.");
@@ -161,22 +169,41 @@ internal static class ReceiptAcceptance
             var names = new SubjectAlternativeNameBuilder();
             names.AddIpAddress(IPAddress.Loopback);
             request.CertificateExtensions.Add(names.Build());
-            certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
+            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+            request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, true));
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(
+                X509KeyUsageFlags.DigitalSignature | X509KeyUsageFlags.KeyEncipherment, true));
+            using var ephemeral = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddDays(1));
+            // Schannel needs an imported key container for the loopback server certificate.
+            var pkcs12 = ephemeral.Export(X509ContentType.Pkcs12, "");
+            try { certificate = X509CertificateLoader.LoadPkcs12(pkcs12, "", X509KeyStorageFlags.DefaultKeySet); }
+            finally { CryptographicOperations.ZeroMemory(pkcs12); }
+
             var builder = WebApplication.CreateSlimBuilder();
             builder.Logging.ClearProviders();
             builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listen => listen.UseHttps(certificate)));
             server = builder.Build();
+            server.MapGet("/healthz", () => Results.NoContent());
             server.MapPost("/api/v1/device/events", (Delegate)ReadEvent);
             server.MapPost("/api/v1/device/visual-material", (Delegate)ReadImage);
             server.StartAsync().GetAwaiter().GetResult();
         }
 
-        internal AuditClient Client() => new(new Uri(server.Urls.Single()), key, new HttpClientHandler
+        internal AuditClient Client() => new(new Uri(server.Urls.Single()), key, PinnedTransport());
+
+        internal void CheckTls()
+        {
+            using var http = new HttpClient(PinnedTransport()) { BaseAddress = new Uri(server.Urls.Single()), Timeout = TimeSpan.FromSeconds(15) };
+            using var response = http.GetAsync("/healthz").GetAwaiter().GetResult();
+            Require(response.StatusCode == HttpStatusCode.NoContent, "Windows loopback HTTPS preflight failed.");
+        }
+
+        private HttpClientHandler PinnedTransport() => new()
         {
             UseProxy = false,
             ServerCertificateCustomValidationCallback = (_, peer, _, _) => peer is not null &&
                 CryptographicOperations.FixedTimeEquals(peer.GetCertHash(HashAlgorithmName.SHA256), certificate.GetCertHash(HashAlgorithmName.SHA256))
-        });
+        };
 
         private bool Authenticated(HttpContext http) => http.Request.Headers.Authorization == $"Bearer {key}";
 
