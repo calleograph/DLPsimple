@@ -245,7 +245,8 @@ export async function events(main, { key }) {
     }
     const filters = { '': 'Вся хронология', application: 'Приложения', process: 'Запуск и завершение процессов',
       session: 'Сеансы Windows', browser: 'Корпоративные ресурсы', administration: 'Администрирование',
-      corporate: 'Информационные системы', file: 'Файлы и передача', security: 'Безопасность' };
+      powershell: 'PowerShell', corporate: 'Информационные системы', file: 'Файлы и передача',
+      print: 'Печать', usb: 'USB-накопители', security: 'Безопасность' };
     const current = state.values.category || '';
     const shortcuts = h('nav', { class: 'actions subject-shortcuts', 'aria-label': 'Разделы событий объекта' },
       Object.entries(filters).map(([category, name]) =>
@@ -478,6 +479,7 @@ const sourceLabels = {
   'windows-administration': 'Администрирование Windows Security',
   'windows-file-audit': 'Доступ к файлам Windows Security',
   'windows-usb-audit': 'Распознавание USB-накопителей',
+  'windows-print': eventOrigins['windows-print'],
   'windows-powershell': 'Windows PowerShell', 'powershell-7': 'PowerShell 7', 'windows-events': 'Прочие события Windows',
   browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности', exchange: 'Exchange', keycloak: 'Keycloak Admin Events',
   'document-gateway': 'Документный шлюз S3',
