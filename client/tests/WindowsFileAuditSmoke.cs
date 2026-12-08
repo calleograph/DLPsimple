@@ -22,10 +22,13 @@ internal static class WindowsFileAuditSmoke
             var policy = new ClientPolicy(1, true, ["file"], ["pwsh.exe"], null, null,
                 FileScopes: [$"fixture|{directory}"]);
             var device = Guid.NewGuid();
+            var status = "not-checked";
+            ClientEvent[] events = [];
             for (var attempt = 0; attempt < 30; ++attempt)
             {
                 var sources = collector.Read(device, policy, since, CancellationToken.None);
-                var events = storage.Peek(50).Select(item => item.Event).ToArray();
+                status = sources["windows-file-audit"];
+                events = storage.Peek(50).Select(item => item.Event).ToArray();
                 if (events.Any(item => item.Context["scopeId"] != "fixture" ||
                     item.Context["relativePath"] is not ("audit-proof.txt" or "audit-denied.txt")))
                     throw new InvalidOperationException("The collector disclosed an object outside the approved fixture.");
@@ -37,7 +40,7 @@ internal static class WindowsFileAuditSmoke
                     e.Context["relativePath"] == "audit-denied.txt");
                 if (read is not null && write is not null && blocked is not null)
                 {
-                    if (sources["windows-file-audit"] != "matching-events-observed")
+                    if (status != "matching-events-observed")
                         throw new InvalidOperationException("The Windows Security file audit status did not reflect the native results.");
                     foreach (var entry in new[] { read, write, blocked }.DistinctBy(entry => entry.Id))
                     {
@@ -48,9 +51,31 @@ internal static class WindowsFileAuditSmoke
                 }
                 await Task.Delay(TimeSpan.FromMilliseconds(500));
             }
-            throw new InvalidOperationException("The native file audit did not contain both data rights and the denied write.");
+            throw new InvalidOperationException("The native file audit did not contain both data rights and the denied write. " +
+                JsonSerializer.Serialize(new { status, projected = events, original = FixtureRecords(since) }));
         }
         finally { scratch.Delete(recursive: true); }
+    }
+
+    private static IReadOnlyList<object> FixtureRecords(DateTime since)
+    {
+        var records = new List<object>();
+        var filter = FormattableString.Invariant(
+            $"*[System[(EventID=4656 or EventID=4663) and TimeCreated[@SystemTime >= '{since:O}']]]");
+        using var reader = new EventLogReader(new EventLogQuery("Security", PathType.LogName, filter));
+        using var selector = new EventLogPropertySelector(new[] { "ObjectName", "ObjectType", "AccessMask" }
+            .Select(name => $"Event/EventData/Data[@Name='{name}']"));
+        for (var index = 0; index < 256; ++index)
+        {
+            using var record = reader.ReadEvent() as EventLogRecord;
+            if (record is null)
+                break;
+            var values = record.GetPropertyValues(selector);
+            if (values is [string path, var type, var mask] &&
+                path.Contains("dlp-native-files", StringComparison.OrdinalIgnoreCase))
+                records.Add(new { eventId = record.Id, recordId = record.RecordId, path, type, mask, record.Keywords });
+        }
+        return records;
     }
 
     private static void VerifyOriginal(string directory, ClientEvent entry)
