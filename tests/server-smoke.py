@@ -89,7 +89,8 @@ class Api:
 
 def verify_timeline(call, device_id, device_key, item, portal_event, now):
     invitation = call("POST", "/enrollment-tokens", actor="admin", data={"minutes": 5})["token"]
-    call("POST", "/enroll", data=dict(token=invitation, hostname="trial-unobserved", os="Windows test", version="0.1.0"))
+    unobserved = call("POST", "/enroll", data=dict(token=invitation, hostname="trial-unobserved", os="Windows test",
+                                                 version="0.1.0"))["deviceId"]
     call("GET", "/devices", actor="analyst", status=403)
     call("GET", "/events/subjects?q=trial", actor="admin", status=403)
     call("GET", "/events/subjects?q=x", actor="analyst", status=400)
@@ -98,9 +99,11 @@ def verify_timeline(call, device_id, device_key, item, portal_event, now):
            "subject wildcard characters are literal")
     past = call("GET", params("/events/subjects", q="trial", to=(now - dt.timedelta(seconds=1)).isoformat()),
                 actor="analyst")
-    expect(past == {"devices": [], "accounts": []}, "subject search respects the time window")
+    expect(not past["accounts"] and {row["deviceId"]: row["lastSeenAt"] for row in past["devices"]} ==
+           {device_id: None, unobserved: None}, "registered devices stay reachable to diagnose absent coverage")
     subjects = call("GET", "/events/subjects?q=TRIAL", actor="analyst")
-    expect([entry["deviceId"] for entry in subjects["devices"]] == [device_id], "devices require observed events")
+    expect([entry["deviceId"] for entry in subjects["devices"]] == [device_id, unobserved],
+           "devices with observed events are listed first")
     expect(set(subjects["devices"][0]) == {"deviceId", "hostname", "sourceKind", "lastSeenAt"},
            "subject lookup excludes fleet management data")
     expect([entry["account"] for entry in subjects["accounts"]] == [item["account"]], "lookup includes observed accounts")
@@ -205,7 +208,7 @@ def verify_wef_identity(call, item, directory):
     report = path + "/report?format="
     check_csv(call("GET", report + "csv", actor="owner", binary=True))
     html = call("GET", report + "html", actor="owner", binary=True).decode()
-    expect(f"<td>{computer}</td>" in html and f"<td>{collector}</td>" in html and
+    expect(f"<td>{computer}" in html and f'<span class="secondary">{collector}</span>' in html and
            "forged-browser-host" not in html, "HTML reports carry verified event and delivery names")
     with zipfile.ZipFile(io.BytesIO(call("GET", report + "xlsx", actor="owner", binary=True))) as sheet:
         cells = sheet.read("xl/worksheets/events.xml").decode()
@@ -234,18 +237,66 @@ def verify_windows_operations(call, device_id, key, item):
                       account=actor, session="0x1f", action="group-member-removed", result="success",
                       context={"eventId": "4733", "recordId": "23", "groupSid": "S-1-5-21-1-2-3-1001",
                                "memberSid": "S-1-5-21-1-2-3-1002", "actionId": "SYNTHETIC_IGNORED_FIELD"})
+    target_context = {"eventId": "4724", "recordId": "27", "targetSid": "S-1-5-21-1-2-3-1003"}
+    reset_failed = dict(membership, id=str(uuid.uuid4()), action="account-password-reset-attempted", result="failure",
+                        context=dict(target_context, targetAccount="synthetic user", commandText="SYNTHETIC_COMMAND"))
     invalid_runspace = dict(powershell, id=str(uuid.uuid4()), context=dict(powershell["context"], runspaceId="synthetic text"))
     false_success = dict(powershell, id=str(uuid.uuid4()), result="success")
     invalid_sid = dict(membership, id=str(uuid.uuid4()), context=dict(membership["context"], memberSid="synthetic text"))
+    invalid_target = dict(reset_failed, id=str(uuid.uuid4()), context=dict(target_context, targetSid="synthetic text"))
+    unconfirmed_result = dict(reset_failed, id=str(uuid.uuid4()), result="observed")
+    unsupported_failure = dict(reset_failed, id=str(uuid.uuid4()), action="account-deleted",
+                               context=dict(target_context, eventId="4726"))
+    wrong_source = dict(reset_failed, id=str(uuid.uuid4()), source="windows-powershell")
+    wrong_category = dict(reset_failed, id=str(uuid.uuid4()), category="diagnostic")
     response = call("POST", "/device/events", key=key,
-                    data={"events": [powershell, membership, invalid_runspace, false_success, invalid_sid]})
-    expect(response == {"accepted": 2, "discarded": 3, "duplicates": 0}, "typed Windows outcome and identifier validation")
+                    data={"events": [powershell, membership, reset_failed, invalid_runspace, false_success, invalid_sid,
+                                     invalid_target, unconfirmed_result, unsupported_failure, wrong_source, wrong_category]})
+    expect(response == {"accepted": 3, "discarded": 8, "duplicates": 0}, "typed Windows outcome and identifier validation")
     rows = call("GET", params("/events", deviceId=device_id, account=actor), actor="analyst")
     expect({row["id"]: row["context"] for row in rows} == {
         powershell["id"]: {"eventId": "4106", "recordId": "17", "scriptBlockId": block, "runspaceId": runspace},
         membership["id"]: {"eventId": "4733", "recordId": "23",
                            "groupSid": "S-1-5-21-1-2-3-1001", "memberSid": "S-1-5-21-1-2-3-1002"},
+        reset_failed["id"]: target_context,
     }, "analyst timeline returns only the native event allowlist")
+
+
+def verify_observations(call, device_id, key, item, now):
+    actor = "S-1-5-21-1-2-3-5432"
+    endpoint = "/events/coverage/" + device_id
+    observation = dict(item, account=actor, session="2", source="windows-session", action="foreground-observed",
+                       result="observed", context={"application": "synthetic.exe", "activityState": "idle", "durationMs": "6000"})
+    first = dict(observation, id=str(uuid.uuid4()), occurredAt=(now - dt.timedelta(seconds=3)).isoformat())
+    second = dict(observation, id=str(uuid.uuid4()), occurredAt=now.isoformat())
+    session = dict(first, id=str(uuid.uuid4()), category="session", action="session-observed",
+                   context={"activityState": "idle", "durationMs": "6000"})
+    invalid = dict(first, id=str(uuid.uuid4()), context=dict(first["context"], durationMs="60001"))
+    forged = dict(first, id=str(uuid.uuid4()), source="different-source")
+    malformed = dict(session, id=str(uuid.uuid4()), session="0x1f")
+    legacy = dict(first, id=str(uuid.uuid4()), action="foreground-left",
+                  context={"application": "synthetic.exe", "seconds": "300"})
+    call("GET", endpoint, actor="admin", status=403)
+    window = {"from": (now - dt.timedelta(seconds=5)).isoformat(), "to": now.isoformat(), "account": actor}
+    before = call("GET", params(endpoint, **window), actor="analyst")
+    expect(not before["observations"], "legacy events do not supply estimated durations")
+    collected = call("POST", "/device/events", key=key,
+                     data={"events": [first, second, session, invalid, forged, malformed, legacy, first]})
+    expect(collected == {"accepted": 4, "discarded": 3, "duplicates": 1}, "strict Windows observation projection")
+    policy = call("GET", "/device/policy", key=key)
+    call("POST", "/device/heartbeat", key=key, status=204,
+         data={"version": "0.3.0", "policyVersion": policy["version"], "queueDepth": 0,
+               "sourceStatus": {"focus": "ready", "session": "sampling-gap", "windows-administration": "access-denied"}})
+    coverage = call("GET", params(endpoint, **window), actor="analyst")
+    expect({row["application"]: row["durationMs"] for row in coverage["observations"]} ==
+           {"synthetic.exe": 5000, "": 2000}, "duration clips to period and unions overlapping records")
+    sources = {row["source"]: row for row in coverage["sources"]}
+    expect(sources["focus"]["count"] == 3 and sources["session"]["status"] == "sampling-gap" and
+           sources["windows-administration"]["status"] == "access-denied" and sources["windows-administration"]["count"] == 0,
+           "current diagnostics are independent of period counts and attributable to the registered device")
+    other = call("GET", params(endpoint, **{**window, "account": actor + "1"}), actor="analyst")
+    expect(not other["observations"] and all(row["count"] == 0 for row in other["sources"]),
+           "account selection cannot inherit another account's records or intervals")
 
 
 def verify_browser_binding(call):
@@ -559,6 +610,7 @@ def smoke(config):
         verify_browser_binding(call)
         verify_exchange_tracking(call, config, directory, source["deviceToken"])
         verify_windows_operations(call, device["deviceId"], key, item)
+        verify_observations(call, device["deviceId"], key, item, now)
 
         case = call("POST", "/cases", actor="owner", status=201,
                     data=dict(title="Синтетическое расследование", description="Проверка хронологии",
@@ -655,6 +707,9 @@ def smoke(config):
         image_headers = {"Content-Type": "image/png", "X-DLP-Visual-Ticket": approval["ticket"]}
         app_upload = "/device/visual-material"
         call("POST", app_upload, key=key, raw=image, headers=image_headers, status=401)
+        call("POST", app_upload, key=source["deviceToken"], raw=image,
+             headers={**image_headers, "X-DLP-Visual-Event": event_id}, status=403)
+        image_headers["X-DLP-Visual-Event"] = portal_event["id"]
         receipt = call("POST", app_upload, key=source["deviceToken"], raw=image, headers=image_headers, status=201)
         call("POST", app_upload, key=source["deviceToken"], raw=image, headers=image_headers, status=401)
         uploaded = next(item for item in call("GET", path, actor="analyst")["materials"] if item["id"] == receipt["id"])

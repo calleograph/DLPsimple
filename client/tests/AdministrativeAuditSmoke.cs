@@ -4,6 +4,8 @@ using System.Diagnostics.Eventing.Reader;
 using System.Globalization;
 using System.Runtime.Versioning;
 using System.Security.Principal;
+using System.Text.Json;
+using System.Xml.Linq;
 
 namespace DLPsimple.Client;
 
@@ -11,7 +13,7 @@ namespace DLPsimple.Client;
 internal sealed class AdministrativeAuditSmoke
 {
     private const string PowerShellLog = "Microsoft-Windows-PowerShell/Operational";
-    private readonly ConcurrentDictionary<(int Id, string Subject), ClientEvent> observed = new();
+    private readonly ConcurrentDictionary<(int Id, string Subject, string Result), ClientEvent> observed = new();
     private readonly string account;
 
     public AdministrativeAuditSmoke()
@@ -31,11 +33,19 @@ internal sealed class AdministrativeAuditSmoke
 
         if (entry.Category == "administration" && entry.Source == "windows-security")
         {
+            if (eventId is 4720 or 4722 or 4724 or 4725 or 4726)
+            {
+                if (fields.Count != 3 || fields.GetValueOrDefault("targetSid") is not { } target || entry.Session is null)
+                    return false;
+                observed.AddOrUpdate((eventId, target, entry.Result), entry,
+                    (_, previous) => recordId > RecordId(previous) ? entry : previous);
+                return true;
+            }
             if (fields.Keys.Any(key => key is not ("eventId" or "recordId" or "groupSid" or "memberSid")))
                 return false;
             if (eventId is 4732 or 4733 && fields.GetValueOrDefault("memberSid") == account &&
                 fields.GetValueOrDefault("groupSid") is { } group)
-                observed.TryAdd((eventId, group), entry);
+                observed.TryAdd((eventId, group, entry.Result), entry);
             return true;
         }
 
@@ -49,7 +59,7 @@ internal sealed class AdministrativeAuditSmoke
             return false;
 
         if (entry.Source == "windows-powershell")
-            observed.TryAdd((eventId, script.ToString("D")), entry);
+            observed.TryAdd((eventId, script.ToString("D"), entry.Result), entry);
         return true;
     }
 
@@ -64,15 +74,45 @@ internal sealed class AdministrativeAuditSmoke
         foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", """
             $ErrorActionPreference = 'Stop'
             $member = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-            $group = New-LocalGroup -Name ('DLP-audit-' + [Guid]::NewGuid().ToString('N').Substring(0, 10))
+            function New-FixturePassword {
+                ConvertTo-SecureString ('DLp9!' + [Guid]::NewGuid().ToString('N')) -AsPlainText -Force
+            }
+            $group = $null
+            $user = $null
+            $stage = 'group'
             try {
+                $group = New-LocalGroup -Name ('DLP-audit-' + [Guid]::NewGuid().ToString('N').Substring(0, 10))
                 Add-LocalGroupMember -SID $group.SID -Member $member
                 Remove-LocalGroupMember -SID $group.SID -Member $member
+                $stage = 'account-create'
+                $user = New-LocalUser -Name ('dlp-' + [Guid]::NewGuid().ToString('N').Substring(0, 12)) -Disabled -Password (New-FixturePassword)
+                $stage = 'account-toggle'
+                Enable-LocalUser -SID $user.SID
+                Disable-LocalUser -SID $user.SID
+                $stage = 'account-reset-allowed'
+                Set-LocalUser -SID $user.SID -Password (New-FixturePassword)
+                $stage = 'account-reset-rejected'
+                $rejected = $false
+                try { Set-LocalUser -SID $user.SID -Password (ConvertTo-SecureString 'a' -AsPlainText -Force) }
+                catch { $rejected = $true }
+                if (!$rejected) { throw 'The short synthetic password was unexpectedly accepted.' }
+                $stage = 'account-delete'
+                $target = $user.SID.Value
+                Remove-LocalUser -SID $user.SID
+                $user = $null
+                $stage = 'powershell'
                 $block = [ScriptBlock]::Create("throw 'DLP native synthetic failure'")
                 try { $block.Invoke() } catch { }
-                [Console]::WriteLine($group.SID.Value + '|' + $block.Id.ToString('D'))
+                [Console]::WriteLine($group.SID.Value + '|' + $block.Id.ToString('D') + '|' + $target)
             }
-            finally { Remove-LocalGroup -SID $group.SID }
+            catch {
+                [Console]::Error.WriteLine($stage + ': ' + $_.Exception.GetType().Name)
+                exit 1
+            }
+            finally {
+                if ($user) { Remove-LocalUser -SID $user.SID }
+                if ($group) { Remove-LocalGroup -SID $group.SID }
+            }
             """ })
             start.ArgumentList.Add(argument);
 
@@ -83,21 +123,29 @@ internal sealed class AdministrativeAuditSmoke
         if (process.ExitCode != 0)
             throw new InvalidOperationException("The synthetic administrative operation failed: " + await error);
         var emitted = (await output).Trim().Split('|');
-        if (emitted is not [var groupSid, var scriptId] || !Guid.TryParseExact(scriptId, "D", out _))
+        if (emitted is not [var groupSid, var scriptId, var targetSid] || !Guid.TryParseExact(scriptId, "D", out _))
             throw new InvalidOperationException("The synthetic administrative operation did not return valid identifiers.");
 
-        var wanted = new[] { (4732, groupSid), (4733, groupSid), (4105, scriptId), (4106, scriptId) };
+        var accountEvents = new[]
+        {
+            (4720, "success", "account-created"), (4722, "success", "account-enabled"),
+            (4725, "success", "account-disabled"), (4724, "success", "account-password-reset-attempted"),
+            (4724, "failure", "account-password-reset-attempted"), (4726, "success", "account-deleted")
+        };
+        var wanted = new[] { (4732, groupSid, "success"), (4733, groupSid, "success"),
+            (4105, scriptId, "started"), (4106, scriptId, "completed") }
+            .Concat(accountEvents.Select(item => (item.Item1, targetSid, item.Item2))).ToArray();
         for (var attempt = 0; attempt < 120 && !clientExited.IsCompleted && wanted.Any(key => !observed.ContainsKey(key)); attempt++)
             await Task.Delay(TimeSpan.FromMilliseconds(500));
 
         if (wanted.Any(key => !observed.ContainsKey(key)))
             throw new InvalidOperationException("Installed agent did not deliver native records: " +
-                string.Join(", ", wanted.Where(key => !observed.ContainsKey(key)).Select(key => key.Item1)));
+                string.Join(", ", wanted.Where(key => !observed.ContainsKey(key)).Select(key => $"{key.Item1}:{key.Item3}")));
 
-        var added = observed[(4732, groupSid)];
-        var removed = observed[(4733, groupSid)];
-        var started = observed[(4105, scriptId)];
-        var ended = observed[(4106, scriptId)];
+        var added = observed[(4732, groupSid, "success")];
+        var removed = observed[(4733, groupSid, "success")];
+        var started = observed[(4105, scriptId, "started")];
+        var ended = observed[(4106, scriptId, "completed")];
         if (added is not { Action: "group-member-added", Result: "success" } ||
             removed is not { Action: "group-member-removed", Result: "success" } ||
             started is not { Action: "script-invocation-started", Result: "started" } ||
@@ -109,7 +157,27 @@ internal sealed class AdministrativeAuditSmoke
         VerifyNativeRecord("Security", removed, "TargetSid", "groupSid");
         VerifyNativeRecord(PowerShellLog, started, "ScriptBlockId", "scriptBlockId");
         VerifyNativeRecord(PowerShellLog, ended, "RunspaceId", "runspaceId");
-        Console.WriteLine("Installed EXE delivered native 4732/4733 and 4105/4106 via HTTPS with no command text.");
+        long previous = 0;
+        foreach (var (eventId, result, action) in accountEvents)
+        {
+            var entry = observed[(eventId, targetSid, result)];
+            var id = RecordId(entry);
+            if (entry.Action != action || id <= previous)
+                throw new InvalidOperationException("The account operations did not have the expected actions and native order.");
+            VerifyNativeRecord("Security", entry, "TargetSid", "targetSid");
+            previous = id;
+        }
+
+        foreach (var key in wanted)
+        {
+            var entry = observed[key];
+            var channel = entry.Source == "windows-security" ? "Security" : PowerShellLog;
+            Console.WriteLine("DLP_NATIVE_ADMIN_EVENT " + JsonSerializer.Serialize(new
+            {
+                hostname = Environment.MachineName, channel, entry
+            }, JsonSerializerOptions.Web));
+        }
+        Console.WriteLine("Installed EXE delivered native group and account operations, both 4724 results, and PowerShell invocation boundaries via HTTPS.");
     }
 
     private static void VerifyNativeRecord(string channel, ClientEvent entry, string name, string key)
@@ -118,11 +186,29 @@ internal sealed class AdministrativeAuditSmoke
         var query = $"*[System[(EventID={fields["eventId"]}) and (EventRecordID={fields["recordId"]})]]";
         using var reader = new EventLogReader(new EventLogQuery(channel, PathType.LogName, query));
         using var record = reader.ReadEvent() as EventLogRecord;
-        using var selector = new EventLogPropertySelector([$"Event/EventData/Data[@Name='{name}']"]);
-        var field = record?.GetPropertyValues(selector).SingleOrDefault()?.ToString();
+        if (record is null || record.TimeCreated?.ToUniversalTime() != entry.OccurredAt)
+            throw new InvalidOperationException("The original Windows record was missing or had a different timestamp.");
+        var native = XDocument.Parse(record.ToXml());
+        XNamespace ns = "http://schemas.microsoft.com/win/2004/08/events/event";
+        var data = native.Root?.Element(ns + "EventData");
+        string? Read(string fieldName) => data?.Elements(ns + "Data")
+            .SingleOrDefault(item => item.Attribute("Name")?.Value == fieldName)?.Value;
+        var field = Read(name);
         if (Guid.TryParse(field, out var guid))
             field = guid.ToString("D");
-        if (!string.Equals(field, fields[key], StringComparison.OrdinalIgnoreCase))
+        var actor = channel == "Security" ? Read("SubjectUserSid") : record.UserId?.Value;
+        if (!string.Equals(field, fields[key], StringComparison.OrdinalIgnoreCase) || actor != entry.Account)
             throw new InvalidOperationException("The HTTPS event did not match its original Windows Event Log record.");
+        if (channel != "Security")
+            return;
+
+        var keywords = (StandardEventKeywords)(record.Keywords ?? 0);
+        var outcome = entry.Result == "success" ? StandardEventKeywords.AuditSuccess : StandardEventKeywords.AuditFailure;
+        if (!string.Equals(Read("SubjectLogonId"), entry.Session, StringComparison.OrdinalIgnoreCase) ||
+            !keywords.HasFlag(outcome) ||
+            (fields.TryGetValue("memberSid", out var member) && Read("MemberSid") != member))
+            throw new InvalidOperationException("The actor session, group member or native audit outcome did not match the delivered fields.");
     }
+
+    private static long RecordId(ClientEvent entry) => long.Parse(entry.Context["recordId"], CultureInfo.InvariantCulture);
 }

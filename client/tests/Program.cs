@@ -24,6 +24,7 @@ if (args is ["--windows-rollout", var installer, var sha256, var signer])
 }
 
 var timestamp = new DateTime(2026, 12, 7, 9, 0, 0, DateTimeKind.Utc);
+ActivityObservationSmoke.Verify();
 var deviceId = Guid.Parse("174ac79e-6b58-462b-b410-1dc85f93c52a");
 var policy = new ClientPolicy(2, true, ["process", "powershell", "administration"], ["notepad.exe"], null, null);
 var captionPolicy = policy with { WindowTitles = ["notepad.exe|Консоль аудита"] };
@@ -135,6 +136,27 @@ Require(taskEvent is { Action: "scheduled-task-disabled", Result: "observed" } &
     "a record without the native success keyword was labeled successful or included task content");
 var clear = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Eventlog", 1102, 1, timestamp, adminFields, policy);
 Require(clear is { Account: "S-1-5-21-1-2-3-1000", Action: "audit-log-cleared" }, "audit clearing account missing");
+
+adminFields["TargetUserName"] = secret;
+foreach (var (eventId, action, result) in new[]
+{
+    (4720, "account-created", "success"), (4722, "account-enabled", "success"),
+    (4724, "account-password-reset-attempted", "success"), (4724, "account-password-reset-attempted", "failure"),
+    (4725, "account-disabled", "success"), (4726, "account-deleted", "success")
+})
+{
+    var entry = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", eventId, 45, timestamp,
+        adminFields, policy, auditSuccess: result == "success", auditFailure: result == "failure");
+    Require(entry is { Account: "S-1-5-21-1-2-3-1000", Session: "0x137" } && entry.Action == action && entry.Result == result &&
+        entry.Context.Count == 3 && entry.Context["targetSid"] == adminFields["TargetSid"] &&
+        !JsonSerializer.Serialize(entry, options).Contains(secret), "account operation did not preserve the native result and safe subject");
+}
+Require(WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4724, 45, timestamp,
+    adminFields, policy) is null &&
+    WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4724, 45, timestamp,
+        adminFields, policy, auditSuccess: true, auditFailure: true) is null &&
+    WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4726, 45, timestamp,
+        adminFields, policy, auditFailure: true) is null, "unsupported account outcomes were accepted");
 
 Console.WriteLine("DLPsimple Client: synthetic allowlists, deterministic replay IDs, and serialization passed.");
 

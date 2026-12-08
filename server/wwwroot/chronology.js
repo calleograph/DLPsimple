@@ -87,7 +87,7 @@ export function timelineView(events, categoryName, description) {
     h('ol', { class: 'timeline-events' }, items.map((item) => {
       const timestamp = new Date(item.occurredAt);
       return h('li', {}, h('time', { datetime: item.occurredAt }, Number.isNaN(timestamp.valueOf()) ? '—' : localTime.format(timestamp)),
-        h('div', { class: 'timeline-content' }, h('strong', {}, val(item.action)), listDetails([
+        h('div', { class: 'timeline-content' }, h('strong', {}, val(item.actionLabel || item.action)), listDetails([
           ['Категория', categoryName(item.category)], ['Компьютер события', item.eventHostname],
           ['Источник доставки', item.deliveryHostname || item.hostname || item.deviceId],
           ['Журнал или приложение', item.source], ['Результат', item.result], ['Учётная запись из журнала', item.account],

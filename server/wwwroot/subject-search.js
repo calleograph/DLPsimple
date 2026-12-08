@@ -12,7 +12,7 @@ export function subjectSearch({ period = () => ({}), destination = timelineHref,
   })], 'Найти', async (values, message) => {
     const term = values.get('subject').trim();
     if (term.length < 2) throw new Error('Введите хотя бы два символа имени или логина.');
-    message.append(h('p', { class: 'subtle' }, 'Ищем в принятых событиях…'));
+    message.append(h('p', { class: 'subtle' }, 'Ищем регистрации и принятые события…'));
     try {
       const filter = period();
       const lookup = new URLSearchParams({ q: term, ...filter });
@@ -39,7 +39,7 @@ export function subjectSearch({ period = () => ({}), destination = timelineHref,
       if (!groups.some(([, , items]) => items.length)) {
         message.replaceChildren(h('p', { class: 'subtle' }, includeCases
           ? 'Совпадений нет. Проверьте начало имени, логина или название дела.'
-          : 'В событиях за выбранный период совпадений нет. Проверьте начало имени или расширьте период.'));
+          : 'Совпадений нет. Проверьте начало имени или расширьте период событий.'));
         return;
       }
       message.replaceChildren(h('div', { class: 'subject-results' }, groups.filter(([, , items]) => items.length)

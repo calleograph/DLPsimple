@@ -1,7 +1,126 @@
+using System.Globalization;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
 internal static class Workstations
 {
-    internal static void Map(RouteGroupBuilder api) =>
+    internal static void Map(RouteGroupBuilder api)
+    {
         api.MapGet("/events/workstations/{id:guid}", View).RequireAuthorization("investigate");
+        api.MapGet("/events/coverage/{id:guid}", Coverage).RequireAuthorization("investigate");
+    }
+
+    internal static bool ReadObservation(string? kind, string category, string source, string action, string result,
+        string account, string session, Dictionary<string, string> fields, out int duration)
+    {
+        duration = 0;
+        var foreground = action == "foreground-observed";
+        return kind == "windows" && source == "windows-session" && result == "observed" &&
+            category == (foreground ? "application" : "session") &&
+            Regex.IsMatch(account, @"\AS-1-[0-9]+(?:-[0-9]+)+\z") &&
+            uint.TryParse(session, NumberStyles.None, CultureInfo.InvariantCulture, out _) &&
+            fields.TryGetValue("activityState", out var state) &&
+            (state is "active" or "idle" || foreground && state == "unknown") &&
+            int.TryParse(fields.GetValueOrDefault("durationMs"), NumberStyles.None, CultureInfo.InvariantCulture, out duration) &&
+            duration is >= 1 and <= 60_000 &&
+            (!foreground || fields.ContainsKey("application")) &&
+            fields.Keys.All(field => field is "durationMs" or "activityState" ||
+                foreground && field is "application" or "windowTitle");
+    }
+
+    private static async Task<IResult> Coverage(Guid id, DateTimeOffset? from, DateTimeOffset? to, string? account,
+        string? configuredAccount, HttpContext http, Store store)
+    {
+        var (start, end) = Devices.Period(from, to);
+        var actor = Store.Require(account, "Учётная запись события", 160, 0);
+        var assigned = Store.Require(configuredAccount, "Назначенная учётная запись", 160, 0);
+        await using var db = await store.Open(http.RequestAborted);
+        var registration = await Store.Json(db, """
+            SELECT jsonb_build_object('name',hostname,'kind',source_kind,'policyGroup',group_name)::text
+            FROM devices WHERE id=$1
+            """, id);
+        if (registration.ValueKind != JsonValueKind.Object)
+            throw new RequestError("Регистрация источника не найдена.", 404);
+        var policy = await Administration.Policy(db, registration.GetProperty("policyGroup").GetString()!);
+        var sources = await Store.Json(db, """
+            WITH registered AS (
+                SELECT id,hostname,source_kind,source_status,last_heartbeat_at,policy_version,queue_depth,error,revoked
+                FROM devices WHERE id=$1
+                UNION ALL
+                SELECT d.id,d.hostname,d.source_kind,d.source_status,d.last_heartbeat_at,d.policy_version,d.queue_depth,d.error,d.revoked
+                FROM browser_bindings b JOIN devices d ON d.id=b.source_id WHERE b.device_id=$1
+            ), expected(kind,bucket,channel,categories) AS (VALUES
+                ('windows','session','session',ARRAY['session']),
+                ('windows','focus','focus',ARRAY['application']),
+                ('windows','windows-security','windows-security',ARRAY['process']),
+                ('windows','windows-administration','windows-administration',ARRAY['administration']),
+                ('windows','windows-powershell','windows-powershell',ARRAY['powershell']),
+                ('windows','powershell-7','powershell-7',ARRAY['powershell']),
+                ('browser','browser','browser',ARRAY['browser']),
+                ('corporate','corporate','corporate',ARRAY['corporate']),
+                ('keycloak','keycloak','keycloak-admin',ARRAY['corporate']),
+                ('exchange','exchange','exchange',ARRAY['corporate']),
+                ('directory','directory','directory',ARRAY['directory']),
+                ('security','security','security',ARRAY['security']),
+                ('wef','wef','wef',ARRAY['session','process','powershell','administration','directory','security'])
+            ), received AS (
+                SELECT e.device_id,e.source,e.category,e.occurred_at,e.received_at,d.source_kind FROM events e
+                JOIN devices d ON d.id=e.device_id
+                WHERE (e.device_id=$1 OR e.subject_device_id=$1) AND e.occurred_at BETWEEN $2 AND $3
+                  AND ($4='' OR lower(e.account)=lower($4)) AND ($5='' OR lower(e.configured_account)=lower($5))
+            ), counts AS (
+                SELECT device_id,CASE WHEN source_kind<>'windows' THEN source_kind
+                  WHEN source='windows-session' AND category='session' THEN 'session'
+                  WHEN source='windows-session' AND category='application' THEN 'focus'
+                  WHEN source='windows-security' AND category='administration' THEN 'windows-administration'
+                  WHEN source IN ('windows-security','windows-powershell','powershell-7') THEN source
+                  ELSE 'windows-events' END AS bucket,
+                  count(*) AS records,min(occurred_at) first_at,max(occurred_at) last_at,max(received_at) received_at
+                FROM received GROUP BY device_id,bucket
+            ), channels AS (
+                SELECT r.id,r.hostname,p.bucket,p.categories,r.source_status->>p.channel status,
+                    r.last_heartbeat_at,r.policy_version,r.queue_depth,r.error,r.revoked
+                FROM registered r JOIN expected p ON r.source_kind=p.kind
+            )
+            SELECT coalesce(jsonb_agg(jsonb_build_object(
+                'source',coalesce(c.bucket,n.bucket),'name',coalesce(c.hostname,d.hostname),
+                'id',d.id,'kind',d.source_kind,'count',coalesce(n.records,0),
+                'firstAt',n.first_at,'lastAt',n.last_at,'lastReceivedAt',n.received_at,
+                'status',c.status,'heartbeatAt',c.last_heartbeat_at,'policyVersion',c.policy_version,
+                'queueDepth',c.queue_depth,'error',c.error,'revoked',d.revoked,
+                'categories',c.categories,'currentBinding',c.id IS NOT NULL)
+                ORDER BY d.hostname,coalesce(c.bucket,n.bucket)),'[]')::text
+            FROM channels c FULL JOIN counts n ON c.id=n.device_id AND c.bucket=n.bucket
+            JOIN devices d ON d.id=coalesce(c.id,n.device_id)
+            """, id, start, end, actor, assigned);
+        var observations = await Store.Json(db, """
+            WITH intervals AS (
+                SELECT e.account,e.session,o.application,o.activity_state,
+                    tstzrange(greatest(e.occurred_at - o.duration_ms * interval '1 ms',$2),
+                              least(e.occurred_at,$3),'[)') span
+                FROM events e JOIN workstation_observations o ON o.event_id=e.id
+                WHERE e.device_id=$1 AND e.occurred_at>$2 AND e.occurred_at<$3 + interval '1 minute'
+                  AND e.occurred_at-o.duration_ms*interval '1 ms'<$3 AND $2<$3 AND $5=''
+                  AND ($4='' OR lower(e.account)=lower($4))
+            ), unions AS (
+                SELECT account,session,application,activity_state,range_agg(span) spans
+                FROM intervals GROUP BY account,session,application,activity_state
+            ), totals AS (
+                SELECT account,session,application,activity_state,
+                    round(sum(extract(epoch FROM upper(span)-lower(span))*1000))::bigint duration_ms
+                FROM unions CROSS JOIN LATERAL unnest(spans) span
+                GROUP BY account,session,application,activity_state
+                ORDER BY duration_ms DESC,account,session,application,activity_state LIMIT 101
+            )
+            SELECT coalesce(jsonb_agg(jsonb_build_object('account',account,'session',session,'application',application,
+                'activityState',activity_state,'durationMs',duration_ms) ORDER BY duration_ms DESC,
+                account,session,application,activity_state),'[]')::text FROM totals
+            """, id, start, end, actor, assigned);
+        await Store.Audit(db, Accounts.Actor(http), "view_source_coverage", id.ToString());
+        return Results.Ok(new { registration, sources, observations, from = start, to = end,
+            policy = new { version = policy.GetProperty("version"), enabled = policy.GetProperty("enabled"),
+                categories = policy.GetProperty("categories") } });
+    }
 
     private static async Task<IResult> View(Guid id, string? q, int? page, HttpContext http, Store store)
     {

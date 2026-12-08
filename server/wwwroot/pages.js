@@ -13,6 +13,7 @@ const policyCategories = { ...commonCategories, 'software-inventory': 'Уста�
 const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журнал Windows Security', powershell: 'PowerShell',
   wef: 'Коллектор WEF', windows: 'Агент Windows', directory: 'Каталог', corporate: 'Корпоративная система',
   exchange: 'Exchange Server',
+  keycloak: 'Keycloak',
   security: 'Система безопасности' };
 
 export const categoryName = (value) => policyCategories[value] || val(value);
@@ -48,7 +49,7 @@ function eventDetail(event, { caseId, forSubject } = {}) {
     ['Произошло', date(event.occurredAt)], ['Получено сервером', date(event.receivedAt)],
     ['Учётная запись из журнала', event.account], ['Назначенная учётная запись', event.configuredAccount],
     ['Сессия', event.session], ['Разрешённый заголовок', event.context?.windowTitle],
-    ['Журнал или приложение', event.source], ['Результат', event.result],
+    ['Журнал или приложение', event.source], ['Код действия', event.action], ['Результат', event.resultLabel || event.result],
   ]), event.id && h('div', { class: 'actions' }, button('Скопировать идентификатор', { onclick: () => copy(event.id, copied) }), copied),
   forSubject && h('div', { class: 'actions' },
     event.deviceId && link(event.subjectDeviceId ? 'События компьютера' : 'События источника доставки',
@@ -64,7 +65,7 @@ function eventDetail(event, { caseId, forSubject } = {}) {
 }
 
 function openEventDetail(event, options) {
-  const heading = h('h2', { id: 'event-detail-heading' }, val(event.action));
+  const heading = h('h2', { id: 'event-detail-heading' }, val(event.actionLabel || event.action));
   const close = button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() });
   const dialog = h('dialog', { class: 'dialog event-detail-dialog', 'aria-labelledby': heading.id },
     h('div', { class: 'dialog-body' }, h('header', {}, heading, close), eventDetail(event, options)));
@@ -79,7 +80,8 @@ const eventDescription = (event, options) => disclosure('Подробнее', ev
 export function eventsTable(items, options) {
   return table('События', ['Время', 'Действие', 'Компьютер и доставка', 'Учётная запись', 'Источник', 'Контекст'], items.map((item) => [
     h('time', { datetime: item.occurredAt, class: 'tabular' }, date(item.occurredAt)),
-    h('div', { class: 'cell-stack' }, h('strong', {}, val(item.action)), h('small', {}, categoryName(item.category))),
+    h('div', { class: 'cell-stack' }, h('strong', {}, val(item.actionLabel || item.action)),
+      h('small', {}, [categoryName(item.category), item.resultLabel || item.result].filter(Boolean).join(' · '))),
     h('div', { class: 'cell-stack' }, val(item.eventHostname),
       item.deliveryHostname && item.deliveryHostname !== item.eventHostname && h('small', {}, item.deliveryHostname)),
     item.configuredAccount ? h('div', { class: 'cell-stack' }, val(item.account),
@@ -191,9 +193,11 @@ export async function events(main, { key }) {
     link('К расследованию', `#cases/${id(caseId)}`, { tone: 'quiet', symbol: 'back' }))
     : title('Хронология', 'События рабочих станций и подключённых источников аудита.');
   const workstation = subject.subjectDeviceId && !caseId && workstationDetails(subject.subjectDeviceId);
-  main.replaceChildren(head, scope, subjectPanel, workstation,
+  const coverage = !caseId && (subject.subjectDeviceId || subject.deviceId)
+    ? sourceCoverage(subject.subjectDeviceId || subject.deviceId) : null;
+  main.replaceChildren(...[head, scope, subjectPanel, coverage?.section, workstation,
     h('section', { class: 'surface filters', 'aria-label': 'Фильтры событий' }, controls),
-    panel('События', [h('div', { class: 'chronology-toolbar' }, modes), progress, rendered], count), activityPanel);
+    panel('События', [h('div', { class: 'chronology-toolbar' }, modes), progress, rendered], count), activityPanel].filter(Boolean));
 
   function currentPeriod() {
     if (!state) return {};
@@ -339,6 +343,7 @@ export async function events(main, { key }) {
       if (remember) history.replaceState(null, '', timelineHref({ ...filter, from: values.from && from, to: values.to && to }));
       showScope(items);
       render();
+      coverage?.select(state);
       activity.replaceChildren();
       if (activityPanel.open) await loadActivity(state);
     } finally { if (request === generation) rendered.removeAttribute('aria-busy'); }
@@ -359,6 +364,84 @@ export async function events(main, { key }) {
   initial.to = localValue('to') ? params.get('to') : '';
   await loadEvents(initial);
 }
+
+function sourceCoverage(deviceId) {
+  const content = h('div', { class: 'stack', 'aria-live': 'polite' });
+  const section = disclosure('Покрытие источников и наблюдавшееся время', content);
+  let state;
+  section.addEventListener('toggle', () => {
+    if (section.open && state && !content.hasChildNodes()) void load(state);
+  });
+  return { section, select(snapshot) {
+    state = snapshot;
+    content.replaceChildren();
+    if (section.open) void load(snapshot);
+  } };
+
+  async function load(snapshot) {
+    content.replaceChildren(h('p', { class: 'loading', role: 'status' }, 'Загрузка сведений об источниках…'));
+    const query = new URLSearchParams({ from: snapshot.from, to: snapshot.to });
+    for (const key of ['account', 'configuredAccount']) if (snapshot.values[key]) query.set(key, snapshot.values[key]);
+    try {
+      const { registration, sources, observations, policy } = await api(`/events/coverage/${id(deviceId)}?${query}`);
+      if (state !== snapshot) return;
+      const own = row => row.id === deviceId;
+      const stamp = value => value ? date(value) : '—';
+      const now = Date.now();
+      function current(row) {
+        if (row.revoked) return 'Регистрация отозвана';
+        if (!row.currentBinding) return row.kind === 'browser' ? 'Привязка действовала в прошлом' : 'Только поступившие записи';
+        if (own(row) && (!policy.enabled || !list(row.categories).some(category => policy.categories.includes(category))))
+          return 'Запрещено действующей политикой';
+        if (!row.heartbeatAt) return 'Диагностика ещё не получена';
+        if (row.kind === 'windows' && now - Date.parse(row.heartbeatAt) > 10 * 60_000) return 'Давний диагностический сигнал';
+        if (own(row) && row.policyVersion !== policy.version) return 'Агент ещё не подтвердил текущую политику';
+        return sourceStates[row.status] || 'Источник не сообщил своего состояния';
+      }
+      content.replaceChildren(...[
+        h('p', {}, `${registration.name} · ${stamp(snapshot.from)} — ${stamp(snapshot.to)}. Учтены период и выбранная учётная запись. Диагностика показывает последнее известное состояние.`),
+        table('Покрытие источников', ['Источник', 'События', 'Последнее событие', 'Последняя диагностика', 'Состояние'],
+          list(sources).map(row => [own(row) ? sourceLabels[row.source] || row.name : row.name, number(row.count), stamp(row.lastAt),
+            stamp(row.heartbeatAt), [current(row), row.queueDepth > 0 && ` · В очереди ${number(row.queueDepth)}`,
+              row.error && ` · ${sourceStates[row.error] || 'Клиент сообщил об ошибке'}`].filter(Boolean).join('')]),
+          'Для регистрации нет сведений об источниках.', { stacked: true }),
+        registration.kind === 'windows' && h('p', { class: 'subtle' },
+          'Показываются только измеренные интервалы. Время сеанса и время приложений пересекаются. Пробелы в наблюдении в расчёт не входят.'),
+        registration.kind === 'windows' && table('Наблюдавшееся время',
+          ['Учётная запись', 'Сеанс Windows', 'Объект', 'Состояние', 'Длительность'],
+          list(observations).slice(0, 100).map(row => [mono(row.account), mono(row.session), row.application || 'Сеанс целиком',
+            ({ active: 'Активность', idle: 'Простой', unknown: 'Активность не определена' })[row.activityState],
+            `${number(Math.round(row.durationMs / 100) / 10)} с`]), 'Измеренных интервалов для этого среза нет.', { stacked: true }),
+        observations.length > 100 && h('p', { class: 'subtle' }, 'Показано 100 самых длительных строк. Сузьте период для подробностей.')].filter(Boolean));
+    } catch (error) {
+      if (state === snapshot) content.replaceChildren(errorMessage(error),
+        button('Повторить запрос', { onclick: () => void load(snapshot) }));
+    }
+  }
+}
+
+const sourceLabels = {
+  session: 'Сеансы Windows', focus: 'Фокус приложений', 'windows-security': 'Процессы Windows Security',
+  'windows-administration': 'Администрирование Windows Security',
+  'windows-powershell': 'Windows PowerShell', 'powershell-7': 'PowerShell 7', 'windows-events': 'Прочие события Windows',
+  browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности', exchange: 'Exchange', keycloak: 'Keycloak Admin Events',
+};
+const sourceStates = {
+  disabled: 'Выключено у источника', ready: 'Доступен по последней проверке', 'access-denied': 'Нет доступа к журналу',
+  'not-installed': 'Журнал не установлен', unavailable: 'Журнал недоступен', 'bookmark-recovered': 'Позиция в журнале восстановлена',
+  'queue-full': 'Очередь заполнена', 'queue-full-events-missed': 'При переполнении потеряны события',
+  'waiting-for-sample': 'Ожидается измерение', 'sampling-gap': 'Обнаружен пропуск измерений',
+  'non-interactive-session': 'Нет интерактивного сеанса', 'notifications-unavailable': 'Нет уведомлений о состоянии сеанса',
+  'session-state-unavailable': 'Не определено состояние сеанса', 'session-disconnected': 'Сеанс отключён',
+  'session-locked': 'Сеанс заблокирован', 'session-logged-off': 'Пользователь вышел',
+  'input-state-unavailable': 'Нет данных об активности', 'foreground-unavailable': 'Недоступно активное окно',
+  'outside-application-policy': 'Активное приложение вне политики', 'event-upload-failed': 'Ошибка доставки событий',
+  'audit-disabled': 'Нативный аудит отключён', 'details-enabled': 'Подробный аудит передаёт лишние поля',
+  'source-unavailable': 'Нет доступа к API источника', 'unsupported-records': 'Есть записи вне утверждённой схемы',
+  'no-matching-events': 'Источник не нашёл записей в области сбора', 'matching-events-observed': 'Есть записи штатного аудита',
+  'input-desktop-unavailable': 'Недоступен интерактивный рабочий стол', 'batch-limit': 'Слишком большой период импорта',
+  'policy-rejected-events': 'Сервер отклонил часть записей',
+};
 
 function workstationDetails(deviceId) {
   const output = h('div', { class: 'stack', 'aria-live': 'polite' });

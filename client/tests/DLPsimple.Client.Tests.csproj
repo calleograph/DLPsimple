@@ -6,10 +6,12 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="ActivityWindows/**/*.cs" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="../Storage.cs" Link="Storage.cs" />
     <Compile Include="../EnrollmentFile.cs" Link="EnrollmentFile.cs" />
     <Compile Include="../ClientConfiguration.cs" Link="ClientConfiguration.cs" />
+    <Compile Include="../ActivityObservation.cs" Link="ActivityObservation.cs" />
     <ProjectReference Include="../Core/DLPsimple.Client.Core.csproj" />
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" />
   </ItemGroup>

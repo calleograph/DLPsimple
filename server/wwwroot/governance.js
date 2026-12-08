@@ -6,7 +6,7 @@ import { browserBindingEditor } from './browser-binding.js';
 import { incidentDelivery } from './integration-actions.js';
 
 const sourceTypes = { browser: 'Браузер', wef: 'Windows Event Forwarding', directory: 'Каталог',
-  corporate: 'Корпоративная система', security: 'Система информационной безопасности', exchange: 'Exchange Server' };
+  corporate: 'Корпоративная система', security: 'Система информационной безопасности', exchange: 'Exchange Server', keycloak: 'Keycloak Admin Events' };
 const supportedFields = {
   action: 'Действие', result: 'Результат', source: 'Источник', account: 'Учётная запись', provider: 'Поставщик событий',
   channel: 'Канал', domain: 'Домен', application: 'Имя приложения', processName: 'Имя процесса',

@@ -26,7 +26,7 @@ jobs:
       - name: Install pinned Inno Setup compiler
         shell: pwsh
         run: ./scripts/release/windows-tooling.ps1
-      - name: Compile the installer and verify actual 4732, 4733, 4105 and 4106
+      - name: Verify native account, group, and PowerShell events from the installed client
         timeout-minutes: 8
         shell: pwsh
         run: |
@@ -34,3 +34,8 @@ jobs:
           & $env:DLP_ISCC "/DAppBuildVersion=$version" client/installer/DLPsimple.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./scripts/release/verify-windows-administration.ps1 ./client/artifacts/installer/DLPsimple-Setup-win-x64.exe
+      - name: Observe an actual Windows foreground window and session
+        if: always()
+        timeout-minutes: 3
+        shell: pwsh
+        run: dotnet run --project client/tests/ActivityWindows/DLPsimple.Client.ActivityWindows.csproj -c Release

@@ -49,7 +49,7 @@ internal static partial class Devices
         await using var db = await store.Open();
         var devices = await Store.Json(db, """
             SELECT coalesce(jsonb_agg(jsonb_build_object('deviceId',id,'hostname',hostname,
-                       'sourceKind',source_kind,'lastSeenAt',occurred_at) ORDER BY occurred_at DESC,id),'[]')::text
+                       'sourceKind',source_kind,'lastSeenAt',occurred_at) ORDER BY occurred_at DESC NULLS LAST,id),'[]')::text
             FROM (
                 SELECT d.id,d.hostname,d.source_kind,last_event.occurred_at FROM devices d
                 CROSS JOIN LATERAL (
@@ -59,8 +59,8 @@ internal static partial class Devices
                         (SELECT max(e.occurred_at) FROM events e WHERE d.source_kind='windows' AND e.subject_device_id=d.id
                             AND e.occurred_at >= $1 AND e.occurred_at <= $2)) occurred_at
                 ) last_event
-                WHERE lower(d.hostname) LIKE lower($3) AND last_event.occurred_at IS NOT NULL
-                ORDER BY last_event.occurred_at DESC,d.id LIMIT $4
+                WHERE lower(d.hostname) LIKE lower($3) AND (NOT d.revoked OR last_event.occurred_at IS NOT NULL)
+                ORDER BY last_event.occurred_at DESC NULLS LAST,d.id LIMIT $4
             ) matches
             """, start, end, prefix, count);
         var accounts = await Store.Json(db, """
@@ -166,7 +166,7 @@ internal static partial class Devices
         var accountFilter = Store.Require(account, "Учётная запись", 160, 0);
         var configuredFilter = Store.Require(configuredAccount, "Назначенная учётная запись", 160, 0);
         var originFilter = string.IsNullOrEmpty(origin) ? "" : Store.EnumValue(origin, "Источник хронологии",
-            "browser", "windows-security", "powershell", "wef", "windows", "directory", "corporate", "security", "exchange");
+            "browser", "windows-security", "powershell", "wef", "windows", "directory", "corporate", "security", "exchange", "keycloak");
         var mediaType = material switch
         {
             null or "" => "",

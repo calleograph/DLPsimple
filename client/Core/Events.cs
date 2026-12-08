@@ -31,7 +31,7 @@ public static class WindowsEvents
 {
     public static ClientEvent? Convert(
         Guid deviceId, string channel, string provider, int eventId, long recordId, DateTime utc,
-        IReadOnlyDictionary<string, string?> fields, ClientPolicy policy, bool auditSuccess = false)
+        IReadOnlyDictionary<string, string?> fields, ClientPolicy policy, bool auditSuccess = false, bool auditFailure = false)
     {
         if (utc.Kind != DateTimeKind.Utc || recordId <= 0)
             return null;
@@ -71,6 +71,24 @@ public static class WindowsEvents
                         IncludeNumber(context, "parentProcessId", Read("ProcessId"), hex: true);
                     else
                         IncludeNumber(context, "status", Read("Status"), hex: true);
+                    break;
+                case 4720 or 4722 or 4724 or 4725 or 4726 when policy.Allows("administration"):
+                    // Windows reports only successful changes, except 4724 which also records password-policy failures.
+                    if (account is null || session is null || Sid(Read("TargetSid")) is not { } target ||
+                        auditSuccess == auditFailure || (auditFailure && eventId != 4724))
+                        return null;
+
+                    category = "administration";
+                    action = eventId switch
+                    {
+                        4720 => "account-created",
+                        4722 => "account-enabled",
+                        4724 => "account-password-reset-attempted",
+                        4725 => "account-disabled",
+                        _ => "account-deleted"
+                    };
+                    result = auditSuccess ? "success" : "failure";
+                    context["targetSid"] = target;
                     break;
                 case 4697 or 4698 or 4699 or 4700 or 4701 or 4702 or 4728 or 4729 or 4732 or 4733 or 4756 or 4757
                     when policy.Allows("administration"):

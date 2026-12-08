@@ -11,7 +11,7 @@ internal static class Reports
     private static readonly SemaphoreSlim PdfSlots = new(2);
     private static readonly string[] Columns =
         ["Идентификатор", "Время UTC", "Получено UTC", "Компьютер события", "Учётная запись", "Сеанс", "Категория",
-         "Источник", "Действие", "Результат", "Источник доставки", "Назначенная учётная запись"];
+         "Источник", "Действие", "Результат", "Источник доставки", "Назначенная учётная запись", "Первичные реквизиты"];
 
     internal static async Task<IResult> Export(Guid id, string? format, DateTimeOffset? from, DateTimeOffset? to,
         HttpContext http, Store store, Secrets secrets)
@@ -109,7 +109,31 @@ internal static class Reports
     private static string[] Values(Devices.AuditEvent item) =>
         [item.Id.ToString(), Stamp(item.OccurredAt), Stamp(item.ReceivedAt), item.EventHostname ?? "—", item.Account ?? "",
          item.Session ?? "", item.Category, item.Source, item.Action, item.Result ?? "", item.DeliveryHostname,
-         item.ConfiguredAccount ?? ""];
+         item.ConfiguredAccount ?? "", Details(item)];
+
+    private static string Details(Devices.AuditEvent item)
+    {
+        var fields = item.Source switch
+        {
+            "windows-security" when item.Category == "administration" =>
+                new[] { "eventId", "recordId", "targetSid", "groupSid", "memberSid" },
+            "windows-powershell" or "powershell-7" when item.Category == "powershell" =>
+                new[] { "eventId", "recordId", "runspaceId", "scriptBlockId" },
+            "windows-session" when item.Action is "session-observed" or "foreground-observed" =>
+                new[] { "application", "activityState", "durationMs" },
+            "keycloak-admin" when item.Origin == "keycloak" => ["operationId", "objectId", "realmId", "actorRealmId"],
+            "approved-receipt-winforms" when item.Origin == "corporate" => ["objectId", "actionId", "appLabel"],
+            "exchange-tracking" when item.Origin == "exchange" => ["eventId", "objectId", "exchangeScope"],
+            _ => Array.Empty<string>()
+        };
+        if (item.Context.ValueKind != JsonValueKind.Object)
+            return "";
+        var details = new List<string>();
+        foreach (var field in fields)
+            if (item.Context.TryGetProperty(field, out var value) && value.ValueKind == JsonValueKind.String)
+                details.Add($"{field}: {value.GetString()}");
+        return string.Join("\n", details);
+    }
 
     private static byte[] Csv(IReadOnlyList<Devices.AuditEvent> events)
     {
@@ -147,7 +171,10 @@ internal static class Reports
             td,th{padding:.35rem;border-bottom:1px solid #d5dce5;vertical-align:top;overflow-wrap:anywhere}
             th{text-align:left;background:#e8eef5}
             tr,figure{break-inside:avoid}h2,h3{break-after:avoid}
-            dd,p{white-space:pre-wrap;overflow-wrap:anywhere}
+            dd,p,.evidence{white-space:pre-wrap;overflow-wrap:anywhere}
+            .evidence{font-size:7pt}
+            .secondary{display:block;color:#40546c;margin-top:.18rem}
+            .event-time{font-variant-numeric:tabular-nums}
             code{overflow-wrap:anywhere}
             .record-id{font-size:7pt}
             figure{margin:.75em 0}img{display:block;max-width:95%;max-height:135mm;margin:.5em 0}
@@ -160,7 +187,7 @@ internal static class Reports
             .Append("</dd><dt>Обстоятельства</dt><dd>").Append(E(report.Description))
             .Append("</dd><dt>Источники</dt><dd>")
             .Append(E(string.Join(", ", report.Events.Select(e => e.Source).Distinct())))
-            .Append("</dd></dl>");
+            .Append("</dd></dl><h2>Выводы</h2><p>").Append(E(report.Findings)).Append("</p>");
         if (selection.Sections.Contains("summary"))
         {
             html.Append("<h2>Сводка зарегистрированных событий</h2><p>Записей за выбранный период: ")
@@ -173,6 +200,13 @@ internal static class Reports
                     html.Append("<tr><td>").Append(E(Category(group.Key))).Append("</td><td>")
                         .Append(group.Count()).Append("</td></tr>");
                 html.Append("</tbody></table>");
+            }
+            if (!selection.Sections.Contains("timeline"))
+            {
+                var operations = report.Events.Where(item => item.Category == "corporate").ToArray();
+                if (operations.Length > 0) EventRows("Операции корпоративных систем", operations);
+                var observations = report.Events.Where(item => item.Action is "session-observed" or "foreground-observed").ToArray();
+                if (observations.Length > 0) EventRows("Наблюдавшиеся интервалы Windows", observations);
             }
         }
         if (selection.Sections.Contains("security"))
@@ -214,8 +248,7 @@ internal static class Reports
                 html.Append("</figure>");
             }
         }
-        html.Append("<h2>Выводы</h2><p>").Append(E(report.Findings))
-            .Append("</p><h2>Ограничения источников и пробелы</h2><p>")
+        html.Append("<h2>Ограничения источников и пробелы</h2><p>")
             .Append(E(string.IsNullOrWhiteSpace(report.Limitations) ? "Ограничения источников отдельно не зафиксированы." : report.Limitations))
             .Append("</p><p>Хронология содержит события, добавленные к делу. ")
             .Append("Наличие записи подтверждает сведения, полученные от указанного источника. ")
@@ -224,18 +257,37 @@ internal static class Reports
 
         void EventRows(string title, IEnumerable<Devices.AuditEvent> events)
         {
-            html.Append("<h2>").Append(title).Append("</h2><table><thead><tr>");
-            foreach (var col in Columns.Skip(1)) html.Append("<th scope=\"col\">").Append(E(col)).Append("</th>");
-            html.Append("</tr></thead><tbody>");
+            html.Append("<h2>").Append(title).Append("""
+                </h2><table><colgroup><col style="width:16%"><col style="width:21%"><col style="width:16%">
+                <col style="width:17%"><col style="width:30%"></colgroup>
+                <thead><tr><th scope="col">Время UTC</th><th scope="col">Компьютер и учётная запись</th>
+                <th scope="col">Источник и доставка</th><th scope="col">Действие и результат</th>
+                <th scope="col">Первичные реквизиты</th></tr></thead><tbody>
+                """);
             foreach (var evt in events)
             {
                 var cells = Values(evt);
-                html.Append("<tr><td>").Append(E(cells[1])).Append("<br><span class=\"record-id\">")
-                    .Append(E(cells[0])).Append("</span></td>");
-                foreach (var cell in cells.Skip(2)) html.Append("<td>").Append(E(cell)).Append("</td>");
-                html.Append("</tr>");
+                html.Append("<tr><td class=\"event-time\">").Append(E(cells[1]));
+                Secondary("Получено " + cells[2]);
+                html.Append("</td><td>").Append(E(evt.EventHostname ?? "Компьютер не установлен"));
+                Secondary(evt.Account);
+                if (evt.Session is { } session) Secondary("Сеанс " + session);
+                if (evt.ConfiguredAccount is { } configured) Secondary("Назначено " + configured);
+                html.Append("</td><td>").Append(E(evt.Source));
+                if (evt.DeliveryHostname != evt.EventHostname) Secondary(evt.DeliveryHostname);
+                html.Append("</td><td>").Append(E(evt.ActionLabel));
+                Secondary(evt.ResultLabel);
+                html.Append("</td><td><div class=\"evidence\">").Append(E(cells[^1])).Append("</div>");
+                Secondary("DLPsimple " + cells[0]);
+                html.Append("</td></tr>");
             }
             html.Append("</tbody></table>");
+        }
+
+        void Secondary(string? value)
+        {
+            if (!string.IsNullOrEmpty(value))
+                html.Append("<span class=\"secondary\">").Append(E(value)).Append("</span>");
         }
     }
 

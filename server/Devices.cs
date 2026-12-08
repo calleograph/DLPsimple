@@ -16,7 +16,8 @@ internal static partial class Devices
         "elapsedMs", "actionId", "objectId", "status", "reason", "domain", "operationId", "durationMs",
         "sourceState", "targetAccount", "groupId", "appLabel", "policyVersion", "ruleId", "protocol",
         "seconds", "processId", "parentProcessId", "scriptBlockId", "messageNumber", "messageTotal",
-        "groupSid", "memberSid", "sha256", "width", "height", "originHost", "runspaceId", "exchangeScope", "windowTitle"
+        "groupSid", "memberSid", "sha256", "width", "height", "originHost", "runspaceId", "exchangeScope", "windowTitle",
+        "targetSid", "activityState", "realmId", "actorRealmId"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -188,7 +189,7 @@ internal static partial class Devices
     private static async Task<IResult> RegisterSource(SourceInput input, HttpContext http, Store store)
     {
         var name = Store.Require(input.Name, "Имя источника", 128);
-        var kind = Store.EnumValue(input.Kind, "Тип источника", "browser", "wef", "directory", "corporate", "security", "exchange");
+        var kind = Store.EnumValue(input.Kind, "Тип источника", "browser", "wef", "directory", "corporate", "security", "exchange", "keycloak");
         var exchangeScope = kind == "exchange" ? Store.Require(input.ExchangeScope, "Код области Exchange", 48) : "";
         if (kind == "exchange" && !ExchangeScope().IsMatch(exchangeScope))
             throw new RequestError("Используйте строчные латинские буквы, цифры, точку, дефис или подчёркивание в коде области.");
@@ -230,7 +231,7 @@ internal static partial class Devices
         var id = await Authenticate(db, http);
         var updated = await Store.Execute(db, """
             UPDATE devices SET version=$2,policy_version=$3,queue_depth=$4,error=$5,source_status=$6::jsonb,
-              last_seen=now() WHERE id=$1 AND NOT revoked
+              last_seen=now(),last_heartbeat_at=now() WHERE id=$1 AND NOT revoked
             """, id, version, input.PolicyVersion, input.QueueDepth, error,
             state.ValueKind == JsonValueKind.Object ? state.GetRawText() : "{}");
         return updated == 1 ? Results.NoContent() : Results.Unauthorized();
@@ -300,7 +301,7 @@ internal static partial class Devices
                 "windows" => category is "session" or "application" or "process" or "powershell" or
                     "administration" or "diagnostic" or "test-screenshot",
                 "wef" => category is "session" or "process" or "powershell" or "administration" or "directory" or "security",
-                "exchange" => category == "corporate",
+                "exchange" or "keycloak" => category == "corporate",
                 _ => category == sourceKind
             };
             if (!enabled || !categories.Contains(category) || !allowedBySource)
@@ -322,15 +323,37 @@ internal static partial class Devices
             var source = Store.Require(entry.Source, "Источник", 128);
             if (fields.TryGetValue("windowTitle", out var caption) &&
                 (sourceKind != "windows" || category != "application" || source != "windows-session" ||
-                 action is not ("foreground-entered" or "foreground-left") || app is null ||
+                 action is not ("foreground-entered" or "foreground-left" or "foreground-observed") || app is null ||
                  !policy.GetProperty("windowTitles").EnumerateArray().Any(title =>
                      title.GetString() == app.ToLowerInvariant() + "|" + caption)))
                 fields.Remove("windowTitle");
             var result = Store.Require(entry.Result, "Результат", 120, 0);
+            var duration = 0;
+            if (action is "session-observed" or "foreground-observed")
+            {
+                if (!Workstations.ReadObservation(sourceKind, category, source, action, result,
+                    account, session, fields, out duration))
+                {
+                    discarded++;
+                    continue;
+                }
+            }
+            else
+                fields.Remove("activityState");
             if (sourceKind == "exchange" ? !ValidateExchangeTracking(source, action, result, fields, exchangeScope) : source == ExchangeTrackingSource)
             {
                 discarded++;
                 continue;
+            }
+            if (sourceKind == "keycloak" ? !ValidateKeycloak(source, action, result, account, session, fields) : source == "keycloak-admin")
+            {
+                discarded++;
+                continue;
+            }
+            if (sourceKind != "keycloak")
+            {
+                fields.Remove("realmId");
+                fields.Remove("actorRealmId");
             }
             if (sourceKind == "windows" && !ValidateWindowsOperation(category, source, action, result, account, session, fields))
             {
@@ -338,7 +361,10 @@ internal static partial class Devices
                 continue;
             }
             if (sourceKind != "windows")
+            {
                 fields.Remove("runspaceId");
+                fields.Remove("targetSid");
+            }
             var context = JsonSerializer.Serialize(fields);
             var binding = browserBinding is not null && entry.OccurredAt.UtcDateTime >= browserBinding.BoundAt ? browserBinding : null;
             // Event context remains encrypted. Browser subject fields come from the server's binding.
@@ -354,6 +380,12 @@ internal static partial class Devices
             if (changed == 1)
             {
                 accepted++;
+                if (duration > 0)
+                    await Store.Execute(db, """
+                        INSERT INTO workstation_observations(event_id,duration_ms,activity_state,application)
+                        VALUES($1,$2,$3,$4)
+                        """, entry.Id, duration, fields["activityState"],
+                        category == "application" ? app!.ToLowerInvariant() : "");
                 await ContentRules.Match(db, rules, entry.Id, category, source, account, action, result, fields);
             }
             else
@@ -367,10 +399,45 @@ internal static partial class Devices
         return Results.Ok(new { accepted, discarded, duplicates });
     }
 
+    private static bool ValidateKeycloak(string source, string action, string result, string account, string session,
+        Dictionary<string, string> fields)
+    {
+        return source == "keycloak-admin" && action is ("group-created" or "group-updated" or "group-deleted" or
+            "user-created" or "user-updated" or "user-deleted") && result is ("success" or "failure") &&
+            account.StartsWith("keycloak:", StringComparison.Ordinal) && IsId(account[9..]) && session.Length == 0 &&
+            fields.Count == 4 && new[] { "operationId", "objectId", "realmId", "actorRealmId" }
+                .All(key => IsId(fields.GetValueOrDefault(key)));
+
+        static bool IsId(string? value) => Guid.TryParseExact(value, "D", out var id) && id != Guid.Empty;
+    }
+
     private static bool ValidateWindowsOperation(string category, string source, string action, string result, string account,
         string session, Dictionary<string, string> fields)
     {
         var eventId = fields.GetValueOrDefault("eventId");
+        var accountAction = eventId switch
+        {
+            "4720" => "account-created",
+            "4722" => "account-enabled",
+            "4724" => "account-password-reset-attempted",
+            "4725" => "account-disabled",
+            "4726" => "account-deleted",
+            _ => null
+        };
+        if (accountAction is not null || action is "account-created" or "account-enabled" or
+            "account-password-reset-attempted" or "account-disabled" or "account-deleted")
+        {
+            if (category != "administration" || source != "windows-security" || action != accountAction ||
+                (result != "success" && (eventId != "4724" || result != "failure")) ||
+                !ValidSid(account) || !ValidSession(session) || !ValidRecordId(fields) ||
+                fields.GetValueOrDefault("targetSid") is not { } target || !ValidSid(target))
+                return false;
+
+            Keep(fields, ["eventId", "recordId", "targetSid"]);
+            return true;
+        }
+
+        fields.Remove("targetSid");
         if (category == "powershell" && (eventId is "4105" or "4106" ||
             action is "script-invocation-started" or "script-invocation-ended"))
         {
@@ -403,8 +470,7 @@ internal static partial class Devices
 
         if (source != "windows-security" || action != expected || result is not ("success" or "observed") ||
             !ValidSid(account) || !ValidRecordId(fields) ||
-            (session.Length > 0 && (!session.StartsWith("0x", StringComparison.Ordinal) ||
-                !ulong.TryParse(session.AsSpan(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _))))
+            (session.Length > 0 && !ValidSession(session)))
             return false;
 
         if (expected == "group-member-removed")
@@ -423,6 +489,9 @@ internal static partial class Devices
         static bool ValidRecordId(Dictionary<string, string> input) =>
             long.TryParse(input.GetValueOrDefault("recordId"), NumberStyles.None, CultureInfo.InvariantCulture, out var recordId) &&
             recordId > 0;
+
+        static bool ValidSession(string value) => value.StartsWith("0x", StringComparison.Ordinal) &&
+            ulong.TryParse(value.AsSpan(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _);
 
         static bool NormalizeGuid(Dictionary<string, string> input, string key)
         {
@@ -557,6 +626,38 @@ internal static partial class Devices
         string Origin, string? EventHostname, Guid? SubjectDeviceId, string? ConfiguredAccount, string? SubjectAttribution)
     {
         public string DeliveryHostname => Hostname;
+        public string ActionLabel => (Source, Action) switch
+        {
+            ("windows-security", "account-created") => "Создание учётной записи",
+            ("windows-security", "account-enabled") => "Включение учётной записи",
+            ("windows-security", "account-disabled") => "Отключение учётной записи",
+            ("windows-security", "account-deleted") => "Удаление учётной записи",
+            ("windows-security", "account-password-reset-attempted") => "Попытка сброса пароля",
+            ("windows-security", "group-member-added") => "Добавление участника группы",
+            ("windows-security", "group-member-removed") => "Удаление участника группы",
+            ("windows-powershell" or "powershell-7", "script-invocation-started") => "Начало вызова PowerShell",
+            ("windows-powershell" or "powershell-7", "script-invocation-ended") => "Завершение вызова PowerShell",
+            ("windows-session", "session-observed") => "Измеренный интервал сеанса",
+            ("windows-session", "foreground-observed") => "Измеренный фокус приложения",
+            ("keycloak-admin", "group-created") => "Создание группы",
+            ("keycloak-admin", "group-updated") => "Изменение группы",
+            ("keycloak-admin", "group-deleted") => "Удаление группы",
+            ("keycloak-admin", "user-created") => "Создание пользователя",
+            ("keycloak-admin", "user-updated") => "Изменение пользователя",
+            ("keycloak-admin", "user-deleted") => "Удаление пользователя",
+            ("approved-receipt-winforms", "request-approved") => "Согласование заявки",
+            _ => Action
+        };
+        public string? ResultLabel => (Source, Result) switch
+        {
+            ("windows-security" or "keycloak-admin", "success") => "Успех по аудиту",
+            ("windows-security" or "keycloak-admin", "failure") => "Отказ по аудиту",
+            ("windows-powershell" or "powershell-7", "completed") => "Вызов завершён",
+            ("windows-powershell" or "powershell-7", "started") => "Вызов начат",
+            ("windows-session", "observed") => "Наблюдалось",
+            ("approved-receipt-winforms", "approved") => "Согласована",
+            _ => Result
+        };
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyList<TimelineMaterial>? Materials { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

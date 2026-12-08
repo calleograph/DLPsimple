@@ -48,6 +48,9 @@ internal static class VisualMaterials
         await using var db = await store.Open();
         var source = await Devices.Authenticate(db, http);
         var permission = await ReadPermission(db, digest, source, false);
+        if (http.Request.Headers.TryGetValue("X-DLP-Visual-Event", out var eventHeader) &&
+            (!Guid.TryParseExact(eventHeader.ToString(), "D", out var eventId) || eventId != permission.EventId))
+            throw new RequestError("Разрешение выдано для другого события.", 403);
         await Investigations.RequireAccess(db, permission.CaseId, permission.ApprovedBy);
         await CheckPolicy(db, source);
         await limits.Check(db, http.RequestAborted);
