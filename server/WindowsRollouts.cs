@@ -2,11 +2,21 @@ using Npgsql;
 
 internal static class WindowsRollouts
 {
+    private const string PilotReady = """
+        r.stopped_at IS NULL AND r.starts_at<=now() AND r.expires_at>now() AND EXISTS(
+            SELECT 1 FROM devices d JOIN windows_deployment_keys k ON k.device_id=d.id
+            WHERE d.source_kind='windows' AND NOT d.revoked AND d.group_name=r.group_name
+            GROUP BY d.group_name HAVING bool_and(d.version=r.version AND coalesce(d.last_seen>=r.starts_at,false))
+        )
+        """;
+
     internal static void Map(RouteGroupBuilder api)
     {
         var management = api.MapGroup("/fleet/windows-rollouts").RequireAuthorization("manage");
         management.MapGet("", List);
         management.MapPost("", Create);
+        management.MapPost("/pilot", CreatePilot);
+        management.MapPost("/{id:guid}/approve-main", ApproveMain);
         management.MapPost("/key", RotateKey);
         management.MapDelete("/{id:guid}", Stop);
         api.MapGet("/windows-deployment/assignment", Assignment);
@@ -16,13 +26,16 @@ internal static class WindowsRollouts
     private static async Task<IResult> List(Store store)
     {
         await using var db = await store.Open();
-        return Results.Ok(await Store.Json(db, """
+        return Results.Ok(await Store.Json(db, $$"""
             SELECT jsonb_build_object('items',coalesce((SELECT jsonb_agg(entry ORDER BY created_at DESC)
             FROM (SELECT r.created_at, jsonb_build_object('id',r.id,'group',r.group_name,'version',r.version,
                 'startsAt',r.starts_at,'expiresAt',r.expires_at,'status',CASE WHEN r.stopped_at IS NOT NULL THEN 'stopped'
                     WHEN r.expires_at<=now() THEN 'expired' WHEN r.starts_at>now() THEN 'scheduled' ELSE 'active' END,
-                'total',m.total,'reported',m.reported,'online',m.online,'eligible',m.eligible) entry
+                'total',m.total,'reported',m.reported,'online',m.online,'eligible',m.eligible,
+                'mainGroup',p.main_group,'mainRolloutId',p.main_id,'pilotReady',
+                    CASE WHEN p.pilot_id IS NOT NULL AND p.main_id IS NULL THEN ({{PilotReady}}) ELSE false END) entry
                 FROM (SELECT * FROM windows_rollouts ORDER BY created_at DESC,id LIMIT 100) r
+                LEFT JOIN windows_rollout_pilots p ON p.pilot_id=r.id
                 CROSS JOIN LATERAL (SELECT count(*) total,
                     count(*) FILTER(WHERE d.version=r.version AND d.last_seen>=r.starts_at) reported,
                     count(*) FILTER(WHERE d.last_seen>=now()-interval '3 minutes') online,
@@ -38,22 +51,96 @@ internal static class WindowsRollouts
     private static async Task<IResult> Create(RolloutInput input, Store store, HttpContext http)
     {
         var group = Store.Require(input.Group, "Группа рабочих станций", 80);
+        var starts = Start(input.StartsAt);
+        var item = await FindRelease(input.PackageName);
+        await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        var id = await Schedule(db, group, item, starts, Accounts.Actor(http));
+        await tx.CommitAsync();
+        return Results.Accepted("/api/v1/fleet/windows-rollouts", new { id });
+    }
+
+    private static async Task<IResult> CreatePilot(PilotInput input, Store store, HttpContext http)
+    {
+        var pilot = Store.Require(input.PilotGroup, "Пилотная группа", 80);
+        var main = Store.Require(input.MainGroup, "Основная группа", 80);
+        if (pilot == main)
+            throw new RequestError("Выберите две разные группы.");
+        var starts = Start(input.StartsAt);
+        var item = await FindRelease(input.PackageName);
+        await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        await RequireReadyGroup(db, main);
+        var id = await Schedule(db, pilot, item, starts, Accounts.Actor(http));
+        await Store.Execute(db, "INSERT INTO windows_rollout_pilots(pilot_id,main_group) VALUES($1,$2)", id, main);
+        await Store.Audit(db, Accounts.Actor(http), "schedule_windows_pilot", id.ToString());
+        await tx.CommitAsync();
+        return Results.Accepted("/api/v1/fleet/windows-rollouts", new { id });
+    }
+
+    private static async Task<IResult> ApproveMain(Guid id, ApprovalInput input, Store store, HttpContext http)
+    {
+        var starts = Start(input.StartsAt);
+        await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        string main;
+        string expectedHash;
+        string package;
+        Guid? alreadyScheduled;
+        bool ready;
+        await using (var command = Store.Command(db, $$"""
+            SELECT p.main_group,p.main_id,r.package_name,r.sha256,({{PilotReady}})
+            FROM windows_rollout_pilots p JOIN windows_rollouts r ON r.id=p.pilot_id
+            WHERE p.pilot_id=$1 FOR UPDATE OF p,r
+            """, id))
+        await using (var row = await command.ExecuteReaderAsync())
+        {
+            if (!await row.ReadAsync())
+                throw new RequestError("Пилотное развёртывание не найдено.", 404);
+            main = row.GetString(0);
+            alreadyScheduled = row.IsDBNull(1) ? null : row.GetGuid(1);
+            package = row.GetString(2);
+            expectedHash = row.GetString(3);
+            ready = row.GetBoolean(4);
+        }
+        if (alreadyScheduled is { } scheduled)
+            return Results.Accepted("/api/v1/fleet/windows-rollouts", new { id = scheduled });
+        if (!ready)
+            throw new RequestError("Дождитесь сигналов нужной версии от всех подготовленных станций действующего пилота.", 409);
+
+        var item = await FindRelease(package);
+        if (item.Sha256 != expectedHash)
+            throw new RequestError("Подготовленный пакет изменился после запуска пилота.", 409);
+        var mainId = await Schedule(db, main, item, starts, Accounts.Actor(http));
+        await Store.Execute(db, "UPDATE windows_rollout_pilots SET main_id=$2 WHERE pilot_id=$1", id, mainId);
+        await Store.Audit(db, Accounts.Actor(http), "approve_windows_main", id.ToString());
+        await tx.CommitAsync();
+        return Results.Accepted("/api/v1/fleet/windows-rollouts", new { id = mainId });
+    }
+
+    private static DateTimeOffset Start(DateTimeOffset? requested)
+    {
         var now = DateTimeOffset.UtcNow;
-        var starts = input.StartsAt?.ToUniversalTime() ?? now;
+        var starts = requested?.ToUniversalTime() ?? now;
         if (starts < now.AddMinutes(-1) || starts > now.AddDays(31))
             throw new RequestError("Выберите время запуска в ближайшие 31 день.");
-        var item = (await Administration.ReadReleases()).SingleOrDefault(x => x.Name == input.PackageName);
+        return starts;
+    }
+
+    private static async Task<Administration.ClientRelease> FindRelease(string? package)
+    {
+        var item = (await Administration.ReadReleases()).SingleOrDefault(x => x.Name == package);
         if (item is null || !IsClientPackage(item) || !Version.TryParse(item.CompatibleServer, out var minimum) ||
             Version.Parse(Administration.Version) < minimum)
             throw new RequestError("Выберите совместимый пакет DLPsimple из локального каталога.");
-        await using var db = await store.Open();
-        await using var tx = await db.BeginTransactionAsync();
+        return item;
+    }
+
+    private static async Task<Guid> Schedule(NpgsqlConnection db, string group, Administration.ClientRelease item,
+        DateTimeOffset starts, string actor)
+    {
         await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185746,hashtext($1))", group);
-        await RequireGroup(db, group);
-        if (!await Store.Scalar<bool>(db, """
-            SELECT EXISTS(SELECT 1 FROM windows_deployment_keys k JOIN devices d ON d.id=k.device_id
-                WHERE d.group_name=$1 AND NOT d.revoked)
-            """, group)) throw new RequestError("Сначала выпустите ключ Windows-задачи хотя бы для одной станции группы.", 409);
+        await RequireReadyGroup(db, group);
         if (await Store.Scalar<bool>(db, """
             SELECT EXISTS(SELECT 1 FROM windows_rollouts WHERE group_name=$1 AND stopped_at IS NULL AND expires_at>now())
             """, group))
@@ -62,9 +149,17 @@ internal static class WindowsRollouts
         await Store.Execute(db, """
             INSERT INTO windows_rollouts(id,group_name,package_name,version,sha256,starts_at,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7)
             """, id, group, item.Name, item.Version, item.Sha256, starts, starts.AddDays(7));
-        await Store.Audit(db, Accounts.Actor(http), "schedule_windows_rollout", $"{id:D}:{item.Version}:{group}");
-        await tx.CommitAsync();
-        return Results.Accepted("/api/v1/fleet/windows-rollouts", new { id });
+        await Store.Audit(db, actor, "schedule_windows_rollout", $"{id:D}:{item.Version}:{group}");
+        return id;
+    }
+
+    private static async Task RequireReadyGroup(NpgsqlConnection db, string group)
+    {
+        await RequireGroup(db, group);
+        if (!await Store.Scalar<bool>(db, """
+            SELECT EXISTS(SELECT 1 FROM windows_deployment_keys k JOIN devices d ON d.id=k.device_id
+                WHERE d.group_name=$1 AND NOT d.revoked)
+            """, group)) throw new RequestError("Сначала выпустите ключ Windows-задачи хотя бы для одной станции группы.", 409);
     }
 
     private static async Task<IResult> RotateKey(RolloutDevice input, Store store, HttpContext http)
@@ -154,6 +249,8 @@ internal static class WindowsRollouts
 
     private sealed record RolloutDevice(Guid DeviceId);
     private sealed record RolloutInput(string? Group, string? PackageName, DateTimeOffset? StartsAt);
+    private sealed record PilotInput(string? PilotGroup, string? MainGroup, string? PackageName, DateTimeOffset? StartsAt);
+    private sealed record ApprovalInput(DateTimeOffset? StartsAt);
     private sealed record DeploymentPlan(Guid Id, Administration.ClientRelease Package, DateTimeOffset ExpiresAt)
     {
         internal string Version => Package.Version;

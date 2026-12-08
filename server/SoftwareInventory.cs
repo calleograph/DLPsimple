@@ -6,7 +6,7 @@ internal static class SoftwareInventory
 {
     internal const string Category = "software-inventory";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private const string Eligible = """
+    internal const string Eligible = """
         SELECT d.id,d.group_name FROM devices d
         JOIN LATERAL (
             SELECT enabled,categories FROM policies WHERE group_name IN ('',d.group_name)
@@ -14,7 +14,7 @@ internal static class SoftwareInventory
         ) p ON p.enabled AND $1=ANY(p.categories)
         WHERE d.source_kind='windows' AND NOT d.revoked
         """;
-    private const string Cutoff = """
+    internal const string Cutoff = """
         now() - make_interval(days => COALESCE((SELECT retention_days FROM settings WHERE singleton),90))
         """;
 

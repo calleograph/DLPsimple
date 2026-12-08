@@ -8,9 +8,11 @@ export const commonCategories = {
   administration: 'Администрирование', diagnostic: 'Диагностика', browser: 'Браузер', directory: 'Каталог',
   corporate: 'Корпоративный источник', security: 'Безопасность', 'test-screenshot': 'Тестовый снимок',
 };
-const policyCategories = { ...commonCategories, 'software-inventory': 'Установленные приложения Windows' };
+const policyCategories = { ...commonCategories, 'software-inventory': 'Установленные приложения Windows',
+  'hardware-inventory': 'Оборудование Windows' };
 const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журнал Windows Security', powershell: 'PowerShell',
   wef: 'Коллектор WEF', windows: 'Агент Windows', directory: 'Каталог', corporate: 'Корпоративная система',
+  exchange: 'Exchange Server',
   security: 'Система безопасности' };
 
 export const categoryName = (value) => policyCategories[value] || val(value);
@@ -26,8 +28,9 @@ export function deviceGroupForm(item, refresh) {
   });
 }
 
-function eventDescription(event, { caseId, forSubject } = {}) {
+function eventDetail(event, { caseId, forSubject } = {}) {
   const copied = h('small', { role: 'status' });
+  const device = event.subjectDeviceId ? { subjectDeviceId: event.subjectDeviceId } : { deviceId: event.deviceId };
   const materials = caseId && list(event.materials).map(item => {
     const url = apiPath(`/cases/${id(caseId)}/materials/${id(item.id)}`);
     const filename = item.filename || item.name;
@@ -39,25 +42,50 @@ function eventDescription(event, { caseId, forSubject } = {}) {
     });
     return h('li', {}, image);
   });
-  return disclosure('Подробнее', [listDetails([
-    ['Событие', mono(event.id)], ['Устройство', event.hostname || mono(event.deviceId)],
+  return [listDetails([
+    ['Событие', mono(event.id)], ['Компьютер события', event.eventHostname],
+    ['Источник доставки', event.deliveryHostname || event.hostname || mono(event.deviceId)],
     ['Произошло', date(event.occurredAt)], ['Получено сервером', date(event.receivedAt)],
-    ['Пользователь', event.account], ['Сессия', event.session], ['Источник', event.source], ['Результат', event.result],
+    ['Учётная запись из журнала', event.account], ['Назначенная учётная запись', event.configuredAccount],
+    ['Сессия', event.session], ['Разрешённый заголовок', event.context?.windowTitle],
+    ['Журнал или приложение', event.source], ['Результат', event.result],
   ]), event.id && h('div', { class: 'actions' }, button('Скопировать идентификатор', { onclick: () => copy(event.id, copied) }), copied),
   forSubject && h('div', { class: 'actions' },
-    event.deviceId && link('События компьютера', forSubject({ deviceId: event.deviceId }), { tone: 'quiet', symbol: 'devices' }),
+    event.deviceId && link(event.subjectDeviceId ? 'События компьютера' : 'События источника доставки',
+      forSubject(device), { tone: 'quiet', symbol: 'devices' }),
     event.account && link('События учётной записи', forSubject({ account: event.account }), { tone: 'quiet', symbol: 'users' }),
-    event.deviceId && event.account && link('Пользователь на этом ПК', forSubject({ deviceId: event.deviceId, account: event.account }), { tone: 'quiet' })),
+    event.configuredAccount && link('События назначенной учётной записи',
+      forSubject({ configuredAccount: event.configuredAccount }), { tone: 'quiet', symbol: 'users' }),
+    event.subjectDeviceId && event.account &&
+      link('Пользователь на этом ПК', forSubject({ ...device, account: event.account }), { tone: 'quiet' })),
   (materials?.length || event.moreMaterials) && h('section', { class: 'context' }, h('h3', {}, 'Материалы дела'),
     h('ul', { class: 'event-materials' }, materials), event.moreMaterials && h('a', { href: `#cases/${id(caseId)}` }, 'Открыть все материалы дела')),
-  event.context && h('section', { class: 'context' }, h('h3', {}, 'Контекст'), metadata(event.context))]);
+  event.context && h('section', { class: 'context' }, h('h3', {}, 'Контекст'), metadata(event.context))];
 }
 
+function openEventDetail(event, options) {
+  const heading = h('h2', { id: 'event-detail-heading' }, val(event.action));
+  const close = button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() });
+  const dialog = h('dialog', { class: 'dialog event-detail-dialog', 'aria-labelledby': heading.id },
+    h('div', { class: 'dialog-body' }, h('header', {}, heading, close), eventDetail(event, options)));
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  close.focus();
+}
+
+const eventDescription = (event, options) => disclosure('Подробнее', eventDetail(event, options));
+
 export function eventsTable(items, options) {
-  return table('События', ['Время', 'Действие', 'Устройство', 'Учётная запись', 'Источник', 'Контекст'], items.map((item) => [
+  return table('События', ['Время', 'Действие', 'Компьютер и доставка', 'Учётная запись', 'Источник', 'Контекст'], items.map((item) => [
     h('time', { datetime: item.occurredAt, class: 'tabular' }, date(item.occurredAt)),
     h('div', { class: 'cell-stack' }, h('strong', {}, val(item.action)), h('small', {}, categoryName(item.category))),
-    val(item.hostname || item.deviceId), val(item.account), eventOrigins[item.origin] || val(item.source), eventDescription(item, options),
+    h('div', { class: 'cell-stack' }, val(item.eventHostname),
+      item.deliveryHostname && item.deliveryHostname !== item.eventHostname && h('small', {}, item.deliveryHostname)),
+    item.configuredAccount ? h('div', { class: 'cell-stack' }, val(item.account),
+      h('small', {}, `Назначено: ${item.configuredAccount}`)) : val(item.account),
+    eventOrigins[item.origin] || val(item.source),
+    button('Подробнее', { tone: 'quiet', onclick: () => openEventDetail(item, options) }),
   ]), 'События ещё не поступили или отсутствуют в выбранном диапазоне.', { stacked: true });
 }
 
@@ -97,8 +125,10 @@ export async function overview(main, { canInvestigate, canManage, refresh }) {
 export async function events(main, { key }) {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
   const caseId = params.get('caseId');
-  const subject = { deviceId: params.get('deviceId'), account: params.get('account') };
-  const filterKeys = ['category', 'origin', 'deviceId', 'account', 'q', 'caseId', 'material'];
+  const subject = { deviceId: params.get('deviceId'), subjectDeviceId: params.get('subjectDeviceId'),
+    account: params.get('account'), configuredAccount: params.get('configuredAccount') };
+  const hasSubject = Object.values(subject).some(Boolean);
+  const filterKeys = ['category', 'origin', 'deviceId', 'subjectDeviceId', 'account', 'configuredAccount', 'q', 'caseId', 'material'];
   const limit = 200;
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const count = h('span', { class: 'count', role: 'status' });
@@ -117,6 +147,16 @@ export async function events(main, { key }) {
     const value = params.get(name);
     return value && Number.isFinite(new Date(value).valueOf()) ? inputTime(value) : '';
   };
+  const dateFields = ['from', 'to'];
+  const editedDates = new Set();
+  function formFilters(data) {
+    const values = Object.fromEntries(data);
+    for (const name of dateFields) {
+      // The visible input has minute precision, while case links retain the exact event range.
+      if (!editedDates.has(name) && values[name] && values[name] === localValue(name)) values[name] = params.get(name);
+    }
+    return values;
+  }
   const controls = form([h('div', { class: 'filter-grid' },
     field('Текст события', 'q', { type: 'search', placeholder: 'Действие или результат', value: params.get('q'), maxlength: 120 }),
     field('Источник', 'origin', { choices: { '': 'Все источники', ...eventOrigins }, value: params.get('origin') }),
@@ -125,13 +165,17 @@ export async function events(main, { key }) {
   h('fieldset', { class: 'event-period' }, h('legend', {}, `Период · ${zone}`), h('div', { class: 'filter-grid' },
     field('Начало', 'from', { type: 'datetime-local', value: localValue('from') }),
     field('Окончание', 'to', { type: 'datetime-local', value: localValue('to') })))],
-  'Применить фильтры', async data => loadEvents(Object.fromEntries(data), true), { compact: true });
+  'Применить фильтры', async data => loadEvents(formFilters(data), true), { compact: true });
+  controls.addEventListener('input', ({ target }) => {
+    if (dateFields.includes(target.name) && target.value !== localValue(target.name)) editedDates.add(target.name);
+  });
   controls.querySelector('.form-actions').append(button('Сбросить фильтры', { tone: 'quiet', onclick: async () => {
     for (const control of controls.elements) {
       if (['q', 'category', 'origin', 'material'].includes(control.name)) control.value = '';
-      if (['from', 'to'].includes(control.name)) control.value = caseId ? localValue(control.name) : '';
+      if (dateFields.includes(control.name)) control.value = caseId ? localValue(control.name) : '';
     }
-    try { await loadEvents(Object.fromEntries(new FormData(controls)), true); }
+    editedDates.clear();
+    try { await loadEvents(formFilters(new FormData(controls)), true); }
     catch (error) { progress.replaceChildren(errorMessage(error)); }
   } }));
   const activity = h('div', { class: 'activity-table' });
@@ -140,13 +184,14 @@ export async function events(main, { key }) {
     if (activityPanel.open && !activity.hasChildNodes()) await loadActivity(state);
   });
   const subjectPanel = !caseId && h('section', { class: 'surface filters', id: 'timeline-subject-search',
-    hidden: Boolean(subject.deviceId || subject.account), 'aria-label': 'Поиск компьютера или пользователя' }, subjectSearch({
+    hidden: hasSubject, 'aria-label': 'Поиск компьютера или пользователя' }, subjectSearch({
     period: () => currentPeriod(), destination: forSubject,
   }));
   const head = caseId ? title('Хронология дела', 'Связанные события и подтверждающие материалы.',
     link('К расследованию', `#cases/${id(caseId)}`, { tone: 'quiet', symbol: 'back' }))
     : title('Хронология', 'События рабочих станций и подключённых источников аудита.');
-  main.replaceChildren(head, scope, subjectPanel,
+  const workstation = subject.subjectDeviceId && !caseId && workstationDetails(subject.subjectDeviceId);
+  main.replaceChildren(head, scope, subjectPanel, workstation,
     h('section', { class: 'surface filters', 'aria-label': 'Фильтры событий' }, controls),
     panel('События', [h('div', { class: 'chronology-toolbar' }, modes), progress, rendered], count), activityPanel);
 
@@ -170,9 +215,14 @@ export async function events(main, { key }) {
     return api(`/events?${query}`).then(list);
   }
   function showScope(items) {
-    scope.hidden = !subject.account && !subject.deviceId;
+    scope.hidden = !hasSubject;
     if (scope.hidden) return;
-    const label = items.find(event => event.deviceId === subject.deviceId)?.hostname || subject.deviceId;
+    const observed = items.find(event => subject.subjectDeviceId
+      ? event.subjectDeviceId === subject.subjectDeviceId : event.deviceId === subject.deviceId);
+    const device = subject.subjectDeviceId ? observed?.eventHostname || subject.subjectDeviceId
+      : observed?.deliveryHostname || subject.deviceId;
+    const label = [device, subject.account, subject.configuredAccount && `Назначено: ${subject.configuredAccount}`]
+      .filter(Boolean).join(' · ');
     const change = subjectPanel && button('Выбрать другой объект', { tone: 'quiet', onclick: () => {
       subjectPanel.hidden = !subjectPanel.hidden;
       change.setAttribute('aria-expanded', String(!subjectPanel.hidden));
@@ -182,9 +232,15 @@ export async function events(main, { key }) {
       change.setAttribute('aria-controls', subjectPanel.id);
       change.setAttribute('aria-expanded', String(!subjectPanel.hidden));
     }
-    scope.replaceChildren(h('div', {}, h('strong', {}, 'Выбранный объект'), h('p', {},
-      [label, subject.account].filter(Boolean).join(' · '))),
-    h('div', { class: 'actions' }, change, link('Все объекты', forSubject({}), { tone: 'quiet' })));
+    const filters = { '': 'Все события', security: 'Безопасность', administration: 'Администрирование',
+      session: 'Сеансы Windows', application: 'Приложения', browser: 'Браузер' };
+    const current = state.values.category || '';
+    const shortcuts = h('nav', { class: 'actions subject-shortcuts', 'aria-label': 'Разделы событий объекта' },
+      Object.entries(filters).map(([category, name]) =>
+        h('a', { class: 'button quiet', 'aria-current': category === current ? 'page' : null,
+          href: forSubject({ ...subject, category, origin: '', q: '', material: '' }) }, name)));
+    scope.replaceChildren(h('div', {}, h('strong', {}, 'Выбранный объект'), h('p', {}, label)),
+      h('div', { class: 'actions' }, change, link('Все объекты', forSubject({}), { tone: 'quiet' })), shortcuts);
   }
   function render() {
     if (!state) return;
@@ -304,6 +360,41 @@ export async function events(main, { key }) {
   await loadEvents(initial);
 }
 
+function workstationDetails(deviceId) {
+  const output = h('div', { class: 'stack', 'aria-live': 'polite' });
+  let filter = '';
+  const controls = form([field('Найти установленное приложение', 'q', { type: 'search',
+    maxlength: 180, placeholder: 'Название приложения' })], 'Найти', async values => {
+    filter = values.get('q');
+    await load(1);
+  }, { compact: true });
+  const section = disclosure('Общее и инвентарь компьютера', [controls, output]);
+  section.addEventListener('toggle', () => {
+    if (section.open && !output.hasChildNodes()) void load(1);
+  });
+  return section;
+
+  async function load(page) {
+    output.replaceChildren(h('p', { class: 'subtle' }, 'Загрузка инвентаря…'));
+    try {
+      const { inventory, hardware } = await api(`/events/workstations/${id(deviceId)}?${new URLSearchParams({ q: filter, page })}`);
+      output.replaceChildren(listDetails([
+        ['Компьютер', inventory.hostname], ['Снимок ПО', inventory.softwareAt ? date(inventory.softwareAt) : 'Нет данных'],
+        ['Архитектура', hardware?.architecture], ['Логические процессоры', hardware?.logicalCpuCount],
+        ['Память', bytes(hardware?.memoryBytes)], ['Снимок оборудования', hardware && date(hardware.collectedAt)],
+      ]), table('Установленное программное обеспечение', ['Приложение', 'Издатель', 'Версия'],
+      list(inventory.software).map(app => [app.name, val(app.publisher), val(app.version)]),
+      inventory.softwareAt ? 'Приложения по запросу не найдены.' : 'Нет действующего снимка инвентаризации.', { stacked: true }),
+      inventory.softwareCount > 50 && h('div', { class: 'fleet-pages' },
+        button('Предыдущая страница', { disabled: page <= 1, onclick: () => void load(page - 1) }),
+        h('span', {}, `Страница ${number(page)}`),
+        button('Следующая страница', { disabled: page * 50 >= inventory.softwareCount, onclick: () => void load(page + 1) })));
+    } catch (error) {
+      output.replaceChildren(errorMessage(error), button('Повторить запрос', { onclick: () => void load(page) }));
+    }
+  }
+}
+
 export async function policies(main, { refresh }) {
   const items = list(await api('/policies')).sort((a, b) => Number(b.version) - Number(a.version));
   const versions = new Map();
@@ -327,12 +418,15 @@ export async function policies(main, { refresh }) {
     categoriesControl,
     field('Разрешённые приложения', 'applications', { type: 'textarea', rows: 3, value: list(current.applications).join('\n'),
       hint: 'Одно имя исполняемого файла на строку.' }),
+    field('Разрешённые заголовки окон', 'windowTitles', { type: 'textarea', rows: 3, value: list(current.windowTitles).join('\n'),
+      hint: 'Точные пары на отдельных строках в формате имя.exe|Заголовок. Включайте только заранее известные заголовки без персональных данных.' }),
     field('Контакт администратора', 'contact', { value: current.contact || '' }),
     contentControl,
     field('Описание', 'description', { type: 'textarea', value: current.description || '', required: true, rows: 3, maxlength: 360 })], 'Опубликовать политику', async (data) => {
       const group = data.get('group').trim();
       await api('/policies', { method: 'POST', body: { enabled: data.has('enabled'), categories: data.getAll('category'),
         group, contentFields: data.getAll('content'),
+        windowTitles: data.get('windowTitles').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         applications: data.get('applications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean), contact: data.get('contact'), description: data.get('description') } });
       if (group !== scope) location.hash = navigate(group);
       else await refresh();
@@ -392,6 +486,9 @@ export async function audits(main, { refresh }) {
     cancel_scheduled_update: 'Отмена обновления', schedule_update: 'Обновление по расписанию',
     schedule_windows_rollout: 'Назначение пакета Windows', stop_windows_rollout: 'Остановка развёртывания Windows',
     rotate_windows_deployment_key: 'Выдача ключа обновления Windows', view_software_inventory: 'Просмотр приложений Windows',
+    view_hardware_inventory: 'Просмотр оборудования Windows', retention_delete_hardware: 'Удаление устаревших снимков оборудования',
+    update_fleet_group: 'Изменение структуры групп', schedule_windows_pilot: 'Назначение пилота Windows',
+    approve_windows_main: 'Подтверждение основной группы Windows',
     retention_delete_software: 'Очистка сведений о приложениях',
     create_integration: 'Добавление интеграции', remove_integration: 'Удаление интеграции', test_integration: 'Проверка интеграции',
     export_configuration: 'Экспорт конфигурации', import_configuration: 'Импорт конфигурации',
@@ -433,7 +530,7 @@ export async function users(main, { refresh }) {
   });
   const accountControls = (item) => {
     if (item.role === 'owner') return 'Защищённая запись';
-    const changeRole = form([field('Роль', 'role', { choices: { analyst: roleNames.analyst, admin: roleNames.admin }, value: item.role })],
+    const changeRole = !item.directory && form([field('Роль', 'role', { choices: { analyst: roleNames.analyst, admin: roleNames.admin }, value: item.role })],
       'Сохранить роль', async (values, message) => {
         const role = values.get('role');
         if (role === item.role) { message.textContent = 'Эта роль уже назначена.'; return; }
@@ -453,16 +550,64 @@ export async function users(main, { refresh }) {
     await api(`/users/${id(item.id)}`, { method: 'PATCH', body });
     await refresh();
   }
-  main.replaceChildren(title('Учётные записи', 'Локальные пользователи консоли и их полномочия.'),
-    feedback, disclosure('Новая учётная запись', create), disclosure('Полномочия ролей', [table('Полномочия ролей',
+  const directoryBody = h('div', { class: 'stack' });
+  const directory = disclosure('Пользователь каталога', directoryBody);
+  directory.addEventListener('toggle', async () => {
+    if (!directory.open || directoryBody.hasChildNodes()) return;
+    directoryBody.append(h('p', { role: 'status' }, 'Загружаем профили LDAPS…'));
+    try { renderDirectory(list(await api('/integrations')).filter(item => item.kind === 'ldaps')); }
+    catch (error) { directoryBody.replaceChildren(errorMessage(error)); }
+  });
+  main.replaceChildren(title('Учётные записи', 'Пользователи консоли и их полномочия.'),
+    feedback, disclosure('Новая учётная запись', create), directory, disclosure('Полномочия ролей', [table('Полномочия ролей',
       ['Действие', 'Владелец', 'Администратор', 'Специалист ИБ'], [
         ['Управлять пользователями и читать журнал администрирования', 'Да', '—', '—'],
         ['Управлять устройствами, политиками и обслуживанием', 'Да', 'Да', '—'],
         ['Читать хронологию и создавать расследования', 'Да', '—', 'Да'],
         ['Открывать материалы дела', 'По членству в деле', '—', 'По членству в деле'],
-      ])]), panel('Пользователи консоли', table('Учётные записи', ['Имя пользователя', 'Роль', 'Доступ', 'Управление'], items.map((item) => [
-      h('strong', {}, item.username), roleNames[item.role] || val(item.role), pill(item.active ? 'Активна' : 'Отключена', item.active ? 'good' : 'warn'), accountControls(item),
+      ])]), panel('Пользователи консоли', table('Учётные записи', ['Имя пользователя', 'Вход', 'Роль', 'Доступ', 'Управление'], items.map((item) => [
+      h('strong', {}, item.username), item.directory ? 'Каталог и TOTP' : 'Локальный пароль и TOTP',
+      item.directory ? 'По группе каталога' : roleNames[item.role] || val(item.role),
+      pill(item.active ? 'Активна' : 'Отключена', item.active ? 'good' : 'warn'), accountControls(item),
     ]), 'На сервере нет учётных записей.')));
+
+  function renderDirectory(profiles) {
+    if (!profiles.length) {
+      directoryBody.replaceChildren(link('Настроить профиль LDAPS', '#integrations', { tone: 'quiet' }));
+      return;
+    }
+    const profileField = field('Профиль LDAPS', 'profileId', { required: true,
+      choices: { '': 'Выберите профиль', ...Object.fromEntries(profiles.map(item => [item.id, item.name])) } });
+    const usersField = h('div', { role: 'status' });
+    const selected = profileField.querySelector('select');
+    let revision = 0;
+    selected.addEventListener('change', async () => {
+      const request = ++revision;
+      usersField.replaceChildren();
+      if (!selected.value) return;
+      usersField.append(h('p', {}, 'Загружаем пользователей из снимка…'));
+      try {
+        const snapshot = await api(`/integrations/${id(selected.value)}/directory/snapshot`);
+        if (request !== revision) return;
+        const people = list(snapshot.users);
+        usersField.replaceChildren(people.length
+          ? field('Запись каталога', 'externalId', { required: true, choices: { '': 'Выберите пользователя',
+            ...Object.fromEntries(people.map(person => [person.id, [person.name, person.login, person.dn].filter(Boolean).join(' · ')])) } })
+          : link('Синхронизировать каталог', '#integrations', { tone: 'quiet' }));
+      } catch (error) {
+        if (request === revision) usersField.replaceChildren(errorMessage(error));
+      }
+    });
+    const add = form([profileField, usersField, field('Псевдоним в DLPsimple', 'username', {
+      required: true, autocomplete: 'off', maxlength: 80, hint: 'Уникальное имя для входа в консоль.',
+    })], 'Создать псевдоним', async data => {
+      if (!data.get('externalId')) throw new Error('Выберите пользователя из снимка каталога.');
+      const result = await api('/users/directory', { method: 'POST', body: Object.fromEntries(data) });
+      directoryBody.replaceChildren(mfaKey(result, refresh));
+      directoryBody.querySelector('.mfa-key button').focus();
+    });
+    directoryBody.replaceChildren(h('p', {}, 'Пользователь входит с новым псевдонимом, своим паролем каталога и кодом аутентификатора. Роль определяется действующей группой.'), add);
+  }
 }
 
 export async function settings(main, { session, refresh }) {

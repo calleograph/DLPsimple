@@ -12,14 +12,13 @@ using Amazon.S3.Model;
 
 internal static class Integrations
 {
-    private const int LdapInvalidCredentials = 49;
-
     internal static void Map(RouteGroupBuilder api)
     {
         api.MapGet("/integrations", List).RequireAuthorization("manage");
         api.MapPost("/integrations", Create).RequireAuthorization("manage");
         api.MapPost("/integrations/{id:guid}/test", Test).RequireAuthorization("manage");
         api.MapDelete("/integrations/{id:guid}", Remove).RequireAuthorization("manage");
+        DirectoryProfiles.Map(api);
     }
 
     private static async Task<IResult> List(Store store)
@@ -28,7 +27,9 @@ internal static class Integrations
         return Results.Ok(await Store.Json(db, """
             SELECT coalesce(jsonb_agg(x ORDER BY x->>'name'),'[]')::text
             FROM (SELECT jsonb_build_object('id',id,'name',name,'kind',kind,'endpoint',endpoint,'status',status,
-                    'testedAt',tested_at,'stage',last_stage,'message',last_message) x FROM integration_settings) i
+                    'testedAt',tested_at,'stage',last_stage,'message',last_message,
+                    'flowAt',last_flow_at,'flowStatus',last_flow_status,'flowOperation',last_flow_operation) x
+              FROM integration_settings) i
             """));
     }
 
@@ -44,9 +45,12 @@ internal static class Integrations
         var scope = kind == "ldaps"
             ? Store.Require(input.Scope, "Base DN проверяемой области", 512)
             : Store.Require(input.Scope, "Область", 512, 0);
+        if (kind != "ldaps" && !string.IsNullOrWhiteSpace(input.CaPem))
+            throw new RequestError("Профильный УЦ доступен для LDAPS.");
         var credentials = new Details(Store.Require(input.Username, "Пользователь", 512, 0),
             password, scope,
-            Store.Require(input.Target, "Цель", 512, 0));
+            Store.Require(input.Target, "Цель", 512, 0),
+            kind == "ldaps" ? DirectoryProfiles.NormalizeCa(input.CaPem) : null);
         if (kind is "ldaps" or "s3" && (credentials.Username.Length == 0 || credentials.Password.Length == 0))
             throw new RequestError("Введите учётные данные с правом проверки интеграции.");
         if (kind == "s3" && credentials.Scope.Length == 0)
@@ -70,6 +74,7 @@ internal static class Integrations
     {
         string kind;
         string address;
+        byte[] configuration;
         Details details;
         await using (var db = await store.Open())
         {
@@ -80,8 +85,8 @@ internal static class Integrations
                 throw new RequestError("Интеграция не найдена.", 404);
             kind = row.GetString(0);
             address = row.GetString(1);
-            details = JsonSerializer.Deserialize<Details>(
-                secrets.Unprotect(row.GetFieldValue<byte[]>(2), $"integration:{id}"))!;
+            configuration = row.GetFieldValue<byte[]>(2);
+            details = JsonSerializer.Deserialize<Details>(secrets.Unprotect(configuration, $"integration:{id}"))!;
         }
         await using (var db = await store.Open())
             await Store.Audit(db, Accounts.Actor(http), "test_integration", id.ToString());
@@ -98,7 +103,7 @@ internal static class Integrations
             {
                 case "ldaps":
                     stage = "bind";
-                    await Task.Run(() => Ldap(uri, details), limit.Token);
+                    await DirectoryProfiles.Check(uri, details, limit.Token);
                     stage = "complete";
                     message = "Подтверждены TLS, вход служебной учётной записи и чтение Base DN.";
                     break;
@@ -145,9 +150,11 @@ internal static class Integrations
                 : "Подключение не подтверждено. Проверьте адрес, TLS и права учётной записи.";
         }
         await using var resultDb = await store.Open();
-        await Store.Execute(resultDb,
-            "UPDATE integration_settings SET tested_at=now(),status=$2,last_stage=$3,last_message=$4 WHERE id=$1",
-            id, status, stage, message);
+        if (await Store.Execute(resultDb, """
+            UPDATE integration_settings SET tested_at=now(),status=$2,last_stage=$3,last_message=$4
+            WHERE id=$1 AND configuration=$5
+            """, id, status, stage, message, configuration) != 1)
+            throw new RequestError("Настройки изменились во время проверки. Повторите проверку нового профиля.", 409);
         return Results.Ok(new { id, status, message, stage });
     }
 
@@ -155,6 +162,13 @@ internal static class Integrations
     {
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
+        if (await Store.Scalar<Guid>(db, "SELECT id FROM integration_settings WHERE id=$1 FOR UPDATE", id) == Guid.Empty)
+            throw new RequestError("Интеграция не найдена.", 404);
+        _ = await Store.Scalar<Guid>(db, "SELECT id FROM integration_settings WHERE id=$1 FOR UPDATE", id);
+        if (await Store.Scalar<bool>(db, "SELECT EXISTS(SELECT 1 FROM material_s3_copies WHERE integration_id=$1)", id))
+            throw new RequestError("Эта интеграция хранит копии материалов расследований.", 409);
+        if (await Store.Scalar<bool>(db, "SELECT EXISTS(SELECT 1 FROM directory_user_links WHERE integration_id=$1)", id))
+            throw new RequestError("С этим каталогом связаны учётные записи DLPsimple.", 409);
         if (await Store.Execute(db, "DELETE FROM integration_settings WHERE id=$1", id) != 1)
             throw new RequestError("Интеграция не найдена.", 404);
         await Store.Audit(db, Accounts.Actor(http), "remove_integration", id.ToString());
@@ -162,7 +176,7 @@ internal static class Integrations
         return Results.NoContent();
     }
 
-    private static Uri Endpoint(string? address, string kind)
+    internal static Uri Endpoint(string? address, string kind)
     {
         var expected = kind switch { "smtp" => "smtp", "ldaps" => "ldaps", "syslog" => "tls", _ => "https" };
         if (address is not { Length: > 0 and <= 800 } ||
@@ -173,7 +187,7 @@ internal static class Integrations
         return uri;
     }
 
-    private static async Task ValidateHost(Uri uri, CancellationToken token)
+    internal static async Task ValidateHost(Uri uri, CancellationToken token)
     {
         var configured = Store.Setting("DLP_INTEGRATION_HOSTS");
         if (configured.Length > 0 && !configured.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
@@ -190,50 +204,8 @@ internal static class Integrations
         })) throw new RequestError("Локальные служебные адреса и link-local для интеграций запрещены.");
     }
 
-    private static void Ldap(Uri uri, Details details)
-    {
-        if (details.Scope.Length == 0)
-            throw new LdapProbeFailure("search", "Для проверки чтения каталога укажите непустой Base DN.");
-
-        var endpoint = new LdapDirectoryIdentifier(uri.DnsSafeHost, uri.Port > 0 ? uri.Port : 636);
-        using var connection = new LdapConnection(endpoint, new NetworkCredential(details.Username, details.Password), AuthType.Basic)
-        {
-            Timeout = TimeSpan.FromSeconds(7)
-        };
-        connection.SessionOptions.ProtocolVersion = 3;
-        connection.SessionOptions.SecureSocketLayer = true;
-        connection.SessionOptions.ReferralChasing = ReferralChasingOptions.None;
-        if (OperatingSystem.IsLinux())
-        {
-            connection.SessionOptions.TrustedCertificatesDirectory = "/etc/ssl/certs";
-            connection.SessionOptions.StartNewTlsSessionContext();
-        }
-        try
-        {
-            connection.Bind();
-        }
-        catch (LdapException ex) when (ex.ErrorCode == LdapInvalidCredentials)
-        {
-            throw new LdapProbeFailure("bind", "Каталог отклонил учётные данные служебной записи.");
-        }
-        try
-        {
-            var response = (SearchResponse)connection.SendRequest(
-                new SearchRequest(details.Scope, "(objectClass=*)", SearchScope.Base, "objectClass"));
-            if (response.Entries.Count != 1 || !response.Entries[0].Attributes.Contains("objectClass"))
-                throw new LdapProbeFailure("search", "В указанном Base DN не получен доступный объект каталога.");
-        }
-        catch (DirectoryOperationException ex) when (ex.Response?.ResultCode == ResultCode.NoSuchObject)
-        {
-            throw new LdapProbeFailure("search", "Base DN отсутствует или скрыт от служебной записи.");
-        }
-        catch (Exception ex) when (ex is DirectoryOperationException or LdapException)
-        {
-            throw new LdapProbeFailure("search", "Служебный bind выполнен. Проверьте Base DN и права чтения этой области.");
-        }
-    }
-
-    private static async Task Smtp(Uri uri, Details details, CancellationToken token)
+    internal static async Task Smtp(Uri uri, Details details, CancellationToken token,
+        string subject = "DLPsimple — проверка SMTP", string body = "Синтетическое проверочное сообщение.")
     {
         using var client = new SmtpClient(uri.DnsSafeHost, uri.Port > 0 ? uri.Port : 587)
         {
@@ -245,19 +217,20 @@ internal static class Integrations
             client.Credentials = new NetworkCredential(details.Username, details.Password);
         using var mail = new MailMessage(new MailAddress(details.Scope), new MailAddress(details.Target))
         {
-            Subject = "DLPsimple — проверка SMTP",
-            Body = "Синтетическое проверочное сообщение."
+            Subject = subject,
+            Body = body
         };
         await client.SendMailAsync(mail, token);
     }
 
-    private static async Task Syslog(Uri uri, CancellationToken token)
+    internal static async Task Syslog(Uri uri, CancellationToken token, string messageId = "DIAGNOSTIC",
+        string content = "Synthetic integration check")
     {
         using var client = new TcpClient();
         await client.ConnectAsync(uri.DnsSafeHost, uri.Port > 0 ? uri.Port : 6514, token);
         await using var stream = new SslStream(client.GetStream());
         await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = uri.DnsSafeHost }, token);
-        var message = $"<14>1 {DateTimeOffset.UtcNow:O} - DLPsimple - DIAGNOSTIC - Synthetic integration check";
+        var message = $"<14>1 {DateTimeOffset.UtcNow:O} - DLPsimple - {messageId} - {content}";
         var body = Encoding.UTF8.GetBytes(message);
         await stream.WriteAsync(Encoding.ASCII.GetBytes($"{body.Length} "), token);
         await stream.WriteAsync(body, token);
@@ -292,10 +265,6 @@ internal static class Integrations
     }
 
     internal sealed record IntegrationInput(string? Name, string? Kind, string? Endpoint, string? Username,
-        string? Password, string? Scope, string? Target);
-    private sealed record Details(string Username, string Password, string Scope, string Target);
-    private sealed class LdapProbeFailure(string stage, string message) : Exception(message)
-    {
-        internal string Stage { get; } = stage;
-    }
+        string? Password, string? Scope, string? Target, string? CaPem = null);
+    internal sealed record Details(string Username, string Password, string Scope, string Target, string? CaPem = null);
 }

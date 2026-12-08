@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -8,14 +9,14 @@ internal static partial class Devices
 {
     internal static readonly string[] Categories =
         ["session", "application", "process", "powershell", "administration", "diagnostic", "browser", "directory",
-         "corporate", "security", "test-screenshot", SoftwareInventory.Category];
+         "corporate", "security", "test-screenshot", SoftwareInventory.Category, HardwareInventory.Category];
     private static readonly HashSet<string> MetadataKeys = new(StringComparer.Ordinal)
     {
         "eventId", "recordId", "provider", "channel", "logonType", "processName", "application", "idleMs",
         "elapsedMs", "actionId", "objectId", "status", "reason", "domain", "operationId", "durationMs",
         "sourceState", "targetAccount", "groupId", "appLabel", "policyVersion", "ruleId", "protocol",
         "seconds", "processId", "parentProcessId", "scriptBlockId", "messageNumber", "messageTotal",
-        "groupSid", "memberSid", "sha256", "width", "height", "originHost"
+        "groupSid", "memberSid", "sha256", "width", "height", "originHost", "runspaceId", "exchangeScope", "windowTitle"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -27,10 +28,14 @@ internal static partial class Devices
         api.MapGet("/device/policy", CurrentPolicy);
         api.MapPost("/device/heartbeat", Heartbeat);
         api.MapPost("/device/events", Ingest);
+        HardwareInventory.Map(api);
+        FleetGroups.Map(api);
         api.MapGet("/devices", List).RequireAuthorization("manage");
         api.MapPost("/enrollment-tokens", IssueToken).RequireAuthorization("manage");
         api.MapGet("/sources", ListSources).RequireAuthorization("manage");
         api.MapPost("/sources", RegisterSource).RequireAuthorization("manage");
+        api.MapPut("/sources/{id:guid}/browser-binding", SetBrowserBinding).RequireAuthorization("manage");
+        api.MapDelete("/sources/{id:guid}/browser-binding", ClearBrowserBinding).RequireAuthorization("manage");
         api.MapPost("/devices/{id:guid}/revoke", Revoke).RequireAuthorization("manage");
         api.MapPatch("/devices/{id:guid}/group", ChangeGroup).RequireAuthorization("manage");
         api.MapGet("/fleet/devices", Fleet).RequireAuthorization("manage");
@@ -45,12 +50,12 @@ internal static partial class Devices
     private static Task<IResult> ListSources(Store store) => Inventory(store, true);
 
     private static async Task<IResult> Fleet(string? q, string? group, string? status, string? version, int? page,
-        int? size, Store store)
+        int? size, bool? includeDescendants, Store store)
     {
         var term = Store.Require(q, "Имя устройства", 128, 0);
         var groupName = Store.Require(group, "Группа", 80, 0);
         var clientVersion = Store.Require(version, "Версия клиента", 48, 0);
-        var state = status is null or "" ? "" : Store.EnumValue(status, "Статус", "online", "offline", "pending", "revoked");
+        var state = status is null or "" ? "" : Store.EnumValue(status, "Статус", "online", "offline", "pending", "revoked", "active");
         var currentPage = page ?? 1;
         var pageSize = size ?? 50;
         if (currentPage is < 1 or > 100_000 || pageSize is < 1 or > 100)
@@ -58,13 +63,17 @@ internal static partial class Devices
 
         await using var db = await store.Open();
         return Results.Ok(await Store.Json(db, """
-            WITH stations AS (
+            WITH RECURSIVE selected_groups(name) AS (
+                SELECT $3::text WHERE $9 AND $3<>''
+                UNION SELECT f.name FROM fleet_groups f JOIN selected_groups g ON f.parent_name=g.name
+            ), stations AS (
                 SELECT *, CASE WHEN revoked THEN 'revoked' WHEN last_seen IS NULL THEN 'pending'
                     WHEN last_seen >= now() - interval '3 minutes' THEN 'online' ELSE 'offline' END state
                 FROM devices WHERE source_kind='windows'
             ), filtered AS (
                 SELECT * FROM stations WHERE ($1='' OR strpos(lower(hostname),lower($1))>0)
-                    AND ($2 OR group_name=$3) AND ($4='' OR state=$4) AND ($5='' OR version=$5)
+                    AND ($2 OR group_name=$3 OR group_name IN (SELECT name FROM selected_groups))
+                    AND ($4='' OR state=$4 OR ($4='active' AND NOT revoked)) AND ($5='' OR version=$5)
             ), directory AS (
                 SELECT lower(hostname) sort, id, jsonb_build_object('id',id,'hostname',hostname,'os',os,'version',version,
                     'registeredAt',registered_at,'lastSeen',last_seen,'policyVersion',policy_version,'queueDepth',queue_depth,
@@ -75,10 +84,12 @@ internal static partial class Devices
             SELECT jsonb_build_object('total',(SELECT count(*) FROM filtered), 'page',$8,'size',$7,
                 'groups', coalesce((SELECT jsonb_agg(name ORDER BY name) FROM (
                     SELECT DISTINCT group_name name FROM stations UNION SELECT DISTINCT group_name FROM policies
+                    UNION SELECT name FROM fleet_groups
                 ) g),'[]'::jsonb),
                 'versions', coalesce((SELECT jsonb_agg(version ORDER BY version) FROM (SELECT DISTINCT version FROM stations) v),'[]'::jsonb),
                 'items', coalesce((SELECT jsonb_agg(entry ORDER BY sort,id) FROM directory),'[]'::jsonb))::text
-            """, term, group is null, groupName, state, clientVersion, (currentPage - 1) * pageSize, pageSize, currentPage));
+            """, term, group is null, groupName, state, clientVersion, (currentPage - 1) * pageSize, pageSize, currentPage,
+            includeDescendants == true));
     }
 
     private static async Task<IResult> ChangeFleetGroup(FleetGroupInput input, HttpContext http, Store store)
@@ -118,10 +129,16 @@ internal static partial class Devices
         var rows = await Store.Json(db, """
             SELECT coalesce(jsonb_agg(x ORDER BY x->>'hostname'),'[]')::text
             FROM (SELECT jsonb_build_object(
-                'id',id,'hostname',hostname,'os',os,'version',version,'registeredAt',registered_at,
-                'lastSeen',last_seen,'policyVersion',policy_version,'queueDepth',queue_depth,
-                'error',error,'sourceStatus',source_status,'revoked',revoked,'sourceKind',source_kind,'group',group_name) x
-                FROM devices WHERE (source_kind<>'windows')=$1 ORDER BY hostname,id LIMIT 10000) d
+                'id',d.id,'hostname',d.hostname,'os',d.os,'version',d.version,'registeredAt',d.registered_at,
+                'lastSeen',d.last_seen,'policyVersion',d.policy_version,'queueDepth',d.queue_depth,
+                'error',d.error,'sourceStatus',d.source_status,'revoked',d.revoked,'sourceKind',d.source_kind,'group',d.group_name,
+                'lastEventReceivedAt',d.last_event_received_at,'exchangeScope',d.exchange_scope)
+                || CASE WHEN b.source_id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('browserBinding',
+                    jsonb_build_object('deviceId',b.device_id,'hostname',subject.hostname,
+                        'configuredAccount',b.configured_account,'boundAt',b.bound_at,'active',NOT subject.revoked)) END x
+                FROM devices d LEFT JOIN browser_bindings b ON b.source_id=d.id
+                LEFT JOIN devices subject ON subject.id=b.device_id
+                WHERE (d.source_kind<>'windows')=$1 ORDER BY d.hostname,d.id LIMIT 10000) inventory
             """, sources);
         return Results.Ok(rows);
     }
@@ -171,15 +188,18 @@ internal static partial class Devices
     private static async Task<IResult> RegisterSource(SourceInput input, HttpContext http, Store store)
     {
         var name = Store.Require(input.Name, "Имя источника", 128);
-        var kind = Store.EnumValue(input.Kind, "Тип источника", "browser", "wef", "directory", "corporate", "security");
+        var kind = Store.EnumValue(input.Kind, "Тип источника", "browser", "wef", "directory", "corporate", "security", "exchange");
+        var exchangeScope = kind == "exchange" ? Store.Require(input.ExchangeScope, "Код области Exchange", 48) : "";
+        if (kind == "exchange" && !ExchangeScope().IsMatch(exchangeScope))
+            throw new RequestError("Используйте строчные латинские буквы, цифры, точку, дефис или подчёркивание в коде области.");
         var secret = Secrets.NewToken();
         var id = Guid.NewGuid();
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         await Store.Execute(db, """
-            INSERT INTO devices (id,secret_digest,hostname,os,version,source_kind)
-            VALUES($1,$2,$3,'Источник аудита','v1',$4)
-            """, id, Secrets.Digest(secret), name, kind);
+            INSERT INTO devices (id,secret_digest,hostname,os,version,source_kind,exchange_scope)
+            VALUES($1,$2,$3,'Источник аудита','v1',$4,NULLIF($5,''))
+            """, id, Secrets.Digest(secret), name, kind, exchangeScope);
         await Store.Audit(db, Accounts.Actor(http), "create_audit_source", id.ToString());
         await tx.CommitAsync();
         return Results.Ok(new { deviceId = id, deviceToken = secret });
@@ -253,6 +273,9 @@ internal static partial class Devices
         var device = await Authenticate(db, http, lockRow: true);
         await limits.Check(db, http.RequestAborted);
         var sourceKind = await Store.Scalar<string>(db, "SELECT source_kind FROM devices WHERE id=$1", device);
+        var browserBinding = sourceKind == "browser" ? await ReadBrowserBinding(db, device) : null;
+        var exchangeScope = sourceKind == "exchange" ? await Store.Scalar<string>(db,
+            "SELECT exchange_scope FROM devices WHERE id=$1", device) : null;
         var policy = await Administration.Policy(db, await DeviceGroup(db, device));
         var categories = policy.GetProperty("categories").EnumerateArray().Select(c => c.GetString()).ToHashSet();
         var apps = policy.GetProperty("applications").EnumerateArray().Select(c => c.GetString())
@@ -277,6 +300,7 @@ internal static partial class Devices
                 "windows" => category is "session" or "application" or "process" or "powershell" or
                     "administration" or "diagnostic" or "test-screenshot",
                 "wef" => category is "session" or "process" or "powershell" or "administration" or "directory" or "security",
+                "exchange" => category == "corporate",
                 _ => category == sourceKind
             };
             if (!enabled || !categories.Contains(category) || !allowedBySource)
@@ -291,19 +315,42 @@ internal static partial class Devices
                 discarded++;
                 continue;
             }
-            var account = Store.Require(entry.Account, "Учётная запись", 160, 0);
-            var session = Store.Require(entry.Session, "Сеанс", 96, 0);
+            var canIdentifyAccount = sourceKind is not ("browser" or "exchange");
+            var account = canIdentifyAccount ? Store.Require(entry.Account, "Учётная запись", 160, 0) : "";
+            var session = canIdentifyAccount ? Store.Require(entry.Session, "Сеанс", 96, 0) : "";
             var action = Store.Require(entry.Action, "Действие", 120);
             var source = Store.Require(entry.Source, "Источник", 128);
+            if (fields.TryGetValue("windowTitle", out var caption) &&
+                (sourceKind != "windows" || category != "application" || source != "windows-session" ||
+                 action is not ("foreground-entered" or "foreground-left") || app is null ||
+                 !policy.GetProperty("windowTitles").EnumerateArray().Any(title =>
+                     title.GetString() == app.ToLowerInvariant() + "|" + caption)))
+                fields.Remove("windowTitle");
             var result = Store.Require(entry.Result, "Результат", 120, 0);
+            if (sourceKind == "exchange" ? !ValidateExchangeTracking(source, action, result, fields, exchangeScope) : source == ExchangeTrackingSource)
+            {
+                discarded++;
+                continue;
+            }
+            if (sourceKind == "windows" && !ValidateWindowsOperation(category, source, action, result, account, session, fields))
+            {
+                discarded++;
+                continue;
+            }
+            if (sourceKind != "windows")
+                fields.Remove("runspaceId");
             var context = JsonSerializer.Serialize(fields);
-            // Metadata lives in its encrypted payload. Only bounded action and status fields are indexed.
+            var binding = browserBinding is not null && entry.OccurredAt.UtcDateTime >= browserBinding.BoundAt ? browserBinding : null;
+            // Event context remains encrypted. Browser subject fields come from the server's binding.
             var changed = await Store.Execute(db, """
-                INSERT INTO events(id,device_id,occurred_at,category,source,account,session,action,result,context,context_protected)
-                VALUES($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,NULLIF($9,''),'{}',$10)
+                INSERT INTO events(id,device_id,occurred_at,category,source,account,session,action,result,context,
+                                   context_protected,subject_device_id,configured_account)
+                VALUES($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,NULLIF($9,''),'{}',$10,
+                       NULLIF($11,'00000000-0000-0000-0000-000000000000'::uuid),NULLIF($12,''))
                 ON CONFLICT (id) DO NOTHING
                 """, entry.Id, device, entry.OccurredAt.UtcDateTime, category, source, account, session, action, result,
-                secrets.Protect(Encoding.UTF8.GetBytes(context), $"event:{entry.Id}"));
+                secrets.Protect(Encoding.UTF8.GetBytes(context), $"event:{entry.Id}"), binding?.DeviceId ?? Guid.Empty,
+                binding?.Account ?? "");
             if (changed == 1)
             {
                 accepted++;
@@ -312,9 +359,89 @@ internal static partial class Devices
             else
                 duplicates++;
         }
-        await Store.Execute(db, "UPDATE devices SET last_seen=now() WHERE id=$1", device);
+        await Store.Execute(db, """
+            UPDATE devices SET last_seen=now(), last_event_received_at=CASE WHEN $2 > 0 THEN now() ELSE last_event_received_at END
+            WHERE id=$1
+            """, device, accepted);
         await tx.CommitAsync();
         return Results.Ok(new { accepted, discarded, duplicates });
+    }
+
+    private static bool ValidateWindowsOperation(string category, string source, string action, string result, string account,
+        string session, Dictionary<string, string> fields)
+    {
+        var eventId = fields.GetValueOrDefault("eventId");
+        if (category == "powershell" && (eventId is "4105" or "4106" ||
+            action is "script-invocation-started" or "script-invocation-ended"))
+        {
+            if (source is not ("windows-powershell" or "powershell-7") ||
+                (eventId, action, result) is not (("4105", "script-invocation-started", "started") or
+                                                 ("4106", "script-invocation-ended", "completed")) ||
+                !ValidSid(account) || session.Length != 0 || !ValidRecordId(fields) ||
+                !NormalizeGuid(fields, "scriptBlockId") || !NormalizeGuid(fields, "runspaceId"))
+                return false;
+
+            Keep(fields, ["eventId", "recordId", "scriptBlockId", "runspaceId"]);
+            return true;
+        }
+
+        fields.Remove("runspaceId");
+        if (category != "administration")
+            return true;
+
+        var expected = eventId switch
+        {
+            "4699" => "scheduled-task-deleted",
+            "4700" => "scheduled-task-enabled",
+            "4701" => "scheduled-task-disabled",
+            "4729" or "4733" or "4757" => "group-member-removed",
+            _ => null
+        };
+        if (expected is null && action is not ("scheduled-task-deleted" or "scheduled-task-enabled" or
+            "scheduled-task-disabled" or "group-member-removed"))
+            return true;
+
+        if (source != "windows-security" || action != expected || result is not ("success" or "observed") ||
+            !ValidSid(account) || !ValidRecordId(fields) ||
+            (session.Length > 0 && (!session.StartsWith("0x", StringComparison.Ordinal) ||
+                !ulong.TryParse(session.AsSpan(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _))))
+            return false;
+
+        if (expected == "group-member-removed")
+        {
+            if ((fields.TryGetValue("groupSid", out var group) && !ValidSid(group)) ||
+                (fields.TryGetValue("memberSid", out var member) && !ValidSid(member)))
+                return false;
+            Keep(fields, ["eventId", "recordId", "groupSid", "memberSid"]);
+        }
+        else
+        {
+            Keep(fields, ["eventId", "recordId"]);
+        }
+        return true;
+
+        static bool ValidRecordId(Dictionary<string, string> input) =>
+            long.TryParse(input.GetValueOrDefault("recordId"), NumberStyles.None, CultureInfo.InvariantCulture, out var recordId) &&
+            recordId > 0;
+
+        static bool NormalizeGuid(Dictionary<string, string> input, string key)
+        {
+            if (!Guid.TryParseExact(input.GetValueOrDefault(key), "D", out var value) || value == Guid.Empty)
+                return false;
+            input[key] = value.ToString("D");
+            return true;
+        }
+
+        static bool ValidSid(string value) =>
+            value is { Length: > 4 and <= 184 } &&
+            value.StartsWith("S-1-", StringComparison.Ordinal) &&
+            value[4..].Split('-').All(part => part.Length > 0 && part.All(char.IsAsciiDigit));
+
+        static void Keep(Dictionary<string, string> input, string[] allowed)
+        {
+            foreach (var key in input.Keys.Where(key => !allowed.Contains(key)).ToArray())
+                input.Remove(key);
+        }
     }
 
     private static Dictionary<string, string> ReadContext(JsonElement context, HashSet<string> contentFields)
@@ -326,6 +453,14 @@ internal static partial class Devices
             throw new RequestError("Контекст должен быть небольшим объектом.");
         foreach (var item in context.EnumerateObject())
         {
+            if (item.Name == "windowTitle")
+            {
+                if (item.Value.ValueKind == JsonValueKind.String &&
+                    item.Value.GetString() is { Length: > 0 and <= 160 } caption && !caption.Any(char.IsControl))
+                    values[item.Name] = caption;
+                continue;
+            }
+
             if (contentFields.Contains(item.Name) && item.Value.ValueKind == JsonValueKind.String)
             {
                 values[item.Name] = Store.Paragraph(item.Value.GetString(), "Разрешённое поле операции", 4096);
@@ -350,8 +485,10 @@ internal static partial class Devices
     {
         await using var command = Store.Command(db, $$"""
             SELECT e.id,e.device_id,d.hostname,e.occurred_at,e.received_at,e.category,e.source,e.account,
-                   e.session,e.action,e.result,e.context::text,e.context_protected,{{TimelineOrigin}}
+                   e.session,e.action,e.result,e.context::text,e.context_protected,{{TimelineOrigin}},d.source_kind,
+                   e.subject_device_id,e.configured_account,subject.hostname
             FROM events e JOIN devices d ON d.id=e.device_id
+            LEFT JOIN devices subject ON subject.id=e.subject_device_id
             """ + "\n" + tail, values);
         await using var rows = await command.ExecuteReaderAsync();
         var events = new List<AuditEvent>();
@@ -361,9 +498,18 @@ internal static partial class Devices
             var context = rows.IsDBNull(12) ? rows.GetString(11) :
                 Encoding.UTF8.GetString(secrets.Unprotect(rows.GetFieldValue<byte[]>(12), $"event:{id}"));
             using var json = JsonDocument.Parse(context);
-            events.Add(new AuditEvent(id, rows.GetGuid(1), rows.GetString(2), rows.GetDateTime(3), rows.GetDateTime(4),
-                rows.GetString(5), rows.GetString(6), NullableString(rows, 7), NullableString(rows, 8),
-                rows.GetString(9), NullableString(rows, 10), json.RootElement.Clone(), rows.GetString(13)));
+            var hostname = rows.GetString(2);
+            var fields = json.RootElement.Clone();
+            var kind = rows.GetString(14);
+            var deviceId = rows.GetGuid(1);
+            var browserBound = kind == "browser" && !rows.IsDBNull(15);
+            var subjectDevice = kind == "windows" ? deviceId : browserBound ? rows.GetGuid(15) : (Guid?)null;
+            var eventHostname = browserBound ? NullableString(rows, 17) : EventHostname(kind, hostname, fields);
+            events.Add(new AuditEvent(id, deviceId, hostname, rows.GetDateTime(3), rows.GetDateTime(4),
+                rows.GetString(5), rows.GetString(6), kind == "browser" ? null : NullableString(rows, 7),
+                kind == "browser" ? null : NullableString(rows, 8), rows.GetString(9), NullableString(rows, 10),
+                fields, rows.GetString(13), eventHostname, subjectDevice, browserBound ? NullableString(rows, 16) : null,
+                browserBound ? BrowserBindingAttribution : null));
         }
         return events;
     }
@@ -397,7 +543,7 @@ internal static partial class Devices
     internal static string? NullableString(NpgsqlDataReader rows, int index) =>
         rows.IsDBNull(index) ? null : rows.GetString(index);
 
-    internal sealed record SourceInput(string? Name, string? Kind);
+    internal sealed record SourceInput(string? Name, string? Kind, string? ExchangeScope);
     internal sealed record GroupInput(string? Group);
     internal sealed record TokenInput(int? Minutes, string? Group);
     internal sealed record EnrollInput(string? Token, string? Hostname, string? Os, string? Version);
@@ -408,8 +554,9 @@ internal static partial class Devices
         string? Account, string? Session, string? Action, string? Result, JsonElement Context);
     internal sealed record AuditEvent(Guid Id, Guid DeviceId, string Hostname, DateTime OccurredAt, DateTime ReceivedAt,
         string Category, string Source, string? Account, string? Session, string Action, string? Result, JsonElement Context,
-        string Origin)
+        string Origin, string? EventHostname, Guid? SubjectDeviceId, string? ConfiguredAccount, string? SubjectAttribution)
     {
+        public string DeliveryHostname => Hostname;
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyList<TimelineMaterial>? Materials { get; init; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]

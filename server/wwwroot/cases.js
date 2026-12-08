@@ -1,7 +1,10 @@
-import { api, apiPath, button, confirmAction, date, disclosure, errorMessage, field, form, h, id, inputTime, isoTime, link, list,
+import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, id, inputTime, isoTime, link, list,
   listDetails, mono, panel, pill, roleNames, severityNames, statusNames, table, title, val } from './ui.js';
 import { eventsTable } from './pages.js';
 import { timelineHref } from './subject-search.js';
+import { caseReport } from './case-report.js';
+import { caseGallery } from './case-gallery.js';
+import { materialActions } from './integration-actions.js';
 
 const statusTone = { open: 'info', review: 'warn', closed: 'good' };
 const severityTone = { low: 'neutral', medium: 'info', high: 'warn', critical: 'bad' };
@@ -51,16 +54,23 @@ export async function cases(main, { key, refresh, session }) {
 
 async function caseDetail(main, key, refresh, currentUser) {
   const endpoint = `/cases/${id(key)}`;
-  const item = await api(endpoint);
+  const [item, integrations] = await Promise.all([api(endpoint), api('/integration-actions').then(list)]);
   const caseEvents = list(item.events);
+  const corporateEvents = caseEvents.filter(event => event.category === 'corporate' && event.origin === 'corporate');
   const reports = h('div', { class: 'report-links' }, Object.entries(reportTypes).map(([format, label]) =>
     link(label, apiPath(`${endpoint}/report?format=${format}`), { symbol: 'releases', download: true })));
+  const reportBuilder = panel('Конструктор отчёта', h('div', { class: 'panel-body' }, caseReport(endpoint, item.id)));
+  const reportHeading = reportBuilder.querySelector('h2');
+  reportHeading.tabIndex = -1;
   const summary = listDetails([['Статус', caseStatus(item.status)], ['Критичность', caseSeverity(item.severity)],
     ['Создано', date(item.createdAt)], ['Период с', date(item.from)], ['Период по', date(item.to)], ['Идентификатор', mono(item.id)]]);
-  const notes = h('div', { class: 'text-sections' }, [['Описание', item.description], ['Основание', item.basis], ['Выводы', item.findings]]
+  const notes = h('div', { class: 'text-sections' }, [['Описание', item.description], ['Основание', item.basis],
+    ['Выводы', item.findings], ['Ограничения источников', item.limitations]]
     .map(([label, text]) => h('section', {}, h('h3', {}, label), h('p', { class: 'text-block' }, val(text)))));
   const statusForm = form([field('Статус', 'status', { choices: statusNames, value: item.status }),
-    field('Выводы', 'findings', { type: 'textarea', rows: 4, value: item.findings || '' })], 'Сохранить', async (data) => {
+    field('Выводы', 'findings', { type: 'textarea', rows: 4, value: item.findings || '' }),
+    field('Ограничения источников и пробелы', 'limitations', { type: 'textarea', rows: 3, value: item.limitations || '' })],
+  'Сохранить', async (data) => {
     await api(endpoint, { method: 'PATCH', body: Object.fromEntries(data) });
     await refresh();
   });
@@ -85,6 +95,20 @@ async function caseDetail(main, key, refresh, currentUser) {
     await api(`${endpoint}/materials`, { method: 'POST', body: data });
     await refresh();
   });
+  const appImage = corporateEvents.length > 0 && disclosure('Разрешить снимок из приложения',
+    form([field('Запись корпоративного приложения', 'eventId', {
+      choices: Object.fromEntries(corporateEvents.map(event => [event.id,
+        `${date(event.occurredAt)} · ${event.action}`])),
+      hint: 'Передайте одноразовый код владельцу настроенного приложения. Убедитесь, что снимок разрешён для этого дела.',
+    })], 'Выдать разрешение', async (values, message) => {
+      const approval = await api(`${endpoint}/visual-upload-tickets`, {
+        method: 'POST', body: Object.fromEntries(values),
+      });
+      const copied = h('p', { role: 'status' });
+      message.replaceChildren(h('p', {}, `Одноразовый код действует до ${date(approval.expiresAt)}.`),
+        h('p', { class: 'mfa-value' }, mono(approval.ticket)),
+        button('Скопировать одноразовый код', { onclick: () => copy(approval.ticket, copied) }), copied);
+    }, { compact: true }));
   const memberForm = form([field('Имя пользователя', 'username', { required: true })], 'Предоставить доступ', async (data) => {
     await api(`${endpoint}/members`, { method: 'POST', body: { username: data.get('username').trim() } });
     await refresh();
@@ -92,25 +116,34 @@ async function caseDetail(main, key, refresh, currentUser) {
   const caseMaterials = list(item.materials);
   const materialList = h('div');
   const matchedCount = h('span', { class: 'count', role: 'status' });
+  const materialView = field('Представление', 'materialView', { choices: { list: 'Список', gallery: 'Галерея снимков' } });
   const renderMaterials = (value) => {
     const query = value.trim().toLocaleLowerCase('ru');
     const matches = caseMaterials.filter((material) => [material.name, material.ocrText].some((text) =>
       (text || '').toLocaleLowerCase('ru').includes(query)));
+    if (materialView.querySelector('select').value === 'gallery') {
+      matchedCount.textContent = `Снимков: ${matches.filter(item => item.contentType === 'image/png').length}`;
+      materialList.replaceChildren(caseGallery(endpoint, matches));
+      return;
+    }
     matchedCount.textContent = query ? `Найдено ${matches.length} из ${caseMaterials.length}` : `Материалов: ${caseMaterials.length}`;
     materialList.replaceChildren(table('Материалы', ['Файл', 'Загружен', 'Целостность', 'Привязка', 'Доступ'], matches.map((material) => [
-      h('div', { class: 'cell-stack' }, h('strong', {}, material.name), h('small', {}, val(material.contentType))),
+      h('div', { class: 'cell-stack' }, h('strong', {}, material.name), h('small', {}, val(material.contentType)),
+        material.sourceDeviceId && h('small', {}, 'Получено от корпоративного приложения')),
       date(material.createdAt), mono(material.sha256), mono(material.eventId), h('div', { class: 'cell-stack' },
         link('Скачать', apiPath(`${endpoint}/materials/${id(material.id)}`), { download: true, symbol: 'releases' }),
         material.contentType === 'image/png' && disclosure('Просмотр изображения', h('img', {
           class: 'material-preview', src: apiPath(`${endpoint}/materials/${id(material.id)}`), loading: 'lazy', alt: material.name,
         })),
           material.ocrText && disclosure(material.contentType === 'image/png' ? 'Распознанный текст' : 'Извлечённый текст',
-            h('p', { class: 'text-block' }, material.ocrText))),
+            h('p', { class: 'text-block' }, material.ocrText)), materialActions(endpoint, material, integrations, refresh)),
     ]), query ? 'В материалах дела совпадений нет. Измените запрос или очистите поиск.' : 'Подтверждающие материалы пока не загружены.', { stacked: true }));
   };
   renderMaterials('');
-  const materialSearch = h('div', { class: 'panel-body limited', oninput: (event) => renderMaterials(event.target.value) },
-    field('Поиск в материалах дела', 'materialSearch', { type: 'search', placeholder: 'Имя файла или текст материала' }));
+  const materialSearch = field('Поиск в материалах дела', 'materialSearch',
+    { type: 'search', placeholder: 'Имя файла или текст материала' });
+  const materialTools = h('div', { class: 'panel-body filter-grid',
+    oninput: () => renderMaterials(materialSearch.querySelector('input').value) }, materialSearch, materialView);
   const comments = list(item.comments);
   const feedback = h('div', { role: 'status' });
   const revokeMember = (member) => member.username !== currentUser && button('Отозвать', { tone: 'danger-text', onclick: async () => {
@@ -125,13 +158,15 @@ async function caseDetail(main, key, refresh, currentUser) {
     title(item.title, null, caseStatus(item.status)),
     h('div', { class: 'dashboard-grid case-top' }, panel('Карточка дела', h('div', { class: 'panel-body stack' }, notes, disclosure('Изменить статус и выводы', statusForm))),
       h('div', { class: 'stack' }, panel('Сведения', h('div', { class: 'panel-body' }, summary)),
-        panel('Отчёт по делу', h('div', { class: 'panel-body' }, reports)))),
+        panel('Отчёт по делу', h('div', { class: 'panel-body' }, reports),
+          button('Настроить', { tone: 'quiet', onclick: () => reportHeading.focus() })))),
     panel('Хронология дела', [eventsTable(caseEvents), h('div', { class: 'panel-body' }, disclosure('Добавить событие', eventForm))],
       h('div', { class: 'actions' },
         link('Фильтры и снимки', timelineHref({ caseId: item.id, from: item.from, to: item.to }), { tone: 'quiet', symbol: 'arrow' }),
         link('Все события', timelineHref({ from: item.from, to: item.to }), { tone: 'quiet' }))),
-    panel('Подтверждающие материалы', [caseMaterials.length > 0 && materialSearch, materialList,
-      h('div', { class: 'panel-body' }, disclosure('Загрузить материал', materialForm))], matchedCount),
+    panel('Подтверждающие материалы', [caseMaterials.length > 0 && materialTools, materialList,
+      h('div', { class: 'panel-body stack' }, disclosure('Загрузить материал', materialForm), appImage)], matchedCount),
+    reportBuilder,
     h('div', { class: 'equal-grid' },
       panel('Записи по делу', [comments.length ? h('ul', { class: 'comments' }, comments.map((comment) => h('li', {},
         h('header', {}, h('strong', {}, val(comment.author)), h('span', {}, commentKinds[comment.kind] || val(comment.kind)),

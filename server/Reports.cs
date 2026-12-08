@@ -10,14 +10,18 @@ internal static class Reports
 {
     private static readonly SemaphoreSlim PdfSlots = new(2);
     private static readonly string[] Columns =
-        ["Идентификатор", "Время UTC", "Получено UTC", "Устройство", "Учётная запись", "Сеанс", "Категория", "Источник", "Действие", "Результат"];
+        ["Идентификатор", "Время UTC", "Получено UTC", "Компьютер события", "Учётная запись", "Сеанс", "Категория",
+         "Источник", "Действие", "Результат", "Источник доставки", "Назначенная учётная запись"];
 
-    internal static async Task<IResult> Export(Guid id, string? format, HttpContext http, Store store, Secrets secrets)
+    internal static async Task<IResult> Export(Guid id, string? format, DateTimeOffset? from, DateTimeOffset? to,
+        HttpContext http, Store store, Secrets secrets)
     {
         var type = Store.EnumValue(format ?? "html", "Формат", "html", "csv", "xlsx", "pdf", "zip");
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
-        var report = await Investigations.Detail(db, secrets, id, Accounts.UserId(http));
+        var detail = await Investigations.Detail(db, secrets, id, Accounts.UserId(http));
+        var selection = ReportSelection.Read(http.Request, type, from, to);
+        var report = selection.Apply(detail);
         var name = $"DLPsimple-{id:D}.{type}";
         byte[] result;
         string media;
@@ -37,18 +41,9 @@ internal static class Reports
                     throw new RequestError("Очередь отчётов занята. Повторите запрос позже.", 503);
                 try
                 {
-                    var previews = new Dictionary<Guid, string>();
-                    var images = report.Materials.Where(item => item.ContentType == "image/png").ToArray();
-                    if (images.Sum(x => (long)x.Size) <= 16 * 1024 * 1024)
-                    {
-                        foreach (var item in images)
-                        {
-                            var bytes = await Investigations.MaterialBytes(db, secrets, id, item.Id);
-                            previews[item.Id] = "data:image/png;base64," + Convert.ToBase64String(bytes);
-                        }
-                    }
+                    var previews = await Previews(db, secrets, report);
                     result = await LocalTools.Run("weasyprint", ["-", "-"],
-                        Encoding.UTF8.GetBytes(Html(report, previews)), 64 * 1024 * 1024,
+                        Encoding.UTF8.GetBytes(Html(report, selection, previews)), 64 * 1024 * 1024,
                         TimeSpan.FromSeconds(45), http.RequestAborted);
                     media = "application/pdf";
                 }
@@ -70,7 +65,7 @@ internal static class Reports
                 using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
                 {
                     var manifest = new List<object>();
-                    PutWithHash(zip, manifest, "report.html", Encoding.UTF8.GetBytes(Html(report, localFiles: true)));
+                    PutWithHash(zip, manifest, "report.html", Encoding.UTF8.GetBytes(Html(report, selection, localFiles: true)));
                     PutWithHash(zip, manifest, "events.csv", Csv(report.Events));
                     PutWithHash(zip, manifest, "case.json", JsonSerializer.SerializeToUtf8Bytes(report, JsonSerializerOptions.Web));
                     foreach (var item in report.Materials)
@@ -87,7 +82,7 @@ internal static class Reports
             }
             default:
                 media = "text/html; charset=utf-8";
-                result = Encoding.UTF8.GetBytes(Html(report));
+                result = Encoding.UTF8.GetBytes(Html(report, selection, await Previews(db, secrets, report)));
                 break;
         }
         await Store.Audit(db, Accounts.Actor(http), "export_case", $"{id}:{type}");
@@ -95,9 +90,26 @@ internal static class Reports
         return Results.File(result, media, name);
     }
 
+    private static async Task<Dictionary<Guid, string>> Previews(Npgsql.NpgsqlConnection db, Secrets secrets,
+        Investigations.CaseDetail report)
+    {
+        var previews = new Dictionary<Guid, string>();
+        var images = report.Materials.Where(item => item.ContentType == "image/png").ToArray();
+        if (images.Sum(item => (long)item.Size) <= 16 * 1024 * 1024)
+        {
+            foreach (var item in images)
+            {
+                var bytes = await Investigations.MaterialBytes(db, secrets, report.Id, item.Id);
+                previews[item.Id] = "data:image/png;base64," + Convert.ToBase64String(bytes);
+            }
+        }
+        return previews;
+    }
+
     private static string[] Values(Devices.AuditEvent item) =>
-        [item.Id.ToString(), Stamp(item.OccurredAt), Stamp(item.ReceivedAt), item.Hostname, item.Account ?? "",
-         item.Session ?? "", item.Category, item.Source, item.Action, item.Result ?? ""];
+        [item.Id.ToString(), Stamp(item.OccurredAt), Stamp(item.ReceivedAt), item.EventHostname ?? "—", item.Account ?? "",
+         item.Session ?? "", item.Category, item.Source, item.Action, item.Result ?? "", item.DeliveryHostname,
+         item.ConfiguredAccount ?? ""];
 
     private static byte[] Csv(IReadOnlyList<Devices.AuditEvent> events)
     {
@@ -121,7 +133,8 @@ internal static class Reports
 
     private static string Stamp(DateTime date) => date.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss.fff'Z'",
         CultureInfo.InvariantCulture);
-    private static string Html(Investigations.CaseDetail report, Dictionary<Guid, string>? previews = null,
+    private static string Html(Investigations.CaseDetail report, ReportSelection selection,
+        Dictionary<Guid, string>? previews = null,
         bool localFiles = false)
     {
         static string E(string value) => WebUtility.HtmlEncode(value);
@@ -130,10 +143,14 @@ internal static class Reports
             <style>
             @page {size:A4 landscape;margin:16mm}
             body{font-family:"DejaVu Sans",sans-serif;font-size:10pt;color:#17233a;max-width:1220px;margin:2em auto}
-            table{width:100%;border-collapse:collapse;font-size:8pt}
+            table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:8pt}
             td,th{padding:.35rem;border-bottom:1px solid #d5dce5;vertical-align:top;overflow-wrap:anywhere}
-            th{text-align:left;background:#e8eef5}dd,p{white-space:pre-wrap}code{overflow-wrap:anywhere}
-            img{display:block;max-width:80%;max-height:150mm;margin:1em 0}
+            th{text-align:left;background:#e8eef5}
+            tr,figure{break-inside:avoid}h2,h3{break-after:avoid}
+            dd,p{white-space:pre-wrap;overflow-wrap:anywhere}
+            code{overflow-wrap:anywhere}
+            .record-id{font-size:7pt}
+            figure{margin:.75em 0}img{display:block;max-width:95%;max-height:135mm;margin:.5em 0}
             </style></head><body>
             """);
         html.Append("<h1>").Append(E(report.Title)).Append("</h1><p>DLPsimple · ")
@@ -143,38 +160,100 @@ internal static class Reports
             .Append("</dd><dt>Обстоятельства</dt><dd>").Append(E(report.Description))
             .Append("</dd><dt>Источники</dt><dd>")
             .Append(E(string.Join(", ", report.Events.Select(e => e.Source).Distinct())))
-            .Append("</dd></dl><h2>Значимые события</h2><table><thead><tr>");
-        foreach (var col in Columns) html.Append("<th>").Append(E(col)).Append("</th>");
-        html.Append("</tr></thead><tbody>");
-        foreach (var evt in report.Events)
+            .Append("</dd></dl>");
+        if (selection.Sections.Contains("summary"))
         {
-            html.Append("<tr>");
-            foreach (var cell in Values(evt)) html.Append("<td>").Append(E(cell)).Append("</td>");
-            html.Append("</tr>");
+            html.Append("<h2>Сводка зарегистрированных событий</h2><p>Записей за выбранный период: ")
+                .Append(report.Events.Count).Append(".</p>");
+            if (report.Events.Count != 0)
+            {
+                html.Append("<table><thead><tr><th>Категория</th><th>Число записей</th></tr></thead><tbody>");
+                foreach (var group in report.Events.GroupBy(item => item.Category).OrderByDescending(group => group.Count())
+                    .ThenBy(group => group.Key, StringComparer.Ordinal))
+                    html.Append("<tr><td>").Append(E(Category(group.Key))).Append("</td><td>")
+                        .Append(group.Count()).Append("</td></tr>");
+                html.Append("</tbody></table>");
+            }
         }
-        html.Append("</tbody></table><h2>Заметки</h2>");
-        foreach (var item in report.Comments)
+        if (selection.Sections.Contains("security"))
+            EventRows("События безопасности и административные операции",
+                report.Events.Where(item => item.Category is "administration" or "powershell" or "security" or "directory"));
+        if (selection.Sections.Contains("timeline"))
+            EventRows("Хронология", report.Events);
+        if (selection.Sections.Contains("notes"))
         {
-            var label = item.Kind switch { "fact" => "Факт", "analysis" => "Вывод аналитика", _ => "Предположение" };
-            html.Append("<h3>").Append(label).Append(" · ").Append(E(item.Author)).Append(" · ")
-                .Append(Stamp(item.CreatedAt)).Append("</h3><p>").Append(E(item.Text)).Append("</p>");
+            html.Append("<h2>Заметки</h2>");
+            foreach (var item in report.Comments)
+            {
+                var label = item.Kind switch { "fact" => "Факт", "analysis" => "Вывод аналитика", _ => "Предположение" };
+                html.Append("<h3>").Append(label).Append(" · ").Append(E(item.Author)).Append(" · ")
+                    .Append(Stamp(item.CreatedAt)).Append("</h3><p>").Append(E(item.Text)).Append("</p>");
+            }
         }
-        html.Append("<h2>Материалы</h2>");
-        foreach (var item in report.Materials)
+        if (selection.Sections.Contains("materials") && selection.Materials != "none")
         {
-            html.Append("<p>").Append(E(item.Name)).Append(" · ").Append(item.Id)
-                .Append(" · SHA-256 <code>").Append(item.Sha256).Append("</code></p>");
-            if (previews?.TryGetValue(item.Id, out var src) == true)
-                html.Append("<img alt=\"").Append(E(item.Name)).Append("\" src=\"").Append(src).Append("\">");
-            if (localFiles)
-                html.Append("<a href=\"materials/").Append(item.Id).Append(Investigations.MaterialExtension(item.ContentType)).Append("\">Оригинал</a>");
+            html.Append("<h2>Подтверждающие материалы</h2>");
+            if (report.Materials.Count == 0) html.Append("<p>В выбранном составе материалов нет.</p>");
+            if (previews is { Count: 0 } && report.Materials.Any(item => item.ContentType == "image/png"))
+                html.Append("<p>Превью опущены: суммарный объём PNG превышает 16 МиБ. Оригиналы доступны участникам дела.</p>");
+            foreach (var item in report.Materials)
+            {
+                var asset = $"materials/{item.Id}{Investigations.MaterialExtension(item.ContentType)}";
+                html.Append("<figure><figcaption>").Append(E(item.Name)).Append(" · ").Append(item.Id)
+                    .Append(" · SHA-256 <code>").Append(item.Sha256).Append("</code>");
+                if (item.EventId is { } eventId) html.Append("<br>Запись аудита: ").Append(eventId);
+                html.Append("</figcaption>");
+                if (previews?.TryGetValue(item.Id, out var src) == true)
+                    html.Append("<img alt=\"").Append(E(item.Name)).Append("\" src=\"").Append(src).Append("\">");
+                if (localFiles)
+                {
+                    if (item.ContentType == "image/png")
+                        html.Append("<img alt=\"").Append(E(item.Name)).Append("\" src=\"").Append(asset).Append("\">");
+                    html.Append("<a href=\"").Append(asset).Append("\">Оригинал</a>");
+                }
+                html.Append("</figure>");
+            }
         }
         html.Append("<h2>Выводы</h2><p>").Append(E(report.Findings))
-            .Append("</p><h2>Ограничения</h2><p>Хронология содержит события, добавленные к делу. ")
+            .Append("</p><h2>Ограничения источников и пробелы</h2><p>")
+            .Append(E(string.IsNullOrWhiteSpace(report.Limitations) ? "Ограничения источников отдельно не зафиксированы." : report.Limitations))
+            .Append("</p><p>Хронология содержит события, добавленные к делу. ")
             .Append("Наличие записи подтверждает сведения, полученные от указанного источника. ")
             .Append("Проверяйте результат операции и принадлежность сеанса по первичным материалам.</p></body></html>");
         return html.ToString();
+
+        void EventRows(string title, IEnumerable<Devices.AuditEvent> events)
+        {
+            html.Append("<h2>").Append(title).Append("</h2><table><thead><tr>");
+            foreach (var col in Columns.Skip(1)) html.Append("<th scope=\"col\">").Append(E(col)).Append("</th>");
+            html.Append("</tr></thead><tbody>");
+            foreach (var evt in events)
+            {
+                var cells = Values(evt);
+                html.Append("<tr><td>").Append(E(cells[1])).Append("<br><span class=\"record-id\">")
+                    .Append(E(cells[0])).Append("</span></td>");
+                foreach (var cell in cells.Skip(2)) html.Append("<td>").Append(E(cell)).Append("</td>");
+                html.Append("</tr>");
+            }
+            html.Append("</tbody></table>");
+        }
     }
+
+    private static string Category(string value) => value switch
+    {
+        "administration" => "Администрирование",
+        "application" => "Приложения",
+        "browser" => "Браузер",
+        "corporate" => "Корпоративные приложения",
+        "diagnostic" => "Диагностика",
+        "directory" => "Каталог",
+        "powershell" => "PowerShell",
+        "process" => "Процессы",
+        "security" => "Безопасность",
+        "session" => "Сеансы Windows",
+        "test-screenshot" => "Тестовые снимки",
+        _ => value,
+    };
 
     private static byte[] Spreadsheet(Investigations.CaseDetail report)
     {

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Npgsql;
 
 internal static partial class Devices
@@ -13,16 +14,30 @@ internal static partial class Devices
         END
         """;
 
+    private static string? EventHostname(string sourceKind, string deliveryHostname, JsonElement context)
+    {
+        if (sourceKind == "windows")
+            return deliveryHostname;
+        if (sourceKind == "wef" && context.ValueKind == JsonValueKind.Object &&
+            context.TryGetProperty("originHost", out var origin) && origin.ValueKind == JsonValueKind.String &&
+            origin.GetString() is { Length: > 0 and <= 240 } computer && Uri.CheckHostName(computer) == UriHostNameType.Dns)
+            return computer;
+        return null;
+    }
+
     private const string TimelineWhere = $$"""
         WHERE e.occurred_at >= $1 AND e.occurred_at <= $2 AND ($3='' OR e.category=$3)
           AND ($4='00000000-0000-0000-0000-000000000000'::uuid OR e.device_id=$4)
           AND ($5='' OR (e.action || ' ' || coalesce(e.result,'')) ILIKE $5)
-          AND ($6='' OR lower(e.account)=lower($6))
+          AND ($6='' OR d.source_kind<>'browser' AND lower(e.account)=lower($6))
           AND ($7='' OR {{TimelineOrigin}}=$7)
           AND ($8='00000000-0000-0000-0000-000000000000'::uuid OR EXISTS(
               SELECT 1 FROM case_events l WHERE l.case_id=$8 AND l.event_id=e.id))
           AND ($9='' OR EXISTS(
               SELECT 1 FROM materials m WHERE m.case_id=$8 AND m.event_id=e.id AND m.content_type=$9))
+          AND ($10='00000000-0000-0000-0000-000000000000'::uuid OR e.subject_device_id=$10
+               OR (d.source_kind='windows' AND e.device_id=$10))
+          AND ($11='' OR lower(e.configured_account)=lower($11))
         """;
 
     private static async Task<IResult> SearchSubjects(HttpContext http, Store store, string? q,
@@ -38,11 +53,13 @@ internal static partial class Devices
             FROM (
                 SELECT d.id,d.hostname,d.source_kind,last_event.occurred_at FROM devices d
                 CROSS JOIN LATERAL (
-                    SELECT e.occurred_at FROM events e WHERE e.device_id=d.id
-                      AND e.occurred_at >= $1 AND e.occurred_at <= $2
-                    ORDER BY e.occurred_at DESC LIMIT 1
+                    SELECT greatest(
+                        (SELECT max(e.occurred_at) FROM events e WHERE e.device_id=d.id
+                            AND e.occurred_at >= $1 AND e.occurred_at <= $2),
+                        (SELECT max(e.occurred_at) FROM events e WHERE d.source_kind='windows' AND e.subject_device_id=d.id
+                            AND e.occurred_at >= $1 AND e.occurred_at <= $2)) occurred_at
                 ) last_event
-                WHERE lower(d.hostname) LIKE lower($3)
+                WHERE lower(d.hostname) LIKE lower($3) AND last_event.occurred_at IS NOT NULL
                 ORDER BY last_event.occurred_at DESC,d.id LIMIT $4
             ) matches
             """, start, end, prefix, count);
@@ -52,39 +69,54 @@ internal static partial class Devices
             FROM (
                 SELECT * FROM (
                     SELECT DISTINCT ON (lower(account)) account,occurred_at,id FROM events
-                    WHERE lower(account) LIKE lower($3) AND occurred_at >= $1 AND occurred_at <= $2
+                    WHERE category<>'browser' AND lower(account) LIKE lower($3) AND occurred_at >= $1 AND occurred_at <= $2
                     ORDER BY lower(account),occurred_at DESC,id
                 ) latest
                 ORDER BY occurred_at DESC,id LIMIT $4
             ) matches
             """, start, end, prefix, count);
+        var configuredAccounts = await Store.Json(db, """
+            SELECT coalesce(jsonb_agg(jsonb_build_object('configuredAccount',configured_account,'lastSeenAt',occurred_at)
+                       ORDER BY occurred_at DESC,id),'[]')::text
+            FROM (
+                SELECT * FROM (
+                    SELECT DISTINCT ON (lower(configured_account)) configured_account,occurred_at,id FROM events
+                    WHERE configured_account IS NOT NULL AND lower(configured_account) LIKE lower($3)
+                      AND occurred_at >= $1 AND occurred_at <= $2
+                    ORDER BY lower(configured_account),occurred_at DESC,id
+                ) latest
+                ORDER BY occurred_at DESC,id LIMIT $4
+            ) matches
+            """, start, end, prefix, count);
         await Store.Audit(db, Accounts.Actor(http), "search_timeline_subjects", "events");
-        return Results.Ok(new { devices, accounts });
+        return configuredAccounts.GetArrayLength() > 0 ? Results.Ok(new { devices, accounts, configuredAccounts }) :
+            Results.Ok(new { devices, accounts });
     }
 
     private static async Task<IResult> Timeline(HttpContext http, Store store, Secrets secrets, DateTimeOffset? from,
         DateTimeOffset? to, string? category, Guid? deviceId, string? q, string? account, int? limit,
-        string? origin, Guid? caseId, string? material, Guid? before)
+        string? origin, Guid? caseId, string? material, Guid? before, Guid? subjectDeviceId, string? configuredAccount)
     {
-        var (filters, mediaType) = TimelineFilters(from, to, category, deviceId, q, account, origin, caseId, material);
+        var (filters, mediaType) = TimelineFilters(from, to, category, deviceId, q, account, origin, caseId, material,
+            subjectDeviceId, configuredAccount);
         var count = Math.Clamp(limit ?? 200, 1, 1000);
         await using var db = await store.Open();
         await using var access = caseId is null ? null : await db.BeginTransactionAsync(http.RequestAborted);
         if (caseId is Guid caseKey)
             await Investigations.RequireAccess(db, caseKey, Accounts.UserId(http));
 
-        var tail = TimelineWhere + "\nORDER BY e.occurred_at DESC,e.id LIMIT $10";
+        var tail = TimelineWhere + "\nORDER BY e.occurred_at DESC,e.id LIMIT $12";
         object?[] values = [.. filters, count];
         if (before is Guid cursor)
         {
             var at = await Store.Scalar<DateTime?>(db, """
                 SELECT e.occurred_at FROM events e JOIN devices d ON d.id=e.device_id
-                """ + "\n" + TimelineWhere + "\nAND e.id=$10", [.. filters, cursor]);
+                """ + "\n" + TimelineWhere + "\nAND e.id=$12", [.. filters, cursor]);
             if (at is null)
                 throw new RequestError("Событие для продолжения хронологии не найдено в выбранном срезе.", 404);
             tail = TimelineWhere + "\n" + """
-                AND e.occurred_at <= $10 AND (e.occurred_at < $10 OR e.id > $11)
-                ORDER BY e.occurred_at DESC,e.id LIMIT $12
+                AND e.occurred_at <= $12 AND (e.occurred_at < $12 OR e.id > $13)
+                ORDER BY e.occurred_at DESC,e.id LIMIT $14
                 """;
             values = [.. filters, at.Value, cursor, count];
         }
@@ -92,16 +124,18 @@ internal static partial class Devices
         var events = await ReadEvents(db, secrets, tail, values);
         if (caseId is Guid materialCase && events.Count > 0)
             events = await WithMaterials(db, events, materialCase, mediaType);
-        await Store.Audit(db, Accounts.Actor(http), "view_timeline", caseId?.ToString() ?? deviceId?.ToString() ?? "all");
+        await Store.Audit(db, Accounts.Actor(http), "view_timeline", (caseId ?? deviceId ?? subjectDeviceId)?.ToString() ?? "all");
         if (access is not null)
             await access.CommitAsync(http.RequestAborted);
         return Results.Ok(events);
     }
 
     private static async Task<IResult> Activity(HttpContext http, Store store, DateTimeOffset? from, DateTimeOffset? to,
-        Guid? deviceId, string? account, string? category, string? q, string? origin, Guid? caseId, string? material)
+        Guid? deviceId, string? account, string? category, string? q, string? origin, Guid? caseId, string? material,
+        Guid? subjectDeviceId, string? configuredAccount)
     {
-        var (filters, _) = TimelineFilters(from, to, category, deviceId, q, account, origin, caseId, material);
+        var (filters, _) = TimelineFilters(from, to, category, deviceId, q, account, origin, caseId, material,
+            subjectDeviceId, configuredAccount);
         await using var db = await store.Open();
         await using var access = caseId is null ? null : await db.BeginTransactionAsync(http.RequestAborted);
         if (caseId is Guid caseKey)
@@ -114,14 +148,15 @@ internal static partial class Devices
               {{TimelineWhere}}
               GROUP BY (e.occurred_at AT TIME ZONE 'UTC')::date,e.category) x
             """, filters);
-        await Store.Audit(db, Accounts.Actor(http), "view_activity", caseId?.ToString() ?? deviceId?.ToString() ?? "all");
+        await Store.Audit(db, Accounts.Actor(http), "view_activity", (caseId ?? deviceId ?? subjectDeviceId)?.ToString() ?? "all");
         if (access is not null)
             await access.CommitAsync(http.RequestAborted);
         return Results.Ok(data);
     }
 
     private static (object?[] Values, string MediaType) TimelineFilters(DateTimeOffset? from, DateTimeOffset? to,
-        string? category, Guid? deviceId, string? q, string? account, string? origin, Guid? caseId, string? material)
+        string? category, Guid? deviceId, string? q, string? account, string? origin, Guid? caseId, string? material,
+        Guid? subjectDeviceId, string? configuredAccount)
     {
         var (start, end) = Period(from, to);
         var search = Store.Require(q, "Поиск", 120, 0);
@@ -129,8 +164,9 @@ internal static partial class Devices
             search = "%" + EscapeLike(search) + "%";
         var categoryFilter = string.IsNullOrEmpty(category) ? "" : Store.EnumValue(category, "Категория", Categories);
         var accountFilter = Store.Require(account, "Учётная запись", 160, 0);
+        var configuredFilter = Store.Require(configuredAccount, "Назначенная учётная запись", 160, 0);
         var originFilter = string.IsNullOrEmpty(origin) ? "" : Store.EnumValue(origin, "Источник хронологии",
-            "browser", "windows-security", "powershell", "wef", "windows", "directory", "corporate", "security");
+            "browser", "windows-security", "powershell", "wef", "windows", "directory", "corporate", "security", "exchange");
         var mediaType = material switch
         {
             null or "" => "",
@@ -142,7 +178,7 @@ internal static partial class Devices
         if (mediaType.Length > 0 && caseId is null)
             throw new RequestError("Для поиска связанных материалов выберите расследование.");
         return ([start, end, categoryFilter, deviceId ?? Guid.Empty, search, accountFilter,
-            originFilter, caseId ?? Guid.Empty, mediaType], mediaType);
+            originFilter, caseId ?? Guid.Empty, mediaType, subjectDeviceId ?? Guid.Empty, configuredFilter], mediaType);
     }
 
     private static string EscapeLike(string value) => value.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_");

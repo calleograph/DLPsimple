@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace DLPsimple.Client;
 
@@ -10,6 +11,7 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
     private readonly int sessionId;
     private readonly bool registered;
     private string? foreground;
+    private string? foregroundTitle;
     private long focusSince;
     private bool? idle;
     private bool unavailable;
@@ -50,23 +52,25 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
         if (!policy.Allows("application"))
         {
             foreground = null;
+            foregroundTitle = null;
             return;
         }
 
         if (!policy.AllowsApplication(foreground))
             foreground = null;
+        if (policy.ApprovedWindowTitle(foreground, foregroundTitle) is null)
+            foregroundTitle = null;
 
-        var current = ForegroundApplication();
-        if (!policy.AllowsApplication(current))
-            current = null;
-        if (foreground == current)
+        var (current, caption) = ForegroundApplication(policy);
+        if (foreground == current && foregroundTitle == caption)
             return;
 
         FocusEnd();
         foreground = current;
+        foregroundTitle = caption;
         focusSince = Stopwatch.GetTimestamp();
         if (current is not null)
-            publish("application", "windows-session", "foreground-entered", new() { ["application"] = current });
+            publish("application", "windows-session", "foreground-entered", Context(current, caption));
     }
 
     private void FocusEnd()
@@ -74,13 +78,19 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
         if (foreground is not null)
         {
             var seconds = (long)Stopwatch.GetElapsedTime(focusSince).TotalSeconds;
-            publish("application", "windows-session", "foreground-left", new()
-            {
-                ["application"] = foreground,
-                ["seconds"] = seconds.ToString(CultureInfo.InvariantCulture)
-            });
+            var context = Context(foreground, foregroundTitle);
+            context["seconds"] = seconds.ToString(CultureInfo.InvariantCulture);
+            publish("application", "windows-session", "foreground-left", context);
             foreground = null;
+            foregroundTitle = null;
         }
+    }
+
+    private static Dictionary<string, string> Context(string application, string? title)
+    {
+        var result = new Dictionary<string, string> { ["application"] = application };
+        if (title is not null) result["windowTitle"] = title;
+        return result;
     }
 
     protected override void WndProc(ref Message message)
@@ -115,24 +125,29 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
         base.WndProc(ref message);
     }
 
-    private static string? ForegroundApplication()
+    private static (string? Application, string? Caption) ForegroundApplication(ClientPolicy policy)
     {
         var foregroundWindow = GetForegroundWindow();
         if (foregroundWindow == IntPtr.Zero)
-            return null;
+            return default;
 
         _ = GetWindowThreadProcessId(foregroundWindow, out var processId);
         if (processId == 0)
-            return null;
+            return default;
 
         try
         {
             using var process = Process.GetProcessById((int)processId);
-            return WindowsEvents.ApplicationName(process.ProcessName + ".exe");
+            var app = WindowsEvents.ApplicationName(process.ProcessName + ".exe");
+            if (app is null || !policy.AllowsApplication(app)) return default;
+            if (!policy.HasWindowTitles(app)) return (app, null);
+            var buffer = new StringBuilder(162);
+            var count = GetWindowText(foregroundWindow, buffer, buffer.Capacity);
+            return (app, count is > 0 and <= 160 ? policy.ApprovedWindowTitle(app, buffer.ToString()) : null);
         }
         catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            return null;
+            return default;
         }
     }
 
@@ -156,6 +171,9 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
 
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder text, int maxCount);
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);

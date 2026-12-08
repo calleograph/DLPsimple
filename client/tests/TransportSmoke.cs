@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Diagnostics.Eventing.Reader;
 using System.Globalization;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -23,7 +24,7 @@ internal static class TransportSmoke
 
     private sealed record EventBatch(ClientEvent[] Events);
 
-    public static async Task RunAsync(string executable, bool auditProcess)
+    public static async Task RunAsync(string executable, bool auditProcess, bool auditAdministration)
     {
         if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
             Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
@@ -45,6 +46,7 @@ internal static class TransportSmoke
         var probePid = 0;
         var processStarted = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
         var processExited = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var administrative = auditAdministration ? new AdministrativeAuditSmoke() : null;
 
         var (serverCertificate, publicCa) = CreateCertificates();
         using var certificate = serverCertificate;
@@ -55,6 +57,7 @@ internal static class TransportSmoke
         var enrolled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var configured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var heartbeat = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hardware = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var unexpectedUpload = 0;
         var enrollmentRequests = 0;
         var builder = WebApplication.CreateSlimBuilder();
@@ -89,8 +92,8 @@ internal static class TransportSmoke
             return Results.Ok(new
             {
                 version,
-                enabled = auditProcess,
-                categories = auditProcess ? new[] { "process" } : [],
+                enabled = auditProcess || auditAdministration,
+                categories = auditProcess ? new[] { "process" } : auditAdministration ? ["administration", "powershell", "hardware-inventory"] : [],
                 applications = auditProcess ? new[] { probeName } : []
             });
         });
@@ -107,7 +110,7 @@ internal static class TransportSmoke
         });
         api.MapPost("/api/v1/device/events", (HttpContext http, EventBatch batch) =>
         {
-            if (!auditProcess || http.Request.Headers.Authorization != $"Bearer {deviceToken}")
+            if ((!auditProcess && !auditAdministration) || http.Request.Headers.Authorization != $"Bearer {deviceToken}")
             {
                 Interlocked.Increment(ref unexpectedUpload);
                 return Results.BadRequest();
@@ -115,6 +118,13 @@ internal static class TransportSmoke
 
             foreach (var entry in batch.Events)
             {
+                if (administrative is not null)
+                {
+                    if (administrative.Receive(entry))
+                        continue;
+                    Interlocked.Increment(ref unexpectedUpload);
+                    return Results.BadRequest();
+                }
                 var fields = entry.Context;
                 var starting = entry.Action == "process-started";
                 var eventId = starting ? 4688 : 4689;
@@ -135,6 +145,24 @@ internal static class TransportSmoke
                 (starting ? processStarted : processExited).TrySetResult(recordId);
             }
             return Results.Ok(new { accepted = batch.Events.Length, discarded = 0, duplicates = 0 });
+        });
+        api.MapPost("/api/v1/device/hardware-inventory", (HttpContext http, JsonElement snapshot) =>
+        {
+            if (!auditAdministration || http.Request.Headers.Authorization != $"Bearer {deviceToken}" ||
+                snapshot.ValueKind != JsonValueKind.Object || snapshot.EnumerateObject().Count() != 5 ||
+                !snapshot.TryGetProperty("snapshotId", out var snapshotId) || !snapshotId.TryGetGuid(out var guid) || guid == Guid.Empty ||
+                !snapshot.TryGetProperty("collectedAt", out var collectedAt) || !collectedAt.TryGetDateTimeOffset(out _) ||
+                !snapshot.TryGetProperty("architecture", out var architecture) ||
+                architecture.GetString() != RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant() ||
+                !snapshot.TryGetProperty("logicalCpuCount", out var processors) || !processors.TryGetInt32(out var count) || count < 1 ||
+                !snapshot.TryGetProperty("memoryBytes", out var memory) || !memory.TryGetInt64(out var bytes) || bytes < 1024 * 1024)
+            {
+                Interlocked.Increment(ref unexpectedUpload);
+                return Results.BadRequest();
+            }
+
+            hardware.TrySetResult();
+            return Results.Ok(new { accepted = true, duplicate = false });
         });
 
         await api.StartAsync();
@@ -201,6 +229,15 @@ internal static class TransportSmoke
                     VerifySecurityRecord(evidence[0], 4688, probeName);
                     VerifySecurityRecord(evidence[1], 4689, probeName);
                     Console.WriteLine($"DLPsimple installed EXE: native Security 4688/4689 received for the synthetic process. Records: {evidence[0]}, {evidence[1]}.");
+                }
+                else if (administrative is not null)
+                {
+                    if (!hardware.Task.IsCompletedSuccessfully)
+                        throw new InvalidOperationException("The installed agent did not deliver the authorized native hardware snapshot.");
+                    await administrative.VerifyAsync(exited);
+                    if (running.HasExited || Volatile.Read(ref unexpectedUpload) != 0)
+                        throw new InvalidOperationException("The installed client failed or exceeded its administrative event allowlist.");
+                    Console.WriteLine("Installed EXE delivered OS architecture, active logical processor count and physical memory only.");
                 }
                 else
                 {

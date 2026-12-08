@@ -12,6 +12,7 @@ import mimetypes
 import pathlib
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -52,7 +53,7 @@ class Api:
         self.temp = pathlib.Path(temporary)
 
     def call(self, method, path, *, status=200, data=None, actor=None, key=None, upload=None,
-             binary=False, csrf=True):
+             binary=False, csrf=True, raw=None, headers=None):
         cfg = self.config
         command = ["curl", "--silent", "--show-error", "--max-time", "75", "--noproxy", "*",
                    "--request", method, "--write-out", "\n%{http_code}", "--cacert", cfg.ca]
@@ -67,13 +68,17 @@ class Api:
             command += ["--header", f"Authorization: Bearer {key}"]
         if data is not None:
             command += ["--header", "Content-Type: application/json", "--data-binary", "@-"]
+        if raw is not None:
+            command += ["--data-binary", "@-"]
+        for header, value in (headers or {}).items():
+            command += ["--header", f"{header}: {value}"]
         if upload:
             file, linked = upload
             media = mimetypes.guess_type(file)[0] or "application/octet-stream"
             command += ["--form", f"file=@{file};type={media}", "--form", f"eventId={linked}"]
         target = cfg.origin.rstrip("/") + (path if path == "/healthz" else "/api/v1" + path)
         command.append(target)
-        request = json.dumps(data).encode() if data is not None else None
+        request = json.dumps(data).encode() if data is not None else raw
         raw = subprocess.run(command, input=request, capture_output=True, check=True).stdout
         body, _, code_line = raw.rpartition(b"\n")
         expect(code_line == str(status).encode(), f"{method} {path}: HTTP {code_line!r}, expected {status}")
@@ -160,6 +165,286 @@ def verify_timeline(call, device_id, device_key, item, portal_event, now):
            "activity uses the same device, origin and text search")
 
 
+def verify_wef_identity(call, item, directory):
+    collector = "wef-delivery"
+    computer = "pc-wef01"
+    case = call("POST", "/cases", actor="owner", status=201,
+                data=dict(title="WEF report fixture", description="Event and delivery identities",
+                          basis="Synthetic test", severity="low"))
+    path = "/cases/" + case["id"]
+    fixtures = (
+        ("wef", collector, "powershell", "windows-powershell", [computer, None, "https://bad.example"]),
+        ("browser", "browser-delivery", "browser", "wef-forwarded", ["forged-browser-host"]),
+    )
+    expected = {}
+    for kind, delivery, category, source, hosts in fixtures:
+        registered = call("POST", "/sources", actor="owner", data={"name": delivery, "kind": kind})
+        device_id = registered["deviceId"]
+        call("PATCH", "/devices/" + device_id + "/group", actor="owner", status=204,
+             data={"group": "timeline-collectors"})
+        events = [dict(item, id=str(uuid.uuid4()), category=category, source=source, account=None,
+                       context={} if hostname is None else {"originHost": hostname}) for hostname in hosts]
+        ingested = call("POST", "/device/events", key=registered["deviceToken"], data={"events": events})
+        expect(ingested["accepted"] == len(events), "WEF identity fixtures accepted")
+        timeline = {row["id"]: row for row in call("GET", params("/events", deviceId=device_id), actor="analyst")}
+        for event, hostname in zip(events, hosts):
+            recorded = hostname if kind == "wef" and hostname == computer else None
+            loaded = timeline[event["id"]]
+            expect(loaded["hostname"] == delivery and loaded["deliveryHostname"] == delivery and
+                   loaded["deviceId"] == device_id and loaded["eventHostname"] == recorded,
+                   "only registered WEF provenance resolves a forwarded event hostname")
+            expected[event["id"]] = (recorded, delivery)
+            call("POST", path + "/events", actor="owner", status=204, data={"eventId": event["id"]})
+
+    def check_csv(raw):
+        rows = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+        found = {row["Идентификатор"]: (row["Компьютер события"], row["Источник доставки"]) for row in rows}
+        expect(found == {event: (hostname or "—", delivery) for event, (hostname, delivery) in expected.items()},
+               "CSV separates the event computer from its delivery source")
+
+    report = path + "/report?format="
+    check_csv(call("GET", report + "csv", actor="owner", binary=True))
+    html = call("GET", report + "html", actor="owner", binary=True).decode()
+    expect(f"<td>{computer}</td>" in html and f"<td>{collector}</td>" in html and
+           "forged-browser-host" not in html, "HTML reports carry verified event and delivery names")
+    with zipfile.ZipFile(io.BytesIO(call("GET", report + "xlsx", actor="owner", binary=True))) as sheet:
+        cells = sheet.read("xl/worksheets/events.xml").decode()
+        expect(f"<t>{computer}</t>" in cells and f"<t>{collector}</t>" in cells and "forged-browser-host" not in cells,
+               "spreadsheet reports carry verified event and delivery names")
+    with zipfile.ZipFile(io.BytesIO(call("GET", report + "zip", actor="owner", binary=True))) as bundle:
+        check_csv(bundle.read("events.csv"))
+        json_events = json.loads(bundle.read("case.json"))["events"]
+        expect({row["id"]: (row["eventHostname"], row["deliveryHostname"]) for row in json_events} == expected,
+               "ZIP case metadata preserves both identities")
+    pdf = pathlib.Path(directory) / "wef-identities.pdf"
+    pdf.write_bytes(call("GET", report + "pdf", actor="owner", binary=True))
+    text = call("POST", path + "/materials", actor="owner", status=201, upload=(pdf, ""))["ocrText"]
+    expect(computer in text and collector in text and "forged-browser-host" not in text,
+           "PDF reports render both identities readably")
+
+
+def verify_windows_operations(call, device_id, key, item):
+    actor = "S-1-5-21-1-2-3-1000"
+    block, runspace = str(uuid.uuid4()), str(uuid.uuid4())
+    powershell = dict(item, id=str(uuid.uuid4()), category="powershell", source="windows-powershell",
+                      account=actor, session=None, action="script-invocation-ended", result="completed",
+                      context={"eventId": "4106", "recordId": "17", "scriptBlockId": block, "runspaceId": runspace,
+                               "reason": "SYNTHETIC_IGNORED_FIELD", "commandText": "SYNTHETIC_COMMAND"})
+    membership = dict(item, id=str(uuid.uuid4()), category="administration", source="windows-security",
+                      account=actor, session="0x1f", action="group-member-removed", result="success",
+                      context={"eventId": "4733", "recordId": "23", "groupSid": "S-1-5-21-1-2-3-1001",
+                               "memberSid": "S-1-5-21-1-2-3-1002", "actionId": "SYNTHETIC_IGNORED_FIELD"})
+    invalid_runspace = dict(powershell, id=str(uuid.uuid4()), context=dict(powershell["context"], runspaceId="synthetic text"))
+    false_success = dict(powershell, id=str(uuid.uuid4()), result="success")
+    invalid_sid = dict(membership, id=str(uuid.uuid4()), context=dict(membership["context"], memberSid="synthetic text"))
+    response = call("POST", "/device/events", key=key,
+                    data={"events": [powershell, membership, invalid_runspace, false_success, invalid_sid]})
+    expect(response == {"accepted": 2, "discarded": 3, "duplicates": 0}, "typed Windows outcome and identifier validation")
+    rows = call("GET", params("/events", deviceId=device_id, account=actor), actor="analyst")
+    expect({row["id"]: row["context"] for row in rows} == {
+        powershell["id"]: {"eventId": "4106", "recordId": "17", "scriptBlockId": block, "runspaceId": runspace},
+        membership["id"]: {"eventId": "4733", "recordId": "23",
+                           "groupSid": "S-1-5-21-1-2-3-1001", "memberSid": "S-1-5-21-1-2-3-1002"},
+    }, "analyst timeline returns only the native event allowlist")
+
+
+def verify_browser_binding(call):
+    def station(hostname):
+        token = call("POST", "/enrollment-tokens", actor="admin", data={"minutes": 5})["token"]
+        return call("POST", "/enroll", data=dict(token=token, hostname=hostname, os="Windows test",
+                                                version="0.2.0"))["deviceId"]
+
+    first = station("browser-subject-a")
+    second = station("browser-subject-b")
+    browser = call("POST", "/sources", actor="admin", data={"name": "Managed browser binding test", "kind": "browser"})
+    source_id = browser["deviceId"]
+    token = browser["deviceToken"]
+    binding = "/sources/" + source_id + "/browser-binding"
+    call("PATCH", "/devices/" + source_id + "/group", actor="admin", status=204, data={"group": "timeline-collectors"})
+    before_binding = dt.datetime.now(dt.timezone.utc).isoformat()
+
+    def observe(when=None, event_id=None):
+        event = dict(id=event_id or str(uuid.uuid4()), occurredAt=when or dt.datetime.now(dt.timezone.utc).isoformat(),
+                     category="browser", source="managed-browser", action="active-domain", result="observed",
+                     account="client-claimed-logon", session="client-claimed-session", subjectDeviceId=second,
+                     configuredAccount="client-claimed-assignment", context={"domain": "support.example.test"})
+        response = call("POST", "/device/events", key=token, data={"events": [event]})
+        expect(response["duplicates" if event_id else "accepted"] == 1, "browser event fixture stored or deduplicated")
+        return event["id"]
+
+    def assignment():
+        sources = call("GET", "/sources", actor="admin")
+        return next(row for row in sources if row["id"] == source_id).get("browserBinding")
+
+    old_event = observe(before_binding)
+    configured = "TEST\\Browser.Assigned"
+    data = {"deviceId": first, "configuredAccount": configured}
+    call("PUT", binding, actor="analyst", status=403, data=data)
+    call("PUT", binding, key=token, status=401, data=data)
+    call("PUT", binding, actor="admin", status=404, data={"deviceId": source_id})
+    call("PUT", binding, actor="admin", status=204, data=data)
+    saved = assignment()
+    expect(saved["deviceId"] == first and saved["configuredAccount"] == configured and saved["active"], "managed binding saved")
+    call("PUT", binding, actor="admin", status=204, data=data)
+    expect(assignment() == saved, "repeating the same binding preserves its effective time")
+    arrived_late = observe(before_binding)
+    first_event = observe()
+    observe(event_id=old_event)
+
+    call("PUT", binding, actor="admin", status=204, data={"deviceId": second})
+    second_event = observe()
+    call("POST", "/devices/" + second + "/revoke", actor="admin", status=204)
+    expect(assignment()["active"] is False, "revoked target marked inactive")
+    call("PUT", binding, actor="admin", status=404, data={"deviceId": second})
+    after_revoke = observe()
+    call("DELETE", binding, actor="admin", status=204)
+    expect(assignment() is None, "cleared current binding")
+    after_clear = observe()
+
+    delivered = {row["id"]: row for row in call("GET", params("/events", deviceId=source_id), actor="analyst")}
+    for event_id in (old_event, arrived_late, after_revoke, after_clear):
+        expect(all(delivered[event_id][key] is None for key in ("eventHostname", "subjectDeviceId", "configuredAccount",
+                                                                 "subjectAttribution")), "unbound events stay unbound")
+    expect(all(row["account"] is None and row["session"] is None for row in delivered.values()),
+           "browser-reported account or session never supplies observed identity")
+    one = delivered[first_event]
+    expect(one["deviceId"] == source_id and one["deliveryHostname"] == "Managed browser binding test" and
+           one["subjectDeviceId"] == first and one["eventHostname"] == "browser-subject-a" and
+           one["configuredAccount"] == configured and one["subjectAttribution"] == "configured-browser-binding",
+           "historical browser subject is a distinct, immutable server assignment")
+    expect(delivered[second_event]["subjectDeviceId"] == second and delivered[second_event]["configuredAccount"] is None,
+           "target change and omitted account captured for subsequent event")
+    pc_lookup = call("GET", "/events/subjects?q=browser-subject-a", actor="analyst")
+    expect([row["deviceId"] for row in pc_lookup["devices"]] == [first], "subject search includes browser-only observation")
+    accounts = call("GET", params("/events/subjects", q="test\\browser.ass"), actor="analyst")
+    expect(accounts["accounts"] == [] and [row["configuredAccount"] for row in accounts["configuredAccounts"]] == [configured],
+           "configured account appears in a separate lookup group")
+    expect(call("GET", params("/events", account=configured), actor="analyst") == [], "configured login does not match observed login")
+    filters = dict(subjectDeviceId=first, configuredAccount=configured.lower())
+    expect([row["id"] for row in call("GET", params("/events", **filters), actor="analyst")] == [first_event],
+           "browser appears in exact computer and configured-account slice")
+    counts = call("GET", params("/events/activity", **filters), actor="analyst")
+    expect(len(counts) == 1 and counts[0]["count"] == 1, "activity counts the same subject slice")
+
+    case = call("POST", "/cases", actor="owner", status=201, data=dict(title="Browser binding report",
+                description="Configured subject", basis="Synthetic test", severity="low"))
+    path = "/cases/" + case["id"]
+    call("POST", path + "/events", actor="owner", status=204, data={"eventId": first_event})
+    report = call("GET", path + "/report?format=csv", actor="owner", binary=True).decode("utf-8-sig")
+    row = next(csv.DictReader(io.StringIO(report)))
+    expect(row["Компьютер события"] == "browser-subject-a" and row["Источник доставки"] == "Managed browser binding test" and
+           row["Учётная запись"] == "" and row["Назначенная учётная запись"] == configured,
+           "case report does not present configured attribution as a confirmed logon")
+
+
+def verify_exchange_tracking(call, config, directory, corporate_key):
+    scope = "test-inbox-a"
+    source = call("POST", "/sources", actor="admin",
+                  data={"name": "Synthetic Exchange Server", "kind": "exchange", "exchangeScope": scope})
+    source_id = source["deviceId"]
+    call("PATCH", "/devices/" + source_id + "/group", actor="admin", status=204, data={"group": "test-sources"})
+
+    def received():
+        return next(row["lastEventReceivedAt"] for row in call("GET", "/sources", actor="admin") if row["id"] == source_id)
+
+    host = "exchange01.example.test"
+    correlation = str(uuid.uuid4())
+    latest = dt.datetime.now(dt.timezone.utc).isoformat()
+    request = dict(id=str(uuid.uuid4()), occurredAt=latest, category="corporate", source="exchange-tracking",
+                   action="mail-delivered", result="delivered", account="never-observed", session="not-a-login",
+                   context={"eventId": "DELIVER", "objectId": correlation, "exchangeScope": scope,
+                            "messageText": "forged content", "reason": "smtp response not accepted"})
+    expect(call("POST", "/device/events", key=corporate_key, data={"events": [request]})["discarded"] == 1,
+           "corporate source cannot claim reserved Exchange provenance")
+    expect(call("POST", "/device/events", key=source["deviceToken"],
+                data={"events": [dict(request, result="false-outcome")]})["discarded"] == 1 and received() is None,
+           "rejected attempt does not advance Exchange receipt status")
+    forged = dict(request, context=dict(request["context"], exchangeScope="other-inbox"))
+    expect(call("POST", "/device/events", key=source["deviceToken"], data={"events": [forged]})["discarded"] == 1,
+           "authenticated Exchange source cannot claim a different scope")
+
+    fixture = pathlib.Path(directory) / "approved-exchange.csv"
+    columns = ["Timestamp", "EventId", "NetworkMessageId", "InternalMessageId", "TrackingServer", "Scope"]
+    kinds = ["RECEIVE", "SEND", "DELIVER", "DEFER", "FAIL", "EXPAND"]
+    with fixture.open("w", encoding="utf-8-sig", newline="") as output:
+        writer = csv.writer(output)
+        writer.writerow(columns)
+        writer.writerows([latest, kind, correlation, index, host, scope] for index, kind in enumerate(kinds, 1))
+    key_path = pathlib.Path(directory) / "exchange-test-key"
+    key_path.touch(mode=0o600)
+    key_path.write_text(source["deviceToken"])
+    script = pathlib.Path(__file__).resolve().parents[1] / "scripts/import-exchange-tracking.py"
+    line = [sys.executable, str(script)]
+    if config.connect_to:
+        # Match curl's fixture-only DNS/port override while keeping HTTPS hostname validation.
+        line = [sys.executable, "-c", """
+import runpy, socket, sys
+expected_host, expected_port, test_host, test_port = sys.argv.pop(1).split(':')
+lookup = socket.getaddrinfo
+def fixture_address(host, port, *args, **kwargs):
+    if (host, str(port)) == (expected_host, expected_port):
+        host, port = test_host, int(test_port)
+    return lookup(host, port, *args, **kwargs)
+socket.getaddrinfo = fixture_address
+runpy.run_path(sys.argv.pop(1), run_name='__main__')
+""", config.connect_to, str(script)]
+    args = ["--origin", config.origin, "--ca", config.ca, "--csv", str(fixture), "--key-file", str(key_path),
+            "--tracking-server", host]
+    wrong_scope = subprocess.run(line + args + ["--scope", "other-inbox"], capture_output=True)
+    expect(wrong_scope.returncode == 1 and received() is None, "rows outside scope rejected before sending")
+    extra = pathlib.Path(directory) / "unprojected-exchange.csv"
+    extra.write_text(",".join(columns + ["Recipients"]) + "\n")
+    forbidden = subprocess.run(line + args + ["--csv", str(extra), "--scope", scope], capture_output=True)
+    expect(forbidden.returncode == 1 and received() is None, "a wider export is rejected before sending")
+    run = line + args + ["--scope", scope]
+    imported = json.loads(subprocess.run(run, capture_output=True, check=True).stdout)
+    expect(imported == {"accepted": 5, "duplicates": 0, "discarded": 0, "unsupported": 1}, "Exchange HTTPS transfer")
+    first_receipt = received()
+    repeat = json.loads(subprocess.run(run, capture_output=True, check=True).stdout)
+    expect(repeat["accepted"] == 0 and repeat["duplicates"] == 5 and received() == first_receipt,
+           "repeat transfer preserves the last actual receipt")
+
+    call("POST", "/device/events", key=source["deviceToken"], data={"events": [request]})
+    timeline = call("GET", params("/events", origin="exchange", deviceId=source_id), actor="analyst")
+    expect(len(timeline) == 6 and {row["result"] for row in timeline} == {"received", "transferred", "delivered", "deferred", "failed"},
+           "Exchange transport states visible without conflating SMTP transfer and mailbox delivery")
+    expect(all(row["context"] == {"eventId": row["context"]["eventId"], "objectId": correlation, "exchangeScope": scope}
+               and row["account"] is None and row["session"] is None for row in timeline),
+           "transport projection preserves correlation and strips mail content and identity claims")
+
+
+def verify_fleet_hierarchy(call, enrollment):
+    put = "/fleet/groups"
+    call("PUT", put, actor="analyst", status=403, data={"name": "Пилот"})
+    call("PUT", put, actor="admin", status=404, data={"name": "Пилот", "parent": "Нет такой группы"})
+    call("PUT", put, actor="admin", status=204, data={"name": "Эксплуатация"})
+    call("PUT", put, actor="admin", status=204, data={"name": "Пилот", "parent": "Эксплуатация"})
+    call("PUT", put, actor="admin", status=204, data={"name": "Эксплуатация/Без связи"})
+    call("PUT", put, actor="admin", status=409, data={"name": "Эксплуатация", "parent": "Пилот"})
+    call("PUT", put, actor="admin", status=409, data={"name": "Пилот", "parent": "Пилот"})
+    groups = {entry["name"]: entry["parent"] for entry in call("GET", put, actor="admin")}
+    expect(groups["Пилот"] == "Эксплуатация" and groups["Эксплуатация/Без связи"] is None,
+           "hierarchy changes only through an explicit parent")
+    for group, hostname in (("Эксплуатация", "hierarchy-parent"), ("Пилот", "hierarchy-child"),
+                            ("Эксплуатация/Без связи", "hierarchy-independent")):
+        token = call("POST", "/enrollment-tokens", actor="admin", data={"group": group})["token"]
+        device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname=hostname))
+        if hostname == "hierarchy-child":
+            child_key = device["deviceToken"]
+    before = call("GET", "/device/policy", key=child_key)["version"]
+    call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["hardware-inventory"],
+         group="Эксплуатация", applications=[], description="Parent inventory"))
+    expect(call("GET", "/device/policy", key=child_key)["version"] == before, "policies stay scoped to an exact group")
+    exact = call("GET", params("/fleet/devices", group="Эксплуатация"), actor="admin")
+    tree = call("GET", params("/fleet/devices", group="Эксплуатация", includeDescendants="true"), actor="admin")
+    expect([entry["hostname"] for entry in exact["items"]] == ["hierarchy-parent"], "exact fleet group is the default")
+    expect({entry["hostname"] for entry in tree["items"]} == {"hierarchy-parent", "hierarchy-child"},
+           "descendant fleet filter follows explicit group links")
+    call("PUT", put, actor="admin", status=204, data={"name": "Пилот"})
+    detached = call("GET", params("/fleet/devices", group="Эксплуатация", includeDescendants="true"), actor="admin")
+    expect([entry["hostname"] for entry in detached["items"]] == ["hierarchy-parent"], "detaching a group updates the tree")
+
+
 def smoke(config):
     with tempfile.TemporaryDirectory(prefix="dlpsimple-api-test-") as directory:
         api = Api(config, directory)
@@ -184,9 +469,13 @@ def smoke(config):
                                                          code=code(user["totpSecret"])))
 
         old_policy = call("GET", "/policies", actor="owner")[0]
+        call("POST", "/policies", actor="owner", status=400,
+             data=dict(enabled=True, categories=["application"], applications=["synthetic.exe"],
+                       windowTitles=[None], description="Reject malformed title policy"))
         policy = call("POST", "/policies", actor="owner", data=dict(enabled=True,
             categories=["session", "application", "powershell", "administration"],
             applications=["synthetic.exe"], contact="support@example.test",
+            windowTitles=["synthetic.exe|Консоль аудита"],
             description="Synthetic audit on allowlisted applications"))
         assert policy["version"] > old_policy["version"]
 
@@ -225,9 +514,10 @@ def smoke(config):
         expect(len(previous) == 1 and previous[0]["id"] < audit[0]["id"], "audit cursor")
         now = dt.datetime.now(dt.timezone.utc)
         event_id = str(uuid.uuid4())
-        item = dict(id=event_id, occurredAt=now.isoformat(), category="application", source="synthetic-source",
-                    account="trial-profile", session="test-session", action="foreground", result="observed",
-                    context={"application": "synthetic.exe", "seconds": "5", "unapprovedField": "omit-me"})
+        item = dict(id=event_id, occurredAt=now.isoformat(), category="application", source="windows-session",
+                    account="trial-profile", session="test-session", action="foreground-entered", result="observed",
+                    context={"application": "synthetic.exe", "seconds": "5", "unapprovedField": "omit-me",
+                             "windowTitle": "Консоль аудита"})
         batch = {"events": [item, dict(item, id=str(uuid.uuid4()), context={"application": "out-of-policy.exe"})]}
         first = call("POST", "/device/events", key=key, data=batch)
         expect(first == {"accepted": 1, "discarded": 1, "duplicates": 0}, "allowed app plus denied app")
@@ -237,6 +527,7 @@ def smoke(config):
         events = call("GET", "/events?" + query, actor="owner")
         expect(len(events) == 1 and events[0]["id"] == event_id, "filtered timeline")
         expect("unapprovedField" not in events[0]["context"], "allowlisted context")
+        expect(events[0]["context"]["windowTitle"] == "Консоль аудита", "approved exact window title")
         call("GET", "/events", actor="admin", status=403)
 
         source = call("POST", "/sources", actor="owner", data={"name": "Synthetic portal", "kind": "corporate"})
@@ -264,6 +555,10 @@ def smoke(config):
                "content rule created incident")
         call("POST", "/rules/" + rule["id"] + "/disable", actor="admin", status=204)
         verify_timeline(call, device["deviceId"], key, item, portal_event, now)
+        verify_wef_identity(call, item, directory)
+        verify_browser_binding(call)
+        verify_exchange_tracking(call, config, directory, source["deviceToken"])
+        verify_windows_operations(call, device["deviceId"], key, item)
 
         case = call("POST", "/cases", actor="owner", status=201,
                     data=dict(title="Синтетическое расследование", description="Проверка хронологии",
@@ -333,9 +628,55 @@ def smoke(config):
         generated.write_bytes(pdf)
         parsed = call("POST", path + "/materials", actor="owner", status=201, upload=(generated, event_id))
         expect("DLPsimple" in parsed["ocrText"], "local PDF text extraction")
+        limitations = "Нет записей за окно технического обслуживания."
+        call("PATCH", path, actor="analyst", status=204,
+             data={"status": "review", "findings": "Вывод на основании тестовых записей.", "limitations": limitations})
+        call("PATCH", path, actor="analyst", status=204, data={"status": "review"})
+        selection = params(path + "/report", format="html", preset="management",
+                           sections="summary,materials", materials="images",
+                           **{"from": (now - dt.timedelta(milliseconds=1)).isoformat(), "to": now.isoformat()})
+        selected = call("GET", selection, actor="analyst", binary=True).decode()
+        expect("Сводка зарегистрированных событий" in selected and "выбранный период: 1" in selected
+               and "Хронология</h2>" not in selected and document.name not in selected and file.name in selected
+               and limitations in selected, "report sections, event period, image selection and saved case limitations")
+        call("GET", params(path + "/report", format="html", sections="unknown"), actor="analyst", status=400)
+        call("GET", params(path + "/report", format="html",
+                           **{"from": (now - dt.timedelta(days=1)).isoformat()}), actor="analyst", status=400)
+        call("GET", selection, actor="admin", status=403)
+        call("GET", params("/cases", q="Синтетическое"), actor="admin", status=403)
+        expect([item["id"] for item in call("GET", params("/cases", q="Синтетическое"), actor="analyst")] ==
+               [case["id"]], "global case search preserves membership")
+        approvals = path + "/visual-upload-tickets"
+        corporate = {"eventId": portal_event["id"]}
+        call("POST", approvals, actor="admin", data=corporate, status=403)
+        call("POST", other_path + "/visual-upload-tickets", actor="analyst", data=corporate, status=404)
+        call("POST", approvals, actor="analyst", data={"eventId": event_id}, status=404)
+        approval = call("POST", approvals, actor="analyst", data=corporate)
+        image_headers = {"Content-Type": "image/png", "X-DLP-Visual-Ticket": approval["ticket"]}
+        app_upload = "/device/visual-material"
+        call("POST", app_upload, key=key, raw=image, headers=image_headers, status=401)
+        receipt = call("POST", app_upload, key=source["deviceToken"], raw=image, headers=image_headers, status=201)
+        call("POST", app_upload, key=source["deviceToken"], raw=image, headers=image_headers, status=401)
+        uploaded = next(item for item in call("GET", path, actor="analyst")["materials"] if item["id"] == receipt["id"])
+        expect(uploaded["sourceDeviceId"] == source_id and uploaded["eventId"] == portal_event["id"] and
+               uploaded["sha256"] == hashlib.sha256(image).hexdigest(), "app image provenance and linkage")
+        expect(call("GET", path + "/materials/" + receipt["id"], actor="analyst", binary=True) == image,
+               "app image can be retrieved only within case membership")
         call("DELETE", path + "/members/" + analyst["username"], actor="owner", status=204)
         call("GET", path, actor="analyst", status=404)
         call("GET", case_timeline, actor="analyst", status=404)
+        near_matches = [
+            dict(item, context={"application": "synthetic.exe", "windowTitle": title})
+            for title in ("  Консоль аудита  ", "консоль аудита", "Консоль аудита – соседнее окно", 42)
+        ]
+        near_matches.extend([dict(item, source="synthetic-source"), dict(item, action="foreground")])
+        rejected_titles = [dict(event, id=str(uuid.uuid4()), account="caption-exact-fixture") for event in near_matches]
+        response = call("POST", "/device/events", key=key, data={"events": rejected_titles})
+        expect(response["accepted"] == len(rejected_titles), "unapproved titles leave permitted application events intact")
+        title_rows = call("GET", params("/events", deviceId=device["deviceId"], account="caption-exact-fixture"), actor="analyst")
+        expect(len(title_rows) == len(rejected_titles) and all("windowTitle" not in row["context"] for row in title_rows),
+               "near matches, wrong source or action and typed scalars cannot bypass exact title approval")
+
         call("POST", "/devices/" + device["deviceId"] + "/revoke", actor="admin", status=204)
         call("GET", "/device/policy", key=key, status=401)
         call("GET", "/windows-deployment/assignment", key=next_key["token"], status=401)
@@ -364,6 +705,40 @@ def smoke(config):
         call("GET", "/fleet/software", actor="analyst", status=403)
         inventory = call("GET", "/fleet/software?q=editor&group=Inventory%20Trial", actor="admin")
         expect(inventory["total"] == 1 and inventory["items"][0]["devices"] == 1, "software inventory filters")
+
+        hardware_endpoint = "/device/hardware-inventory"
+        hardware_card = "/fleet/devices/" + inventory_device["deviceId"] + "/hardware"
+        taken = dt.datetime.now(dt.timezone.utc)
+        hardware = dict(snapshotId=str(uuid.uuid4()), collectedAt=taken.isoformat(), architecture="x64",
+                        logicalCpuCount=4, memoryBytes=16 * 1024**3)
+        call("POST", hardware_endpoint, key=inventory_key, data=hardware, status=403)
+        expect(call("GET", hardware_card, actor="admin") == {"snapshot": None}, "hardware inventory is independently opt-in")
+        call("POST", "/policies", actor="admin", data=dict(enabled=True,
+             categories=["software-inventory", "hardware-inventory"], group=group, applications=[], description="Approved hardware"))
+        call("POST", hardware_endpoint, key=inventory_key, data=dict(hardware, serialNumber="SYNTHETIC_IGNORED"), status=400)
+        call("POST", hardware_endpoint, key=inventory_key, data=dict(hardware, logicalCpuCount=0), status=400)
+        expect(call("POST", hardware_endpoint, key=inventory_key, data=hardware)["accepted"], "bounded hardware snapshot accepted")
+        expect(call("POST", hardware_endpoint, key=inventory_key, data=hardware)["duplicate"], "hardware snapshot duplicates are harmless")
+        call("POST", hardware_endpoint, key=inventory_key, status=409,
+             data=dict(hardware, snapshotId=str(uuid.uuid4()), collectedAt=(taken - dt.timedelta(seconds=1)).isoformat()))
+        call("GET", hardware_card, actor="analyst", status=403)
+        snapshot_card = call("GET", hardware_card, actor="admin")["snapshot"]
+        expect(set(snapshot_card) == {"architecture", "logicalCpuCount", "memoryBytes", "collectedAt", "receivedAt"} and
+               snapshot_card["memoryBytes"] == hardware["memoryBytes"] and snapshot_card["logicalCpuCount"] == 4,
+               "hardware card returns only the approved dimensions and timestamps")
+        newer = dict(hardware, snapshotId=str(uuid.uuid4()), collectedAt=(taken + dt.timedelta(seconds=1)).isoformat(),
+                     logicalCpuCount=8)
+        expect(call("POST", hardware_endpoint, key=inventory_key, data=newer)["accepted"] and
+               call("GET", hardware_card, actor="admin")["snapshot"]["logicalCpuCount"] == 8,
+               "latest hardware snapshot replaces the preceding snapshot")
+        call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["software-inventory"], group=group,
+             applications=[], description="Hardware stopped"))
+        expect(call("GET", hardware_card, actor="admin") == {"snapshot": None}, "hardware snapshot disappears after opting out")
+        call("POST", hardware_endpoint, key=inventory_key, data=hardware, status=403)
+        call("POST", "/devices/" + inventory_device["deviceId"] + "/revoke", actor="admin", status=204)
+        call("POST", hardware_endpoint, key=inventory_key, data=hardware, status=401)
+        verify_fleet_hierarchy(call, enrollment)
+
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 
 

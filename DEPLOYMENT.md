@@ -11,12 +11,12 @@
 Запустите установку с тегом опубликованного релиза и параметрами экземпляра после `--`.
 
 ~~~bash
-sudo bash ./install-release.sh v0.2.0 --verify-key /secure/dlp-release-public-key.pem -- \
+sudo bash ./install-release.sh v0.3.0 --verify-key /secure/dlp-release-public-key.pem -- \
   --profile shared-host --external-proxy --public-origin https://dlp.example \
   --cert /secure/dlp-fullchain.pem --key /secure/dlp-key.pem --ca /secure/ca.pem
 ~~~
 
-Скрипт загружает файлы из GitHub Releases проекта DLPsimple, проверяет подписи и контрольные суммы и использует образ Linux AMD64 из проверенного архива `server-image.tar.gz`. Установка из архива работает без доступа к GHCR. Распакованный комплект и проверочный манифест сохраняются в `/opt/dlpsimple/v0.2.0`. Укажите `--install-dir` до разделителя `--`, чтобы выбрать другой каталог. При повторном запуске подготовленного экземпляра используйте `install.sh` из сохранённого комплекта.
+Скрипт загружает файлы из GitHub Releases проекта DLPsimple, проверяет подписи и контрольные суммы и использует образ Linux AMD64 из проверенного архива `server-image.tar.gz`. Установка из архива работает без доступа к GHCR. Распакованный комплект и проверочный манифест сохраняются в `/opt/dlpsimple/v0.3.0`. Укажите `--install-dir` до разделителя `--`, чтобы выбрать другой каталог. При повторном запуске подготовленного экземпляра используйте `install.sh` из сохранённого комплекта.
 
 Для полностью отключённого контура перенесите Linux-архив, архив образа, манифест с подписью и контрольные суммы с подписью в один каталог. Укажите его через `--assets-dir` до разделителя `--`. Загрузите `postgres:17` и `caddy:2-alpine` заранее. Режим `--stage-only` проверяет и сохраняет комплект вместе с подписанными архивами, загружает образ и выводит его идентификатор SHA-256 без создания экземпляра.
 
@@ -121,7 +121,7 @@ openssl rand -hex 32 > /secure/dlp-backup-passphrase
 
 ### Периодический обработчик systemd
 
-Для экземпляра, установленного под root из выпуска `v0.2.0`, сохраните следующие два файла. Для другого экземпляра замените имя юнита, пути и владельца службы. Docker и каталоги остальных экземпляров остаются под управлением их операторов.
+Для экземпляра, установленного под root из выпуска `v0.3.0`, сохраните следующие два файла. Для другого экземпляра замените имя юнита, пути и владельца службы. Docker и каталоги остальных экземпляров остаются под управлением их операторов.
 
 Файл `/etc/systemd/system/dlpsimple-maintenance.service`.
 
@@ -134,7 +134,7 @@ After=docker.service
 [Service]
 Type=oneshot
 UMask=0077
-ExecStart=/opt/dlpsimple/v0.2.0/scripts/operations.sh /var/lib/dlpsimple /secure/dlp-backups /secure/dlp-backup-passphrase /secure/dlp-release-public-key.pem
+ExecStart=/opt/dlpsimple/v0.3.0/scripts/operations.sh /var/lib/dlpsimple /secure/dlp-backups /secure/dlp-backup-passphrase /secure/dlp-release-public-key.pem
 ~~~
 
 Файл `/etc/systemd/system/dlpsimple-maintenance.timer`.
@@ -162,10 +162,10 @@ journalctl -u dlpsimple-maintenance.service
 
 Для обновления хост загружает манифест и подпись из заданного GitHub Release, проверяет их штатным ключом и получает разрешённый образ GHCR по SHA-256 digest. Если образ недоступен в GHCR, хост использует проверенный архив образа из того же GitHub Release.
 
-Для отключённого контура подготовьте подписанные файлы релиза и загрузите их в каталог комплектов экземпляра до постановки задания. Пример для перехода на `v0.2.0`.
+Для отключённого контура подготовьте подписанные файлы релиза и загрузите их в каталог комплектов экземпляра до постановки задания. Пример для перехода на `v0.3.0`.
 
 ~~~bash
-./scripts/install-release.sh v0.2.0 --verify-key /secure/dlp-release-public-key.pem \
+./scripts/install-release.sh v0.3.0 --verify-key /secure/dlp-release-public-key.pem \
   --assets-dir /media/dlp-release --install-dir /var/lib/dlpsimple/release-bundles --stage-only
 ~~~
 
@@ -182,9 +182,19 @@ journalctl -u dlpsimple-maintenance.service
 После загрузки релиза укажите его каталог и доверенный ключ владельца выпуска. Скрипт проверит подписи и контрольную сумму установщика перед публикацией файла через панель.
 
 ```bash
-./scripts/import-client-package.sh /var/lib/dlpsimple ./release-v0.2.0 /secure/dlp-release-public-key.pem
+./scripts/import-client-package.sh /var/lib/dlpsimple ./release-v0.3.0 /secure/dlp-release-public-key.pem
 ```
 
 Контрольную сумму и совместимую версию можно посмотреть в разделе «Пакеты Windows». Адрес сервера задайте в отдельном файле конфигурации клиента. Доверенный CA и утверждённые версии распространяются через корпоративное администрирование. [Руководство клиента](client/README.md)
 
-Для порога хранилища и разрешённых узлов интеграций добавьте `DLP_MIN_FREE_MIB`, `DLP_MAX_DATABASE_BYTES` и `DLP_INTEGRATION_HOSTS` в файл состояния `instance.env` и примените конфигурацию экземпляра. [Расчёт объёмов](docs/CAPACITY.md)
+Для порога хранилища и разрешённых узлов интеграций добавьте `DLP_MIN_FREE_MIB`, `DLP_MAX_DATABASE_BYTES` и `DLP_INTEGRATION_HOSTS` в `instance.env`. Для передачи материалов и уведомлений задайте непустой список точных имён корпоративных узлов. После правки пересоздайте `web` и `proxy` вместе. Caddy использует сетевое пространство веб-контейнера, поэтому замена одного `web` может оборвать HTTPS до пересоздания Caddy.
+
+```bash
+source scripts/deployment-common.sh
+load_instance /var/lib/dlpsimple
+compose rm --force --stop proxy
+compose up --pull never --no-build -d web proxy
+wait_https
+```
+
+Это кратковременно прерывает доступ к выбранному экземпляру, данные и очередь заданий остаются в его томах. [Расчёт объёмов](docs/CAPACITY.md)

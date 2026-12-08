@@ -123,6 +123,37 @@ objectClass: simpleSecurityObject
 cn: dlp-bind
 userPassword:: $encoded_password
 LDIF
+    {
+        for ((entry=1; entry<=30; entry++)); do
+            cat <<LDIF
+dn: cn=Case User $entry,ou=allowed,dc=example,dc=test
+objectClass: inetOrgPerson
+cn: Case User $entry
+sn: User $entry
+uid: caseuser$entry
+userPassword: Synthetic Directory User 2026
+
+LDIF
+        done
+        cat <<LDIF
+dn: cn=Case Reviewers,ou=allowed,dc=example,dc=test
+objectClass: groupOfNames
+cn: Case Reviewers
+member: cn=Case User 1,ou=allowed,dc=example,dc=test
+
+dn: cn=Case Operators,ou=allowed,dc=example,dc=test
+objectClass: groupOfNames
+cn: Case Operators
+member: cn=Case User 2,ou=allowed,dc=example,dc=test
+
+dn: cn=Case Confidential,ou=hidden,dc=example,dc=test
+objectClass: inetOrgPerson
+cn: Case Confidential
+sn: Confidential
+uid: caseconfidential
+LDIF
+    } | docker exec -i --env LDAPTLS_CACERT=/container/run/service/slapd/assets/certs/ca.crt "$ldap" \
+      ldapadd -x -H "ldaps://$name" -D 'cn=admin,dc=example,dc=test' -w "$admin_password" >/dev/null
     database=$(docker exec "$ldap" ldapsearch -H ldapi:/// -Y EXTERNAL -Q -LLL \
         -b cn=config '(olcSuffix=dc=example,dc=test)' dn | sed -n 's/^dn: //p')
     [[ -n "$database" && "$database" != *$'\n'* ]] || fail 'Не найдена единственная база синтетического каталога.'
@@ -141,4 +172,6 @@ LDIF
 done
 
 python3 tests/directory-accounts-smoke.py --origin https://dlp.test --ca "$state/tls-ca.pem" \
-    --bootstrap "$state/secrets/bootstrap_token" --connect-to "dlp.test:443:127.0.0.1:$port"
+    --bootstrap "$state/secrets/bootstrap_token" --connect-to "dlp.test:443:127.0.0.1:$port" \
+    --directory-ca "$scratch/trusted/ca.crt" --profile-ca "$scratch/untrusted/ca.crt" \
+    --directory-leaf "$scratch/untrusted/server.crt" --ldap-container "$project-untrusted"

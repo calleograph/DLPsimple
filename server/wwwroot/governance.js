@@ -1,9 +1,12 @@
 import { api, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, id, link, list,
   listDetails, metadata, mono, panel, pill, severityNames, table, title, val } from './ui.js';
 import { categoryName, commonCategories, deviceGroupForm } from './pages.js';
+import { directoryCaField, directoryProfile } from './directory-profile.js';
+import { browserBindingEditor } from './browser-binding.js';
+import { incidentDelivery } from './integration-actions.js';
 
 const sourceTypes = { browser: 'Браузер', wef: 'Windows Event Forwarding', directory: 'Каталог',
-  corporate: 'Корпоративная система', security: 'Система информационной безопасности' };
+  corporate: 'Корпоративная система', security: 'Система информационной безопасности', exchange: 'Exchange Server' };
 const supportedFields = {
   action: 'Действие', result: 'Результат', source: 'Источник', account: 'Учётная запись', provider: 'Поставщик событий',
   channel: 'Канал', domain: 'Домен', application: 'Имя приложения', processName: 'Имя процесса',
@@ -21,8 +24,12 @@ const severityPill = (value) => pill(severityNames[value] || val(value), severit
 export async function sources(main, { refresh }) {
   const items = list(await api('/sources'));
   const feedback = h('div', { role: 'status' });
+  const exchangeScope = field('Код области Exchange', 'exchangeScope', {
+    maxlength: 48, pattern: '[a-z0-9][a-z0-9._\\-]{0,47}', autocomplete: 'off',
+    hint: 'Укажите согласованный код, например audit-inbox-a.',
+  });
   const create = form([field('Название источника', 'name', { required: true, maxlength: 120 }),
-    field('Тип источника', 'kind', { choices: sourceTypes, required: true })], 'Зарегистрировать источник', async (values) => {
+    field('Тип источника', 'kind', { choices: sourceTypes, required: true }), exchangeScope], 'Зарегистрировать источник', async (values) => {
     const result = await api('/sources', { method: 'POST', body: Object.fromEntries(values) });
     const copied = h('small', { role: 'status' });
     create.replaceWith(h('section', { class: 'mfa-key' }, h('h3', {}, 'Данные зарегистрированного источника'),
@@ -32,6 +39,14 @@ export async function sources(main, { refresh }) {
         button('Ключ сохранён', { tone: 'primary', onclick: refresh })), copied));
     main.querySelector('.mfa-key button').focus();
   });
+  function showExchangeScope() {
+    const needed = create.elements.kind.value === 'exchange';
+    exchangeScope.hidden = !needed;
+    create.elements.exchangeScope.required = needed;
+    create.elements.exchangeScope.disabled = !needed;
+  }
+  create.elements.kind.addEventListener('change', showExchangeScope);
+  showExchangeScope();
   const rows = items.map((item) => {
     const name = item.name || item.hostname || item.id;
     const kind = item.sourceKind || item.kind || item.sourceStatus?.kind;
@@ -41,9 +56,17 @@ export async function sources(main, { refresh }) {
       try { await api(`/devices/${id(item.id)}/revoke`, { method: 'POST' }); await refresh(); }
       catch (error) { feedback.replaceChildren(errorMessage(error)); }
     } });
-    return [h('strong', {}, name), sourceTypes[kind] || val(kind), mono(item.id), date(lastContact),
+    const binding = item.browserBinding;
+    const bindingCaption = kind === 'browser' && !item.revoked && (binding?.active ? `Привязан к ${binding.hostname}`
+      : binding ? 'Регистрация Windows отозвана' : 'Без привязки к Windows');
+    const caption = kind === 'exchange' ? (item.lastEventReceivedAt ? `Последний приём журнала · ${date(item.lastEventReceivedAt)}`
+      : 'Записи журнала ещё не приняты') : bindingCaption;
+    return [h('div', { class: 'cell-stack' }, h('strong', {}, name), caption && h('small', {}, caption)),
+      sourceTypes[kind] || val(kind), mono(item.id), date(lastContact),
       pill(item.revoked ? 'Отозван' : 'Зарегистрирован', item.revoked ? 'bad' : 'good'),
-      disclosure('Сведения', [item.sourceStatus && metadata(item.sourceStatus), !item.revoked && deviceGroupForm(item, refresh), revoke])];
+      disclosure('Сведения', [kind === 'exchange' && listDetails([['Код области Exchange', item.exchangeScope]]),
+        item.sourceStatus && metadata(item.sourceStatus), !item.revoked && deviceGroupForm(item, refresh),
+        kind === 'browser' && !item.revoked && browserBindingEditor(item, refresh), revoke])];
   });
   main.replaceChildren(title('Источники аудита', 'Зарегистрируйте внешнюю систему для передачи разрешённых событий.'), feedback,
     disclosure('Новый источник', create), panel('Подключения', table('Источники аудита',
@@ -101,11 +124,12 @@ export async function rules(main, { refresh }) {
 }
 
 export async function incidents(main, { refresh }) {
-  const items = list(await api('/incidents'));
+  const [items, connectors] = await Promise.all([api('/incidents').then(list), api('/integration-actions').then(list)]);
   const rows = items.map((item) => [date(item.createdAt), h('div', { class: 'cell-stack' }, h('strong', {}, val(item.label)), h('small', {}, val(item.action))),
     severityPill(item.severity), pill(statuses[item.status] || val(item.status), item.status === 'resolved' ? 'good' : 'info'),
     disclosure('Открыть', [listDetails([['Событие', mono(item.eventId)], ['Устройство', mono(item.deviceId)]]),
       link('Хронология устройства', `#events?deviceId=${id(item.deviceId)}`, { tone: 'quiet', symbol: 'arrow' }),
+      incidentDelivery(item, connectors),
       form([field('Статус', 'status', { choices: statuses, value: item.status })], 'Сохранить статус', async (values) => {
         await api(`/incidents/${id(item.id)}/status`, { method: 'POST', body: Object.fromEntries(values) });
         await refresh();
@@ -120,8 +144,11 @@ const schemes = { ldaps: 'ldaps', smtp: 'smtp', syslog: 'tls' };
 const integrationStatus = (value) => value === 'ok' ? pill('Связь подтверждена', 'good')
   : value === 'error' ? pill('Ошибка проверки', 'bad') : pill('Не проверено');
 const probeStages = { address: 'Адрес каталога', bind: 'TLS и служебный вход', search: 'Чтение Base DN', complete: 'Чтение Base DN подтверждено' };
+const integrationOperations = { incident_notice: 'Уведомление об инциденте', incident_syslog: 'Отправка события в SIEM',
+  material_analysis: 'Анализ материала', material_s3_copy: 'Сохранение копии в S3', material_s3_read: 'Чтение копии из S3',
+  directory_sync: 'Синхронизация каталога' };
 
-export async function integrations(main, { refresh }) {
+export async function integrations(main, { refresh, session }) {
   const items = list(await api('/integrations'));
   const liveFeedback = h('div', { role: 'status' });
   const kindControl = field('Тип интеграции', 'kind', { choices: integrationTypes });
@@ -138,11 +165,14 @@ export async function integrations(main, { refresh }) {
         'username', { required: needAuth, maxlength: 512, autocomplete: 'off' }),
       field(kind === 's3' ? 'Секретный ключ' : 'Пароль или секрет', 'password', { type: 'password', required: needAuth, maxlength: 512, autocomplete: 'new-password' }))] : []),
     ...(kind === 'ldaps' ? [field('Base DN проверяемой области', 'scope', { placeholder: 'DC=example,DC=org', maxlength: 512, required: true,
-      hint: 'Укажите точную запись, на которую у служебной учётной записи есть право чтения.' })] : []),
+      hint: 'Укажите точную запись, на которую у служебной учётной записи есть право чтения.' }),
+      disclosure('УЦ этого профиля', [h('p', { class: 'subtle' }, 'Оставьте поле пустым, чтобы использовать системные УЦ.'), directoryCaField()])] : []),
     ...(kind === 'smtp' ? [h('div', { class: 'field-row' }, field('Отправитель тестового письма', 'scope', { type: 'email', required: true, maxlength: 512 }),
       field('Получатель тестового письма', 'target', { type: 'email', required: true, maxlength: 512 }))] : []),
     ...(kind === 's3' ? [h('div', { class: 'field-row' }, field('Бакет', 'scope', { required: true, maxlength: 512 }),
-      field('Ключ тестового объекта', 'target', { maxlength: 512 }))] : []));
+      field('Ключ тестового объекта', 'target', { maxlength: 512 }))] : []),
+    ...(kind === 'ollama' ? [field('Разрешённая модель', 'target', { placeholder: 'model:tag', maxlength: 512,
+      hint: 'Точное имя модели на сервере Ollama для анализа материалов дела.' })] : []));
   };
   kindControl.addEventListener('change', renderParameters);
   renderParameters();
@@ -174,10 +204,20 @@ export async function integrations(main, { refresh }) {
       try { await api(`/integrations/${id(item.id)}`, { method: 'DELETE' }); await refresh(); }
       catch (error) { liveFeedback.replaceChildren(errorMessage(error)); }
     } });
-    return [h('strong', {}, item.name), integrationTypes[item.kind], mono(item.endpoint), status, tested, h('div', { class: 'actions' }, check, remove)];
+    const flow = item.flowAt ? h('div', { class: 'cell-stack' },
+      pill(item.flowStatus === 'ok' ? 'Обмен подтверждён' : 'Ошибка обмена', item.flowStatus === 'ok' ? 'good' : 'bad'),
+      h('small', {}, integrationOperations[item.flowOperation] || item.flowOperation),
+      h('small', {}, date(item.flowAt)))
+      : ['smtp', 'syslog', 'ollama', 's3', 'ldaps'].includes(item.kind) ? 'Обмена ещё не было' : '—';
+    return [h('strong', {}, item.name), integrationTypes[item.kind], mono(item.endpoint), status, tested, flow,
+      h('div', { class: 'actions' }, check, remove)];
   });
-  main.replaceChildren(title('Интеграции', 'Проверка подключения и учётных данных внешних служб.'), liveFeedback,
-    disclosure('Что проверяет LDAPS', h('p', { class: 'text-block' }, 'Сервер проверяет доверие к сертификату, служебный вход и чтение указанного Base DN. Пользователи консоли входят с локальным паролем и кодом аутентификатора.')),
-    disclosure('Новая интеграция', create), panel('Подключения', table('Интеграции', ['Название', 'Тип', 'Адрес', 'Состояние', 'Проверено', 'Управление'], rows,
-      'Интеграции ещё не настроены.')));
+  const directories = items.filter(item => item.kind === 'ldaps');
+  main.replaceChildren(...[title('Интеграции', 'Подключения к внешним службам и результаты обмена.'), liveFeedback,
+    disclosure('Новая интеграция', create), panel('Подключения', table('Интеграции',
+      ['Название', 'Тип', 'Адрес', 'Подключение', 'Проверено', 'Последний обмен', 'Управление'], rows,
+      'Интеграции ещё не настроены.')),
+    directories.length > 0 && panel('Каталоги LDAPS', h('div', { class: 'panel-body stack' },
+      h('p', {}, 'Здесь доступны профильные УЦ и чтение каталога. Если у каталога есть связанные пользователи консоли, доверие меняет владелец.'),
+      directories.map(item => directoryProfile(item, refresh, session.role === 'owner'))))].filter(Boolean));
 }

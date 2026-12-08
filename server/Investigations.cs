@@ -25,8 +25,9 @@ internal static class Investigations
         cases.MapGet("/{id:guid}/report", Reports.Export);
     }
 
-    private static async Task<IResult> List(HttpContext http, Store store)
+    private static async Task<IResult> List(string? q, HttpContext http, Store store)
     {
+        var term = Store.Require(q, "Поиск по названию дела", 160, 0);
         await using var db = await store.Open();
         return Results.Ok(await Store.Json(db, """
             SELECT coalesce(jsonb_agg(x ORDER BY created_at DESC),'[]')::text
@@ -34,9 +35,10 @@ internal static class Investigations
               SELECT c.created_at,jsonb_build_object('id',c.id,'title',c.title,'severity',c.severity,'status',c.status,
                  'from',c.starts_at,'to',c.ends_at,'createdAt',c.created_at) x
               FROM cases c JOIN case_members m ON m.case_id=c.id AND m.user_id=$1
-              ORDER BY c.created_at DESC LIMIT 1000
+              WHERE $2='' OR position(lower($2) in lower(c.title)) > 0
+              ORDER BY c.created_at DESC LIMIT $3
             ) c
-            """, Accounts.UserId(http)));
+            """, Accounts.UserId(http), term, term.Length == 0 ? 1000 : 25));
     }
 
     private static async Task<IResult> Create(CreateCase input, HttpContext http, Store store, Secrets secrets)
@@ -76,11 +78,14 @@ internal static class Investigations
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         await RequireAccess(db, id, Accounts.UserId(http), write: true);
-        if (input.Findings is null)
-            await Store.Execute(db, "UPDATE cases SET status=$2 WHERE id=$1", id, status);
-        else
-            await Store.Execute(db, "UPDATE cases SET status=$2,findings=$3 WHERE id=$1", id, status,
-                Seal(secrets, Store.Paragraph(input.Findings, "Выводы", 24000), id, "findings"));
+        var findings = input.Findings is null ? null :
+            Seal(secrets, Store.Paragraph(input.Findings, "Выводы", 24000), id, "findings");
+        var limitations = input.Limitations is null ? null :
+            Seal(secrets, Store.Paragraph(input.Limitations, "Ограничения источников", 16000), id, "limitations");
+        await Store.Execute(db, """
+            UPDATE cases SET status=$2,findings=coalesce($3::bytea,findings),
+                limitations=coalesce($4::bytea,limitations) WHERE id=$1
+            """, id, status, findings, limitations);
         await Store.Audit(db, Accounts.Actor(http), "update_case", id.ToString());
         await tx.CommitAsync();
         return Results.NoContent();
@@ -208,7 +213,7 @@ internal static class Investigations
         return Results.Created($"/api/v1/cases/{id}/materials/{material}", new { id = material, sha256 = hash, ocrText = text });
     }
 
-    private static async Task<string> Extract(string media, byte[] bytes, CancellationToken token)
+    internal static async Task<string> Extract(string media, byte[] bytes, CancellationToken token)
     {
         if (media == "text/plain")
         {
@@ -314,7 +319,8 @@ internal static class Investigations
         await RequireAccess(db, id, member);
         CaseSummary summary;
         await using (var command = Store.Command(db, """
-            SELECT title,description,basis,severity,status,starts_at,ends_at,created_at,findings FROM cases WHERE id=$1
+            SELECT title,description,basis,severity,status,starts_at,ends_at,created_at,findings,limitations
+            FROM cases WHERE id=$1
             """, id))
         await using (var row = await command.ExecuteReaderAsync())
         {
@@ -323,7 +329,8 @@ internal static class Investigations
             summary = new CaseSummary(id, row.GetString(0), Open(secrets, row.GetFieldValue<byte[]>(1), id, "description"),
                 Open(secrets, row.GetFieldValue<byte[]>(2), id, "basis"), row.GetString(3), row.GetString(4),
                 row.GetDateTime(5), row.GetDateTime(6), row.GetDateTime(7),
-                Open(secrets, row.GetFieldValue<byte[]>(8), id, "findings"));
+                Open(secrets, row.GetFieldValue<byte[]>(8), id, "findings"),
+                row.IsDBNull(9) ? "" : Open(secrets, row.GetFieldValue<byte[]>(9), id, "limitations"));
         }
         var members = await Store.Json(db, """
             SELECT coalesce(jsonb_agg(jsonb_build_object('username',u.username,'role',u.role)
@@ -347,8 +354,10 @@ internal static class Investigations
         }
         var materials = new List<CaseMaterial>();
         await using (var command = Store.Command(db, """
-            SELECT id,filename,content_type,sha256,size,created_at,text_protected,event_id
-            FROM materials WHERE case_id=$1 ORDER BY created_at,id
+            SELECT m.id,filename,content_type,sha256,size,created_at,text_protected,event_id,s.integration_id,
+              m.source_device_id
+            FROM materials m LEFT JOIN material_s3_copies s ON s.material_id=m.id
+            WHERE case_id=$1 ORDER BY created_at,m.id
             """, id))
         await using (var row = await command.ExecuteReaderAsync())
         {
@@ -358,11 +367,13 @@ internal static class Investigations
                 materials.Add(new CaseMaterial(material, row.GetString(1), row.GetString(2), row.GetString(3),
                     row.GetInt32(4), row.GetDateTime(5),
                     row.IsDBNull(6) ? "" : Open(secrets, row.GetFieldValue<byte[]>(6), material, "ocr"),
-                    row.IsDBNull(7) ? null : row.GetGuid(7)));
+                    row.IsDBNull(7) ? null : row.GetGuid(7),
+                    row.IsDBNull(8) ? null : row.GetGuid(8), row.IsDBNull(9) ? null : row.GetGuid(9)));
             }
         }
         return new CaseDetail(summary.Id, summary.Title, summary.Description, summary.Basis, summary.Severity,
-            summary.Status, summary.From, summary.To, summary.CreatedAt, summary.Findings, members, events, comments, materials);
+            summary.Status, summary.From, summary.To, summary.CreatedAt, summary.Findings, summary.Limitations,
+            members, events, comments, materials);
     }
 
     private static byte[] Seal(Secrets secrets, string value, Guid id, string field) =>
@@ -372,16 +383,16 @@ internal static class Investigations
 
     internal sealed record CreateCase(string? Title, string? Description, string? Basis, string? Severity,
         DateTimeOffset? From, DateTimeOffset? To);
-    internal sealed record UpdateCase(string? Status, string? Findings);
+    internal sealed record UpdateCase(string? Status, string? Findings, string? Limitations);
     internal sealed record EventLink(Guid EventId);
     internal sealed record MemberInput(string? Username);
     internal sealed record CommentInput(string? Text, string? Kind);
     internal sealed record CaseSummary(Guid Id, string Title, string Description, string Basis, string Severity,
-        string Status, DateTime From, DateTime To, DateTime CreatedAt, string Findings);
+        string Status, DateTime From, DateTime To, DateTime CreatedAt, string Findings, string Limitations);
     internal sealed record CaseComment(Guid Id, string Author, DateTime CreatedAt, string Text, string Kind);
     internal sealed record CaseMaterial(Guid Id, string Name, string ContentType, string Sha256, int Size,
-        DateTime CreatedAt, string OcrText, Guid? EventId);
+        DateTime CreatedAt, string OcrText, Guid? EventId, Guid? S3Copy, Guid? SourceDeviceId);
     internal sealed record CaseDetail(Guid Id, string Title, string Description, string Basis, string Severity,
-        string Status, DateTime From, DateTime To, DateTime CreatedAt, string Findings, System.Text.Json.JsonElement Members,
+        string Status, DateTime From, DateTime To, DateTime CreatedAt, string Findings, string Limitations, System.Text.Json.JsonElement Members,
         IReadOnlyList<Devices.AuditEvent> Events, IReadOnlyList<CaseComment> Comments, IReadOnlyList<CaseMaterial> Materials);
 }

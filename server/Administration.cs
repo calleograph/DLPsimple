@@ -12,7 +12,7 @@ internal static class Administration
     private const string PolicyJson = """
         jsonb_build_object('version',version,'enabled',enabled,'categories',categories,'applications',applications,
                            'contact',contact,'description',description,'createdAt',created_at,'author',author,
-                           'group',group_name,'contentFields',content_fields)
+                           'group',group_name,'contentFields',content_fields,'windowTitles',window_titles)
         """;
 
     internal static void Map(RouteGroupBuilder api)
@@ -120,17 +120,27 @@ internal static class Administration
         var group = Store.Require(input.Group, "Группа", 80, 0);
         var contentFields = (input.ContentFields ?? []).Select(x =>
             Store.EnumValue(x, "Разрешённое поле", Devices.OptionalContent)).Distinct().ToArray();
+        if (input.WindowTitles is { Length: > 100 })
+            throw new RequestError("Добавьте не более 100 разрешённых заголовков.");
+        var windowTitles = (input.WindowTitles ?? []).Select(line =>
+        {
+            var pair = line?.Split('|', 2);
+            if (pair is not [var application, var title] ||
+                !apps.Contains(application.Trim(), StringComparer.OrdinalIgnoreCase))
+                throw new RequestError("Укажите разрешённое приложение и точный заголовок через символ |.");
+            return application.Trim().ToLowerInvariant() + "|" + Store.Require(title, "Разрешённый заголовок окна", 160);
+        }).Distinct(StringComparer.Ordinal).ToArray();
         return new PolicyInput(input.Enabled, categories, apps,
             Store.Require(input.Contact, "Связь с администратором", 240, 0),
-            Store.Require(input.Description, "Описание", 360), group, contentFields);
+            Store.Require(input.Description, "Описание", 360), group, contentFields, windowTitles);
     }
 
     internal static Task<int> InsertPolicy(NpgsqlConnection db, PolicyInput input, string actor) =>
         Store.Scalar<int>(db, """
-            INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING version
+            INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,window_titles)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
-            input.Group, input.ContentFields);
+            input.Group, input.ContentFields, input.WindowTitles);
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -143,8 +153,8 @@ internal static class Administration
         await using var tx = await db.BeginTransactionAsync();
         await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185742)");
         var newVersion = await Store.Scalar<int>(db, """
-            INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields)
-            SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields
+            INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,window_titles)
+            SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -268,7 +278,7 @@ internal static class Administration
 
     internal sealed record SettingInput(string? Organization, string? Timezone, int RetentionDays, string? PublicOrigin);
     internal sealed record PolicyInput(bool Enabled, string[]? Categories, string[]? Applications, string? Contact,
-        string? Description, string? Group, string[]? ContentFields);
+        string? Description, string? Group, string[]? ContentFields, string[]? WindowTitles = null);
     internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
         DateTimeOffset ReleasedAt, string Notes, string CompatibleServer);
 }

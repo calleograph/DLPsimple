@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Синтетическое приложение DLPsimple</title>
+<style>
+  body { margin: 0; background: #eaf0f6; color: #17243b; font: 16px system-ui, sans-serif; }
+  main { max-width: 860px; padding: 28px 20px; margin: auto; }
+  canvas { display: block; width: 100%; height: auto; border: 1px solid #bccde1; border-radius: 12px; }
+  button { margin-top: 16px; padding: 10px 16px; border: 0; border-radius: 7px; background: #1d4ca3; color: white; font: inherit; cursor: pointer; }
+</style>
+<main>
+  <h1>Квитанция учебного приложения</h1>
+  <canvas width="960" height="540" role="img" aria-label="Учебная квитанция DEMO-1086, операция подтверждена"></canvas>
+  <button type="button" id="export">Выгрузить PNG для дела</button>
+</main>
+<script>
+  const image = document.querySelector('canvas');
+  const ctx = image.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, image.width, image.height);
+  ctx.fillStyle = '#183769';
+  ctx.fillRect(0, 0, image.width, 110);
+  ctx.fillStyle = '#fff';
+  ctx.font = '32px sans-serif';
+  ctx.fillText('Учебный портал · Квитанция операции', 54, 68);
+  ctx.fillStyle = '#22344b';
+  ctx.font = 'bold 53px sans-serif';
+  ctx.fillText('DEMO-1086', 54, 210);
+  ctx.font = '32px sans-serif';
+  ctx.fillText('Операция: согласование заявки', 54, 300);
+  ctx.fillText('Результат: подтверждено', 54, 367);
+  ctx.fillStyle = '#4d6177';
+  ctx.font = '26px sans-serif';
+  ctx.fillText('Учебный пример · синтетические данные', 54, 477);
+
+  document.querySelector('#export').addEventListener('click', () => {
+    image.toBlob(blob => {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'synthetic-receipt-DEMO-1086.png';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }, 'image/png');
+  });
+</script>
+</html>

@@ -19,6 +19,7 @@ internal static class Accounts
         api.MapPost("/logout", Logout).RequireAuthorization();
         api.MapGet("/users", Users).RequireAuthorization("owner");
         api.MapPost("/users", CreateUser).RequireAuthorization("owner");
+        api.MapPost("/users/directory", CreateDirectoryUser).RequireAuthorization("owner");
         api.MapPatch("/users/{id:guid}", UpdateUser).RequireAuthorization("owner");
         api.MapPost("/users/{id:guid}/disable", Disable).RequireAuthorization("owner");
     }
@@ -69,53 +70,64 @@ internal static class Accounts
         PasswordHasher<string> hashes)
     {
         var username = Store.Username(input.Username);
-        if (input.Password is not { Length: >= 12 and <= 256 } || input.Code is not { Length: 6 } ||
+        if (input.Password is not { Length: > 0 and <= 256 } || input.Code is not { Length: 6 } ||
             input.Code.Any(ch => ch is < '0' or > '9'))
             throw InvalidLogin();
 
-        await using var db = await store.Open();
-        Guid id;
-        string role;
-        string hash;
-        byte[] encrypted;
-        long authVersion;
-        await using (var command = Store.Command(db,
-            "SELECT id,role,password_hash,totp,auth_version FROM users WHERE username=$1 AND active", username))
-        await using (var rows = await command.ExecuteReaderAsync())
+        var token = http.RequestAborted;
+        LoginCandidate candidate;
+        await using (var read = await store.Open(token))
+        await using (var command = Store.Command(read, """
+            SELECT u.id,u.role,u.password_hash,u.totp,u.auth_version,u.last_totp_step,l.integration_id,l.external_id
+            FROM users u LEFT JOIN directory_user_links l ON l.user_id=u.id WHERE u.username=$1 AND u.active
+            """, username))
+        await using (var rows = await command.ExecuteReaderAsync(token))
         {
-            if (!await rows.ReadAsync())
+            if (!await rows.ReadAsync(token))
             {
-                // Use the password hasher on misses to reduce username enumeration by timing differences.
                 _ = hashes.HashPassword(username, input.Password);
                 throw InvalidLogin();
             }
-            id = rows.GetGuid(0);
-            role = rows.GetString(1);
-            hash = rows.GetString(2);
-            encrypted = rows.GetFieldValue<byte[]>(3);
-            authVersion = rows.GetInt64(4);
+            candidate = new LoginCandidate(rows.GetGuid(0), rows.GetString(1), rows.GetString(2),
+                rows.GetFieldValue<byte[]>(3), rows.GetInt64(4), rows.GetInt64(5),
+                rows.IsDBNull(6) ? null : rows.GetGuid(6), rows.IsDBNull(7) ? null : rows.GetGuid(7));
         }
 
-        if (hashes.VerifyHashedPassword(username, hash, input.Password) == PasswordVerificationResult.Failed)
+        var id = candidate.Id;
+        var role = candidate.Role;
+        if (candidate.ProfileId is null && (input.Password.Length < 12 ||
+            hashes.VerifyHashedPassword(username, candidate.Hash, input.Password) == PasswordVerificationResult.Failed))
             throw InvalidLogin();
-        var seed = secrets.Unprotect(encrypted, $"totp:{id}");
+
+        long step;
+        var seed = secrets.Unprotect(candidate.Totp, $"totp:{id}");
         try
         {
             var totp = new Totp(seed);
-            if (!totp.VerifyTotp(input.Code, out var step, new VerificationWindow(1, 1)))
+            if (!totp.VerifyTotp(input.Code, out step, new VerificationWindow(1, 1)) || step <= candidate.LastStep)
                 throw InvalidLogin();
-            await using var tx = await db.BeginTransactionAsync();
-            if (await Store.Execute(db,
-                    "UPDATE users SET last_totp_step=$2 WHERE id=$1 AND active AND last_totp_step<$2 AND auth_version=$3",
-                    id, step, authVersion) != 1)
-                throw InvalidLogin();
-            await Store.Audit(db, username, "login", username);
-            await tx.CommitAsync();
         }
         finally
         {
             CryptographicOperations.ZeroMemory(seed);
         }
+
+        if (candidate.ProfileId is Guid profile)
+        {
+            if (candidate.Role == "owner" || candidate.ExternalId is not Guid externalId)
+                throw InvalidLogin();
+            role = await DirectoryProfiles.AuthenticateAlias(store, secrets, profile, externalId, input.Password, token)
+                ?? throw InvalidLogin();
+        }
+
+        await using var db = await store.Open(token);
+        await using var tx = await db.BeginTransactionAsync(token);
+        var authVersion = await Store.Scalar<long?>(db, """
+            UPDATE users SET last_totp_step=$2,role=$4,auth_version=auth_version+CASE WHEN role<>$4 THEN 1 ELSE 0 END
+            WHERE id=$1 AND active AND last_totp_step<$2 AND auth_version=$3 RETURNING auth_version
+            """, id, step, candidate.Version, role) ?? throw InvalidLogin();
+        await Store.Audit(db, username, candidate.ProfileId is null ? "login" : "login_directory", username);
+        await tx.CommitAsync(token);
         var claims = new[]
         {
             new Claim(ClaimTypes.NameIdentifier, id.ToString()),
@@ -160,8 +172,9 @@ internal static class Accounts
         await using var db = await store.Open();
         return Results.Ok(await Store.Json(db, """
             SELECT coalesce(jsonb_agg(x ORDER BY x->>'username'),'[]')::text
-            FROM (SELECT jsonb_build_object('id',id,'username',username,'role',role,'active',active,
-                  'createdAt',created_at) x FROM users) u
+            FROM (SELECT jsonb_build_object('id',u.id,'username',u.username,'role',u.role,'active',u.active,
+                  'createdAt',u.created_at,'directory',l.user_id IS NOT NULL) x
+              FROM users u LEFT JOIN directory_user_links l ON l.user_id=u.id) u
             """));
     }
 
@@ -175,6 +188,22 @@ internal static class Accounts
         var result = await InsertUser(db, secrets, hashes, name, Password(input.Password), role);
         await Store.Audit(db, Actor(http), "create_user", name);
         await tx.CommitAsync();
+        return Results.Ok(result);
+    }
+
+    private static async Task<IResult> CreateDirectoryUser(DirectoryUserInput input, HttpContext http, Store store,
+        Secrets secrets, PasswordHasher<string> hashes)
+    {
+        var name = Store.Username(input.Username);
+        if (input.ProfileId == Guid.Empty || input.ExternalId == Guid.Empty)
+            throw new RequestError("Выберите профиль и пользователя из снимка каталога.");
+        await using var db = await store.Open(http.RequestAborted);
+        await using var tx = await db.BeginTransactionAsync(http.RequestAborted);
+        var result = await InsertUser(db, secrets, hashes, name, Secrets.NewToken(), "analyst");
+        var user = await Store.Scalar<Guid>(db, "SELECT id FROM users WHERE username=$1", name);
+        await DirectoryProfiles.LinkAlias(db, secrets, input.ProfileId, input.ExternalId, user);
+        await Store.Audit(db, Actor(http), "create_directory_user", name);
+        await tx.CommitAsync(http.RequestAborted);
         return Results.Ok(result);
     }
 
@@ -200,6 +229,9 @@ internal static class Accounts
         var role = input.Role is null ? null : Store.EnumValue(input.Role, "Роль", "admin", "analyst");
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
+        if (role is not null && await Store.Scalar<bool>(db,
+            "SELECT EXISTS(SELECT 1 FROM directory_user_links WHERE user_id=$1)", id))
+            throw new RequestError("Роль пользователя каталога определяется действующими группами.");
         var name = await Store.Scalar<string>(db, """
             UPDATE users
             SET role=coalesce($2::text,role),active=coalesce($3::boolean,active),auth_version=auth_version+1
@@ -259,4 +291,7 @@ internal static class Accounts
     internal sealed record LoginInput(string? Username, string? Password, string? Code);
     internal sealed record UserInput(string? Username, string? Password, string? Role);
     internal sealed record UserUpdateInput(string? Role, bool? Active);
+    internal sealed record DirectoryUserInput(string? Username, Guid ProfileId, Guid ExternalId);
+    private sealed record LoginCandidate(Guid Id, string Role, string Hash, byte[] Totp, long Version, long LastStep,
+        Guid? ProfileId, Guid? ExternalId);
 }

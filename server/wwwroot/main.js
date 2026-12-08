@@ -87,7 +87,7 @@ function showAuth(startup, username) {
     hint: 'Ключ выдаётся при установке сервера.' }), field('Название организации', 'organization', { required: true, maxlength: 180 }), ...signInFields]
     : [...signInFields, field('Код аутентификатора', 'code', { required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: 6 })];
   body.append(h('h1', {}, setup ? 'Первичная настройка' : 'Вход в систему'), h('p', { class: 'auth-description' }, setup
-    ? 'Создайте учётную запись владельца сервера.' : 'Используйте локальную учётную запись DLPsimple и код из приложения-аутентификатора.'),
+    ? 'Создайте учётную запись владельца сервера.' : 'Введите данные локальной учётной записи или выданный псевдоним и пароль каталога. Для входа нужен код аутентификатора.'),
   form(fields, setup ? 'Создать учётную запись' : 'Войти', async (data) => {
     const result = await api(setup ? '/setup' : '/login', { method: 'POST', body: Object.fromEntries(data) });
     if (setup) {
@@ -103,11 +103,11 @@ function searchNav() {
   const label = h('label', { class: 'search-field' }, icon('search', 20), input);
   const sections = h('section', { class: 'stack' }, label, results);
   const showObjects = canInvestigate(session.role);
-  const objects = showObjects && h('section', {}, subjectSearch({ onSelect: () => dialog.close() }));
+  const objects = showObjects && h('section', {}, subjectSearch({ includeCases: true, onSelect: () => dialog.close() }));
   const dialog = h('dialog', { class: 'dialog search-dialog', 'aria-labelledby': 'search-title' },
     h('div', { class: 'dialog-body' }, h('h2', { id: 'search-title' }, 'Поиск'),
       showObjects && h('div', { class: 'search-switch actions', role: 'group', 'aria-label': 'Область поиска' },
-        h('button', { type: 'button', class: 'button quiet', 'aria-pressed': 'true', onclick: () => switchTo(true) }, 'Компьютеры и пользователи'),
+        h('button', { type: 'button', class: 'button quiet', 'aria-pressed': 'true', onclick: () => switchTo(true) }, 'Компьютеры, пользователи и дела'),
         h('button', { type: 'button', class: 'button quiet', 'aria-pressed': 'false', onclick: () => switchTo(false) }, 'Разделы')),
       objects, sections,
       h('div', { class: 'actions' }, button('Закрыть', { onclick: () => dialog.close() }))));

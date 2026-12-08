@@ -9,7 +9,14 @@ const number = (value) => value.toLocaleString('ru-RU');
 
 export async function devices(main, { refresh, canInvestigate }) {
   const query = new URLSearchParams(location.hash.split('?')[1] || '');
-  const data = await api(`/fleet/devices?${query}`);
+  const [data, hierarchy] = await Promise.all([api(`/fleet/devices?${query}`), api('/fleet/groups')]);
+  const parents = new Map(hierarchy.map(item => [item.name, item.parent]));
+  const groupPath = name => {
+    const path = [name];
+    for (let parent = parents.get(name); parent && !path.includes(parent); parent = parents.get(parent))
+      path.unshift(parent);
+    return path.join(' › ');
+  };
   const items = data.items;
   const groups = data.groups.filter(Boolean);
   const selectedGroup = query.has('group') ? `group:${query.get('group')}` : '';
@@ -19,17 +26,31 @@ export async function devices(main, { refresh, canInvestigate }) {
   const filter = form([h('div', { class: 'filter-grid' },
     field('Имя устройства', 'q', { type: 'search', maxlength: 128, value: query.get('q') }),
     field('Группа', 'group', { choices: { '': 'Все группы', 'group:': 'Без группы',
-      ...Object.fromEntries(groups.map(name => [`group:${name}`, name])) }, value: selectedGroup }),
+      ...Object.fromEntries(groups.map(name => [`group:${name}`, groupPath(name)])) }, value: selectedGroup }),
+    field('Вложенные группы', 'includeDescendants', { choices: { '': 'Только выбранная группа', true: 'Включить дочерние' },
+      value: query.get('includeDescendants') }),
     field('Состояние', 'status', { choices: { '': 'Все состояния',
       ...Object.fromEntries(Object.entries(deviceStates).map(([key, value]) => [key, value[0]])) }, value: query.get('status') }),
     field('Версия агента', 'version', { choices: { '': 'Все версии', ...Object.fromEntries(data.versions.map(v => [v, v])) },
       value: query.get('version') }))], 'Применить фильтры', async values => {
     const next = new URLSearchParams();
     for (const key of ['q', 'status', 'version']) if (values.get(key)?.trim()) next.set(key, values.get(key).trim());
-    if (values.get('group')) next.set('group', values.get('group').slice('group:'.length));
+    if (values.get('group')) {
+      next.set('group', values.get('group').slice('group:'.length));
+      if (next.get('group') && values.get('includeDescendants')) next.set('includeDescendants', 'true');
+    }
     changePage(next);
   }, { compact: true });
   filter.querySelector('.form-actions').append(link('Сбросить', '#devices', { tone: 'quiet' }));
+  const groupsEditor = form([
+    field('Имя группы', 'name', { required: true, maxlength: 80, list: 'fleet-group-names' }),
+    field('Родитель', 'parent', { choices: { '': 'Верхний уровень',
+      ...Object.fromEntries(hierarchy.map(item => [`group:${item.name}`, groupPath(item.name)])) } }),
+  ], 'Сохранить группу', async (values) => {
+    await api('/fleet/groups', { method: 'PUT', body: { name: values.get('name').trim(),
+      parent: values.get('parent').slice('group:'.length) } });
+    await refresh();
+  }, { compact: true });
 
   const tokenForm = form([field('Срок действия, минут', 'minutes', { type: 'number', required: true, min: 1, max: 120, value: 30 }),
     field('Группа нового устройства', 'group', { maxlength: 80, list: 'fleet-group-names',
@@ -73,12 +94,13 @@ export async function devices(main, { refresh, canInvestigate }) {
         updateSelection();
       } });
     return [checkbox, h('div', { class: 'cell-stack' }, canInvestigate
-      ? h('a', { class: 'table-link', href: timelineHref({ deviceId: item.id }) }, val(item.hostname))
+      ? h('a', { class: 'table-link', href: timelineHref({ subjectDeviceId: item.id }) }, val(item.hostname))
       : h('strong', {}, val(item.hostname)), h('small', {}, val(item.os))),
-      item.group || 'Без группы', pill(...(deviceStates[item.status] || [val(item.status), 'neutral'])), mono(item.version),
+      item.group ? groupPath(item.group) : 'Без группы', pill(...(deviceStates[item.status] || [val(item.status), 'neutral'])), mono(item.version),
       date(item.lastSeen), listDetails([['Политика', item.policyVersion], ['В очереди', item.queueDepth]]),
       disclosure('Сведения', [listDetails([['Идентификатор', mono(item.id)], ['Зарегистрировано', date(item.registeredAt)],
         ['Источник', item.sourceStatus && metadata(item.sourceStatus)], ['Ошибка', item.error]]),
+      !item.revoked && hardwareDetails(item.id),
       !item.revoked && deviceGroupForm(item, refresh), !item.revoked && item.group && deploymentKey(item), revoke])];
   });
   const directory = table('Рабочие станции', [selectPage, 'Устройство', 'Группа', 'Статус', 'Версия', 'Последний сигнал',
@@ -94,6 +116,8 @@ export async function devices(main, { refresh, canInvestigate }) {
     link('Пакеты Windows', '#releases', { tone: 'quiet', symbol: 'releases' }),
     button('Обновить', { symbol: 'refresh', onclick: refresh })), feedback,
     h('datalist', { id: 'fleet-group-names' }, groups.map(value => h('option', { value }))),
+    disclosure('Структура групп', [groupsEditor, table('Иерархия', ['Группа', 'Путь'],
+      hierarchy.map(item => [item.name, groupPath(item.name)]), 'Именованных групп пока нет.')]),
     disclosure('Регистрация устройства', [h('p', {}, 'Передайте временный ключ администратору рабочей станции через защищённый канал.'), tokenForm]),
     panel('Рабочие станции', [h('div', { class: 'panel-body' }, filter), bulk, directory, (pageCount > 1 || data.page > 1) && pages], count));
 
@@ -111,6 +135,30 @@ export async function devices(main, { refresh, canInvestigate }) {
   }
   function changePage(next) {
     location.hash = next.size ? `devices?${next}` : 'devices';
+  }
+  function hardwareDetails(deviceId) {
+    const body = h('div', { role: 'status' });
+    const details = disclosure('Оборудование', body);
+    let loading = false;
+    details.addEventListener('toggle', async () => {
+      if (!details.open || loading) return;
+      loading = true;
+      body.textContent = 'Загрузка снимка';
+      try {
+        const { snapshot } = await api(`/fleet/devices/${id(deviceId)}/hardware`);
+        body.replaceChildren(snapshot ? listDetails([
+          ['Архитектура', snapshot.architecture],
+          ['Логические процессоры', number(snapshot.logicalCpuCount)],
+          ['Установленная память', `${(snapshot.memoryBytes / 1024 ** 3).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} ГиБ`],
+          ['Время сбора', date(snapshot.collectedAt)],
+        ]) : h('p', {}, 'Актуального снимка оборудования нет.'));
+      } catch (error) {
+        body.replaceChildren(errorMessage(error));
+      } finally {
+        loading = false;
+      }
+    });
+    return details;
   }
   function deploymentKey(item) {
     let issued = item.updateKeyIssued;
@@ -170,6 +218,23 @@ export async function releases(main) {
     message.append(h('p', { class: 'notice success' }, 'Задание назначено. Прогресс появится по сигналам агентов группы.'));
     await reload();
   });
+  const pilotForm = form([
+    field('Пилотная группа', 'pilotGroup', { choices: groups, required: true }),
+    field('Основная группа', 'mainGroup', { choices: groups, required: true }),
+    field('Подготовленный пакет', 'packageName', { choices: targets, required: true }),
+    field('Начало пилота', 'startsAt', { type: 'datetime-local', hint: 'Время браузера. Пустое поле запускает пилот сразу.' }),
+  ], 'Назначить пилот', async (values, message) => {
+    const pilotGroup = values.get('pilotGroup');
+    const mainGroup = values.get('mainGroup');
+    if (pilotGroup === mainGroup) throw new Error('Выберите две разные группы.');
+    if (![pilotGroup, mainGroup].every(group => deployments.configuredGroups.includes(group)))
+      throw new Error('Подготовьте ключи обновления Windows для обеих групп.');
+    const choice = values.get('startsAt');
+    await api('/fleet/windows-rollouts/pilot', { method: 'POST', body: { pilotGroup, mainGroup,
+      packageName: values.get('packageName'), startsAt: choice ? new Date(choice).toISOString() : undefined } });
+    message.append(h('p', { class: 'notice success' }, 'Пилот назначен. Основная группа ждёт подтверждения.'));
+    await reload();
+  });
 
   main.replaceChildren(title('Пакеты Windows', 'Версии агентов, подготовленные пакеты и развёртывание DLPsimple по группам.',
     link('Устройства', '#devices', { tone: 'quiet', symbol: 'devices' }), button('Обновить задания', { symbol: 'refresh', onclick: reload })), feedback,
@@ -177,7 +242,8 @@ export async function releases(main) {
       h('p', { class: 'text-block' }, 'Компьютеры забирают задания через задачу Windows, установленную ИТ. Итоговая версия в таблице подтверждается сигналом агента.'),
       !groupNames.length ? h('p', { class: 'notice' }, 'Назначьте действующим устройствам именованную группу.') : [
         disclosure('Подключить задачу Windows', h('p', { class: 'text-block' }, 'Откройте сведения о станции в разделе «Устройства», выдайте индивидуальный ключ обновления и передайте его через корпоративное средство управления.')),
-        packages.length ? disclosure('Назначить пакет группе', rolloutForm) : h('p', { class: 'notice' }, 'Импортируйте готовый пакет DLPsimple в доверенный каталог сервера.')],
+        packages.length ? disclosure('Назначить пакет группе', rolloutForm) : h('p', { class: 'notice' }, 'Импортируйте готовый пакет DLPsimple в доверенный каталог сервера.'),
+        packages.length && groupNames.length > 1 && disclosure('Пилотное развёртывание', pilotForm)],
       history)),
     panel('Версии в группах', table('Распределение версий агентов', ['Группа', 'Версия', 'Устройств', 'На связи', 'Без первого сигнала'],
       versions.map(item => [item.group || 'Без группы', mono(item.version), number(item.total), number(item.online), number(item.pending)]),
@@ -193,13 +259,29 @@ export async function releases(main) {
 
   function draw() {
     history.replaceChildren(table('Задания развёртывания', ['Группа', 'Версия', 'Состояние', 'Начало', 'Доступно до', 'Выданы ключи', 'Подтверждённая версия', 'Управление'],
-      deployments.items.map(item => [item.group, mono(item.version), pill(...(rolloutStates[item.status] || [item.status, 'neutral'])),
+      deployments.items.map(item => [h('div', { class: 'cell-stack' }, item.group,
+        item.mainGroup && h('small', {}, `Пилот перед «${item.mainGroup}»`)), mono(item.version),
+        pill(...(rolloutStates[item.status] || [item.status, 'neutral'])),
         date(item.startsAt), date(item.expiresAt), `${number(item.eligible)} из ${number(item.total)}`, `${number(item.reported)} из ${number(item.total)}`,
+        h('div', { class: 'cell-stack' }, item.mainGroup && (item.mainRolloutId ? h('small', {}, 'Основная группа назначена') :
+          item.pilotReady ? approveMain(item) : h('small', {}, 'Основная группа ждёт подтверждения')),
         ['scheduled', 'active'].includes(item.status) && button('Остановить', { tone: 'danger-text', onclick: async () => {
           if (!await confirmAction('Остановить развёртывание?', 'Windows-задача перестанет получать этот пакет. Выполненная установка останется в силе.', 'Остановить')) return;
           try { await api(`/fleet/windows-rollouts/${id(item.id)}`, { method: 'DELETE' }); await reload(); }
           catch (error) { feedback.replaceChildren(errorMessage(error)); }
-        } })]), 'Задания ещё не назначены.'));
+        } }))]), 'Задания ещё не назначены.'));
+  }
+  function approveMain(item) {
+    return disclosure('Подтвердить основную группу', form([
+      field('Начало основной фазы', 'startsAt', { type: 'datetime-local', hint: 'Пустое поле запускает установку сразу.' }),
+    ], 'Подтвердить', async values => {
+      if (!await confirmAction('Подтвердить основную группу?', `Версия ${item.version} будет назначена группе «${item.mainGroup}».`,
+        'Подтвердить')) return;
+      const choice = values.get('startsAt');
+      await api(`/fleet/windows-rollouts/${id(item.id)}/approve-main`, { method: 'POST',
+        body: { startsAt: choice ? new Date(choice).toISOString() : undefined } });
+      await reload();
+    }, { compact: true }));
   }
   async function reload() {
     if (loading) return;
