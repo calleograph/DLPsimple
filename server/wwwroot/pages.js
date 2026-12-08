@@ -7,7 +7,7 @@ export const commonCategories = {
   session: 'Сессии Windows', application: 'Приложения', process: 'Процессы', powershell: 'PowerShell',
   administration: 'Администрирование', diagnostic: 'Диагностика', browser: 'Браузер', directory: 'Каталог',
   corporate: 'Корпоративный источник', security: 'Безопасность', 'test-screenshot': 'Тестовый снимок',
-  file: 'Файлы и передача', print: 'Печать Windows',
+  file: 'Файлы и передача', print: 'Печать Windows', usb: 'USB-накопители',
 };
 const policyCategories = { ...commonCategories, 'software-inventory': 'Установленные приложения Windows',
   'hardware-inventory': 'Оборудование Windows' };
