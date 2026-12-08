@@ -1,4 +1,4 @@
-param([string]$CandidateInstaller)
+param([string]$CandidateInstaller, [string]$CandidateImage)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -15,6 +15,7 @@ $origin = 'https://dlp.test:18443'
 $candidate = ![string]::IsNullOrWhiteSpace($CandidateInstaller)
 if ($candidate) {
     $CandidateInstaller = (Resolve-Path -LiteralPath $CandidateInstaller).Path
+    $CandidateImage = (Resolve-Path -LiteralPath $CandidateImage).Path
     $candidateVersion = (Get-Content VERSION -Raw).Trim()
 }
 
@@ -63,8 +64,8 @@ try {
         RedirectStandardError = (Join-Path $work 'linux-docker.err'); PassThru = $true
     }
     $daemon = Start-Process @process
-    $candidateCommit = if ($candidate) { $env:GITHUB_SHA } else { '' }
-    Invoke-Distro bash "$linuxRepo/scripts/release/direct-linux-guest.sh" "$linuxRepo" "$linuxWork" "$linuxRelease" $candidateCommit
+    $linuxCandidateImage = if ($candidate) { (Invoke-Distro wslpath -au $CandidateImage.Replace('\', '/')).Trim() } else { '' }
+    Invoke-Distro bash "$linuxRepo/scripts/release/direct-linux-guest.sh" "$linuxRepo" "$linuxWork" "$linuxRelease" $linuxCandidateImage
     Write-Host 'Configuring Windows DNS and certificate trust for the disposable test'
     $hosts = Join-Path $env:SystemRoot 'System32/drivers/etc/hosts'
     Add-Content -LiteralPath $hosts -Encoding Ascii -Value "`r`n127.0.0.1 dlp.test"
@@ -76,7 +77,7 @@ try {
     if ($candidate) {
         $arguments.Installer = $CandidateInstaller
         $arguments.CandidateVersion = $candidateVersion
-        Write-Host "Testing the built Windows installer and Linux image from $candidateCommit"
+        Write-Host "Testing the built Windows installer and Linux image from $env:GITHUB_SHA"
     }
     else {
         $signerPath = Join-Path $downloads 'dlpsimple-test-signer.cer'

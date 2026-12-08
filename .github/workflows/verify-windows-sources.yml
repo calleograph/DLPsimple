@@ -10,7 +10,27 @@ permissions:
   contents: read
 
 jobs:
+  server-image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build this Linux candidate
+        shell: bash
+        run: |
+          docker build --build-arg "DLP_COMMIT=$GITHUB_SHA" -f server/Dockerfile -t dlpsimple:direct-candidate .
+          docker image save dlpsimple:direct-candidate | gzip -1 > "$RUNNER_TEMP/dlp-direct-image.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-linux-v060-image
+          path: ${{ runner.temp }}/dlp-direct-image.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
   direct:
+    needs: server-image
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
@@ -35,9 +55,14 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $env:DLP_ISCC "/DAppBuildVersion=$version" client/installer/DLPsimple.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-linux-v060-image
+          path: ${{ runner.temp }}
       - name: Exercise native workstation sources and export their investigation
         shell: pwsh
-        run: ./scripts/release/verify-windows-linux.ps1 -CandidateInstaller ./client/artifacts/installer/DLPsimple-Setup-win-x64.exe
+        run: |
+          ./scripts/release/verify-windows-linux.ps1 -CandidateInstaller ./client/artifacts/installer/DLPsimple-Setup-win-x64.exe -CandidateImage (Join-Path $env:RUNNER_TEMP 'dlp-direct-image.tar.gz')
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
