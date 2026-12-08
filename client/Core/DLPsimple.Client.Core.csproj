@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../server/AuditProtocol/WindowsFileAudit.cs" Link="WindowsFileAudit.cs" />
+    <Compile Include="../../server/AuditProtocol/PowerShellAudit.cs" Link="PowerShellAudit.cs" />
   </ItemGroup>
 </Project>
