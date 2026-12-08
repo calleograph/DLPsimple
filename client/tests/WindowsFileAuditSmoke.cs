@@ -21,6 +21,7 @@ internal static class WindowsFileAuditSmoke
             var collector = new EventCollector(storage, sid);
             var policy = new ClientPolicy(1, true, ["file"], ["pwsh.exe"], null, null,
                 FileScopes: [$"fixture|{directory}"]);
+            var filePaths = new WindowsFilePaths(policy.FileScopes);
             var device = Guid.NewGuid();
             var status = "not-checked";
             ClientEvent[] events = [];
@@ -38,28 +39,34 @@ internal static class WindowsFileAuditSmoke
                     e.Context["relativePath"] == "audit-proof.txt");
                 var blocked = events.FirstOrDefault(e => e.Action == "file-access-denied" &&
                     e.Context["relativePath"] == "audit-denied.txt");
-                if (read is not null && write is not null && blocked is not null)
+                if (read is not null && write is not null)
                 {
                     if (status != "matching-events-observed")
                         throw new InvalidOperationException("The Windows Security file audit status did not reflect the native results.");
-                    foreach (var entry in new[] { read, write, blocked }.DistinctBy(entry => entry.Id))
+                    var denialLogged = FixtureRecords(since).Any(row => row is { EventId: 4656 } &&
+                        row.Path.EndsWith(@"\audit-denied.txt", StringComparison.OrdinalIgnoreCase) &&
+                        ((StandardEventKeywords)row.Keywords).HasFlag(StandardEventKeywords.AuditFailure));
+                    if (denialLogged && blocked is null)
+                        throw new InvalidOperationException("Windows logged the fixture's denied write, but the collector lost it.");
+                    foreach (var entry in new[] { read, write, blocked }.OfType<ClientEvent>().DistinctBy(entry => entry.Id))
                     {
-                        VerifyOriginal(directory, entry);
+                        VerifyOriginal(directory, entry, filePaths);
                         Console.WriteLine("DLP_NATIVE_FILE_EVENT " + JsonSerializer.Serialize(entry, JsonSerializerOptions.Web));
                     }
+                    Console.WriteLine("DLP_NATIVE_FILE_DENIAL " + (denialLogged ? "security-event-confirmed" : "not-logged-by-windows"));
                     return;
                 }
                 await Task.Delay(TimeSpan.FromMilliseconds(500));
             }
-            throw new InvalidOperationException("The native file audit did not contain both data rights and the denied write. " +
+            throw new InvalidOperationException("The native file audit did not contain both data rights. " +
                 JsonSerializer.Serialize(new { status, projected = events, original = FixtureRecords(since) }));
         }
         finally { scratch.Delete(recursive: true); }
     }
 
-    private static IReadOnlyList<object> FixtureRecords(DateTime since)
+    private static IReadOnlyList<FixtureRecord> FixtureRecords(DateTime since)
     {
-        var records = new List<object>();
+        var records = new List<FixtureRecord>();
         var filter = FormattableString.Invariant(
             $"*[System[(EventID=4656 or EventID=4663) and TimeCreated[@SystemTime >= '{since:O}']]]");
         using var reader = new EventLogReader(new EventLogQuery("Security", PathType.LogName, filter));
@@ -73,12 +80,12 @@ internal static class WindowsFileAuditSmoke
             var values = record.GetPropertyValues(selector);
             if (values is [string path, var type, var mask] &&
                 path.Contains("dlp-native-files", StringComparison.OrdinalIgnoreCase))
-                records.Add(new { eventId = record.Id, recordId = record.RecordId, path, type, mask, record.Keywords });
+                records.Add(new FixtureRecord(record.Id, record.RecordId, path, type, mask, record.Keywords ?? 0));
         }
         return records;
     }
 
-    private static void VerifyOriginal(string directory, ClientEvent entry)
+    private static void VerifyOriginal(string directory, ClientEvent entry, WindowsFilePaths filePaths)
     {
         var fields = entry.Context;
         var filter = $"*[System[(EventID={fields["eventId"]}) and (EventRecordID={fields["recordId"]})]]";
@@ -94,9 +101,12 @@ internal static class WindowsFileAuditSmoke
         var outcome = entry.Result == "success" ? StandardEventKeywords.AuditSuccess : StandardEventKeywords.AuditFailure;
         if (entry.Account != original["SubjectUserSid"] ||
             !string.Equals(entry.Session, original["SubjectLogonId"], StringComparison.OrdinalIgnoreCase) ||
-            !string.Equals(original["ObjectName"], Path.Combine(directory, fields["relativePath"]), StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(filePaths.ToDos(original["ObjectName"]), Path.Combine(directory, fields["relativePath"]),
+                StringComparison.OrdinalIgnoreCase) ||
             fields["accessMask"] != FormattableString.Invariant($"0x{mask & 7:x}") ||
             !((StandardEventKeywords)(record.Keywords ?? 0)).HasFlag(outcome))
             throw new InvalidOperationException("The audit event differed from the original native Windows record.");
     }
+
+    private sealed record FixtureRecord(int EventId, long? RecordId, string Path, object? Type, object? Mask, long Keywords);
 }

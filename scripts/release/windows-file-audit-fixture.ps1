@@ -40,6 +40,9 @@ try {
             $sid, [Security.AccessControl.FileSystemRights]'WriteData, AppendData',
             [Security.AccessControl.AccessControlType]::Deny)
         $acl.AddAccessRule($rule)
+        $denyAudit = [Security.AccessControl.FileSystemAuditRule]::new(
+            $sid, [Security.AccessControl.FileSystemRights]::FullControl, [Security.AccessControl.AuditFlags]::Failure)
+        $acl.AddAuditRule($denyAudit)
         Set-Acl -LiteralPath $denied -AclObject $acl
         return
     }

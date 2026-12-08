@@ -26,11 +26,6 @@ internal sealed class EventCollector(Storage storage, string account)
             securityIds.Add("EventID=4688 or EventID=4689");
         if (policy.Allows("session"))
             securityIds.Add("EventID=4624 or EventID=4634 or EventID=4647 or EventID=4800 or EventID=4801");
-        var filesConfigured = policy.FileScopes is { Length: > 0 };
-        if (policy.Allows("file") && filesConfigured)
-            securityIds.Add("EventID=4656 or EventID=4663");
-        if (policy.Allows("usb"))
-            securityIds.Add("EventID=6416");
         if (policy.Allows("administration"))
             securityIds.Add("EventID=1102 or EventID=4697 or EventID=4698 or EventID=4699 or EventID=4700 or EventID=4701 or EventID=4702 or " +
                 "EventID=4719 or EventID=4720 or EventID=4722 or EventID=4724 or EventID=4725 or EventID=4726 or " +
@@ -43,24 +38,35 @@ internal sealed class EventCollector(Storage storage, string account)
         return new()
         {
             ["windows-security"] = security.Status,
-            ["windows-administration"] = CategoryStatus("administration", security.Cursor?.LastAdministration),
-            ["windows-session-audit"] = CategoryStatus("session", security.Cursor?.LastSession),
+            ["windows-administration"] = policy.Allows("administration")
+                ? EventStatus(security.Status, security.Cursor?.LastAdministration) : "disabled",
+            ["windows-session-audit"] = policy.Allows("session")
+                ? EventStatus(security.Status, security.Cursor?.LastSession) : "disabled",
             [PrintAudit.Source] = ReadPrintStatus(deviceId, policy, since, cancellationToken),
-            ["windows-file-audit"] = policy.Allows("file") && !filesConfigured ? "file-scope-missing" :
-                CategoryStatus("file", security.Cursor?.LastFileAudit),
-            ["windows-usb-audit"] = CategoryStatus("usb", security.Cursor?.LastUsbAudit),
+            ["windows-file-audit"] = AssetStatus(isUsb: false),
+            ["windows-usb-audit"] = AssetStatus(isUsb: true),
             ["windows-powershell"] = policy.Allows("powershell")
-                ? ReadChannel(deviceId, WindowsPowerShell, [PowerShellEvents], "powershell.cursor", policy, since, cancellationToken).Status
+                ? ReadChannel(deviceId, WindowsPowerShell, ["EventID=4103 or " + PowerShellEvents], "powershell.cursor", policy, since, cancellationToken).Status
                 : "disabled",
             ["powershell-7"] = policy.Allows("powershell")
                 ? ReadChannel(deviceId, PowerShellCore, [PowerShellEvents], "powershell-core.cursor", policy, since, cancellationToken).Status
                 : "disabled"
         };
 
-        string CategoryStatus(string category, DateTime? last) => !policy.Allows(category) ? "disabled" :
-            security.Status is "ready" or "bookmark-recovered"
+        string EventStatus(string status, DateTime? last) => status is "ready" or "bookmark-recovered"
                 ? (last >= since ? "matching-events-observed" : "no-matching-events")
-                : security.Status;
+                : status;
+
+        string AssetStatus(bool isUsb)
+        {
+            if (!policy.Allows(isUsb ? "usb" : "file"))
+                return "disabled";
+            if (!isUsb && policy.FileScopes is not { Length: > 0 })
+                return "file-scope-missing";
+            var (status, cursor) = ReadChannel(deviceId, Security, [isUsb ? "EventID=6416" : "EventID=4656 or EventID=4663"],
+                isUsb ? "usb-audit.cursor" : "file-audit.cursor", policy, since, cancellationToken);
+            return EventStatus(status, isUsb ? cursor?.LastUsbAudit : cursor?.LastFileAudit);
+        }
     }
 
     private string ReadPrintStatus(Guid device, ClientPolicy policy, DateTime since, CancellationToken cancellationToken)
@@ -138,6 +144,7 @@ internal sealed class EventCollector(Storage storage, string account)
         var lastSession = cursor?.LastSession;
         var lastFileAudit = cursor?.LastFileAudit;
         var lastUsbAudit = cursor?.LastUsbAudit;
+        var filePaths = stateFile == "file-audit.cursor" ? new WindowsFilePaths(policy.FileScopes) : null;
         var status = "ready";
         for (var index = 0; index < 256; index++)
         {
@@ -151,7 +158,7 @@ internal sealed class EventCollector(Storage storage, string account)
             var utc = created.ToUniversalTime();
             var entry = channel == PrintAudit.Channel
                 ? ReadPrint(record, deviceId, provider, recordId, utc, policy)
-                : ReadWindowsEvent(record, deviceId, channel, provider, recordId, utc, policy);
+                : ReadWindowsEvent(record, deviceId, channel, provider, recordId, utc, policy, filePaths);
             // The profile collector covers its own account. WEC or a separately approved system collector covers machine-wide administration.
             if (entry is not null && (entry.Account == account || entry.Category == "usb"))
             {
@@ -178,9 +185,11 @@ internal sealed class EventCollector(Storage storage, string account)
     }
 
     private ClientEvent? ReadWindowsEvent(EventLogRecord record, Guid deviceId, string channel, string provider,
-        long recordId, DateTime utc, ClientPolicy policy)
+        long recordId, DateTime utc, ClientPolicy policy, WindowsFilePaths? filePaths)
     {
         var fields = ReadFields(record, account);
+        if (filePaths is not null && fields is not null)
+            fields["ObjectName"] = filePaths.ToDos(fields.GetValueOrDefault("ObjectName"));
         var keywords = (StandardEventKeywords)(record.Keywords ?? 0);
         return fields is null ? null :
             WindowsEvents.Convert(deviceId, channel, provider, record.Id, recordId, utc, fields, policy,
@@ -219,6 +228,7 @@ internal sealed class EventCollector(Storage storage, string account)
             4720 or 4722 or 4724 or 4725 or 4726 or 4738 => ["SubjectLogonId", "TargetSid"],
             4728 or 4729 or 4732 or 4733 or 4756 or 4757 => ["SubjectLogonId", "TargetSid", "MemberSid"],
             1102 => ["SubjectLogonId"],
+            4103 => ["ContextInfo"],
             4104 => ["ScriptBlockId", "MessageNumber", "MessageTotal"],
             4105 or 4106 => ["ScriptBlockId", "RunspaceId"],
             6416 => ["ClassId", "DeviceId"],
@@ -227,10 +237,10 @@ internal sealed class EventCollector(Storage storage, string account)
         if (fields.Length == 0)
             return null;
 
-        var scripting = record.Id is 4104 or 4105 or 4106;
+        var scripting = record.Id is 4103 or 4104 or 4105 or 4106;
         var actorKey = record.Id switch
         {
-            4104 or 4105 or 4106 => "UserID",
+            4103 or 4104 or 4105 or 4106 => "UserID",
             4624 or 4634 or 4647 or 4800 or 4801 => "TargetUserSid",
             _ => "SubjectUserSid"
         };

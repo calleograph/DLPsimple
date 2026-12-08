@@ -78,6 +78,7 @@ public static class WindowsEvents
                     context["scopeId"] = file.ScopeId;
                     context["relativePath"] = file.RelativePath;
                     context["accessMask"] = FormattableString.Invariant($"0x{mask & 7:x}");
+                    context["policyVersion"] = policy.Version.ToString(CultureInfo.InvariantCulture);
                     if (ApplicationName(Read("ProcessName")) is { } fileApplication && policy.AllowsApplication(fileApplication))
                         context["application"] = fileApplication;
                     break;
@@ -211,14 +212,23 @@ public static class WindowsEvents
             action = "audit-log-cleared";
             source = "windows-security";
         }
-        else if (eventId is 4104 or 4105 or 4106 && policy.Allows("powershell") &&
+        else if (eventId is 4103 or 4104 or 4105 or 4106 && policy.Allows("powershell") &&
                  ((channel == "Microsoft-Windows-PowerShell/Operational" && provider == "Microsoft-Windows-PowerShell") ||
                   (channel == "PowerShellCore/Operational" && provider == "PowerShellCore")))
         {
             category = "powershell";
             source = channel == "PowerShellCore/Operational" ? "powershell-7" : "windows-powershell";
             account = Sid(Read("UserID"));
-            if (eventId == 4104)
+            if (eventId == 4103)
+            {
+                if (source != "windows-powershell" || account is null ||
+                    !PowerShellAudit.TryProject(Read("ContextInfo"), out var command, out var runspace))
+                    return null;
+                action = PowerShellAudit.Action;
+                context["commandName"] = command;
+                context["runspaceId"] = runspace.ToString("D");
+            }
+            else if (eventId == 4104)
             {
                 action = "script-block-processed";
                 if (Guid.TryParse(Read("ScriptBlockId"), out var processedBlock) && processedBlock != Guid.Empty)
