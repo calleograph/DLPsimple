@@ -135,7 +135,7 @@ function Read-WorkstationInBrowser([string]$DeviceId) {
         $null = Browser-Post '/url' @{ url = "$Origin/#events?subjectDeviceId=$DeviceId" }
         # A browser can handle a hash-only navigation without reloading the authenticated application.
         $null = Browser-Post '/refresh' @{}
-        $check = @'
+        $verifyBrowserScript = @'
 const text = document.body.innerText;
 const coverage = [...document.querySelectorAll('details')].find((item) => item.querySelector('summary')?.innerText.includes('Покрытие источников'));
 if (coverage) coverage.open = true;
@@ -143,7 +143,7 @@ return text.includes('Добавление участника группы') && 
     coverage?.innerText.includes('Администрирование Windows Security');
 '@
         $null = Wait-For 'both native operations rendered in the workstation card' {
-            (Browser-Post '/execute/sync' @{ script = $check; args = @() }).value
+            (Browser-Post '/execute/sync' @{ script = $verifyBrowserScript; args = @() }).value
         } 45
         $screen = (Invoke-RestMethod "$browser/screenshot" -TimeoutSec 15).value
         [IO.File]::WriteAllBytes((Join-Path $Output 'direct-windows-linux-workstation.png'), [Convert]::FromBase64String($screen))
@@ -154,6 +154,27 @@ return text.includes('Добавление участника группы') && 
             try { $null = Invoke-RestMethod -Method Delete -Uri $browser -TimeoutSec 10 } catch { }
         }
         Stop-Process -Id $driver.Id -ErrorAction SilentlyContinue
+    }
+}
+
+function Read-InstalledClientActivity([string]$DeviceId) {
+    $started = [DateTime]::UtcNow
+    $fixture = Join-Path $PSScriptRoot '../../client/tests/ActivityWindows/DLPsimple.Client.ActivityWindows.csproj'
+    # The fixture activates Notepad; the evidence is read only from the installed agent's Linux timeline.
+    & dotnet run --project $fixture -c Release -- --extended | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'The visible Windows test scenario did not complete.' }
+    $wtsId = (Get-Process -Id $PID).SessionId.ToString()
+    Wait-For 'native Notepad and WTS interval delivered directly by the installed agent' {
+        $focus = Call-Api GET "/events?subjectDeviceId=$DeviceId&category=application&limit=200" | Where-Object {
+            $_.source -eq 'windows-session' -and $_.action -eq 'foreground-observed' -and
+            $_.context.application -eq 'notepad.exe' -and [int]$_.context.durationMs -ge 12000 -and
+            $_.account -eq $sid.Value -and $_.session -eq $wtsId -and [datetime]$_.occurredAt -ge $started
+        } | Select-Object -First 1
+        $observation = Call-Api GET "/events?subjectDeviceId=$DeviceId&category=session&limit=200" | Where-Object {
+            $_.source -eq 'windows-session' -and $_.action -eq 'session-observed' -and [int]$_.context.durationMs -ge 12000 -and
+            $_.account -eq $sid.Value -and $_.session -eq $wtsId -and [datetime]$_.occurredAt -ge $started
+        } | Select-Object -First 1
+        if ($focus -and $observation) { return @{ focus = $focus; session = $observation } }
     }
 }
 
@@ -262,23 +283,25 @@ try {
         throw 'The repeat changed the original server evidence.'
     }
 
+    $activity = Read-InstalledClientActivity $device.id
     $case = Call-Api POST '/cases' @{
         title = 'Прямая доставка Windows Security на Linux'; description = 'Изолированный стенд с опубликованным DLPsimple 0.4.0.'
         basis = 'Синтетическое изменение локальной группы в одноразовой Windows VM'; severity = 'low'
         from = $since.ToString('o'); to = [DateTime]::UtcNow.AddSeconds(1).ToString('o')
     }
-    foreach ($event in $online, $offline) {
+    foreach ($event in $online, $offline, $activity.focus, $activity.session) {
         $null = Call-Api POST "/cases/$($case.id)/events" @{ eventId = $event.id }
     }
     $null = Call-Api PATCH "/cases/$($case.id)" @{
         status = 'review'; findings = 'Windows зафиксировал добавление и удаление тестового участника. Сервер получил обе записи по HTTPS. Запись об удалении пережила остановку HTTPS, перезапуск процесса Windows и восстановление Linux-сервера. Искусственное восстановление защищённой очереди прошло без дубля.'
-        limitations = 'Испытан Windows Server 2025 и отдельное ядро Linux WSL2. Перезапуск процесса клиента не заменяет проверку перезагрузки Windows. В этом деле только подтверждённые операции локальной группы.'
+        limitations = 'Испытан Windows Server 2025 и отдельное ядро Linux WSL2. Перезапуск процесса клиента не заменяет проверку перезагрузки Windows. Интервалы фокуса и сеанса получены непосредственно от установленного клиента во время нативного прогона с Notepad.'
     }
     $null = Invoke-WebRequest "$api/cases/$($case.id)/report?format=pdf&preset=management" -WebSession $session -Headers $headers -OutFile (Join-Path $Output 'direct-windows-linux-report.pdf') -TimeoutSec 50
     $null = Invoke-WebRequest "$api/cases/$($case.id)/report?format=csv" -WebSession $session -Headers $headers -OutFile (Join-Path $Output 'direct-windows-linux-events.csv') -TimeoutSec 30
     $csv = Import-Csv -LiteralPath (Join-Path $Output 'direct-windows-linux-events.csv')
-    if (@($csv).Count -ne 2 -or $csv.Идентификатор -notcontains $online.id -or $csv.Идентификатор -notcontains $offline.id) {
-        throw 'The PDF/CSV case path did not contain both verified records.'
+    $expectedIds = @($online.id, $offline.id, $activity.focus.id, $activity.session.id)
+    if (@($csv).Count -ne $expectedIds.Length -or @($expectedIds | Where-Object { $csv.Идентификатор -notcontains $_ }).Count -ne 0) {
+        throw 'The case export did not contain all verified records.'
     }
     $pdf = Join-Path $Output 'direct-windows-linux-report.pdf'
     $linuxPdf = (& wsl.exe --distribution $Distro --user root -- wslpath -au $pdf.Replace('\', '/')).Trim()
@@ -286,8 +309,8 @@ try {
     $pdfLines = & wsl.exe --distribution $Distro --user root -- docker exec dlpdirect-web-1 pdftotext /tmp/direct-acceptance.pdf -
     $pdfText = $pdfLines -join [Environment]::NewLine
     if ($LASTEXITCODE -ne 0 -or $pdfText -notmatch [regex]::Escape($added.recordId) -or
-        $pdfText -notmatch [regex]::Escape($removed.recordId)) {
-        throw 'The generated management PDF did not contain both original native Event Log record numbers.'
+        $pdfText -notmatch [regex]::Escape($removed.recordId) -or $pdfText -notmatch 'notepad\.exe') {
+        throw 'The generated management PDF did not contain the native Event Log numbers and observed application.'
     }
     @{
         release = 'v0.4.0'; windowsVersion = [Environment]::OSVersion.VersionString
@@ -295,6 +318,7 @@ try {
         workstationId = $device.id; policyVersion = $policy.version; caseId = $case.id
         online = @{ windows = $added; linux = $online }
         offline = @{ windows = $removed; linux = $offline; replayPreservedReceivedAt = $true }
+        activity = $activity
     } | ConvertTo-Json -Depth 16 | Set-Content -LiteralPath (Join-Path $Output 'direct-windows-linux-evidence.json') -Encoding UTF8
     Write-Host "Verified actual Linux investigation, report PDF and CSV, and native Windows records $($added.recordId) and $($removed.recordId)"
     Read-WorkstationInBrowser $device.id
