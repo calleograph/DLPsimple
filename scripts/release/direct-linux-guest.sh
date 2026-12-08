@@ -12,10 +12,15 @@ kernel=$(uname -r)
 [[ $kernel == *microsoft-standard-WSL2* ]]
 printf 'Linux kernel used by PostgreSQL and DLPsimple: %s\n' "$kernel"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends ca-certificates curl openssl python3 docker.io docker-compose-v2 iproute2 kmod >/root/dlp-apt.log
+printf 'Installing the Linux container runtime\n'
+apt=(apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=15 -o Acquire::https::Timeout=15)
+timeout 120 "${apt[@]}" update -qq
+if ! timeout 180 "${apt[@]}" install -y -qq --no-install-recommends ca-certificates curl openssl python3 docker.io docker-compose-v2 iproute2 kmod >/root/dlp-apt.log; then
+    tail -30 /root/dlp-apt.log >&2
+    exit 1
+fi
 nohup dockerd >/root/dlp-docker.log 2>&1 </dev/null &
-for attempt in {1..30}; do
+for _ in {1..30}; do
     if docker info >/dev/null 2>&1; then break; fi
     sleep 1
 done
@@ -24,6 +29,7 @@ if ! docker info >/dev/null 2>&1; then
     exit 1
 fi
 
+printf 'Downloading published baseline %s\n' "$tag"
 for name in SHA256SUMS SHA256SUMS.sig server-release.json server-release.json.sig "dlpsimple-server-linux-$tag.tar.gz" server-image.tar.gz DLPsimple-Setup-win-x64.exe dlpsimple-test-signer.cer; do
     curl -fsSL --proto '=https' --proto-redir '=https' --max-time 300 --retry 2 -o "$release/$name" "$base/$name"
 done
