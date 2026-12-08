@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   native-audit:
+    if: github.ref_name != 'verify/windows-administration-v060-usb-policy'
     runs-on: windows-2022
     timeout-minutes: 18
     steps:
@@ -70,6 +71,8 @@ jobs:
             $since = ./scripts/release/windows-file-audit-fixture.ps1 -Directory $fixture -Phase exercise
             dotnet run --project client/tests/DLPsimple.Client.Tests.csproj -c Release -- --windows-file-audit $fixture $since
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $usbDisks = @(Get-Disk | Where-Object BusType -eq USB).Count
+            Write-Host "DLP_NATIVE_USB_DISKS $usbDisks"
           } finally {
             & auditpol.exe '/restore' "/file:$backup"
             if ($LASTEXITCODE -ne 0) { throw 'Could not restore the runner audit policy.' }

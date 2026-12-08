@@ -28,6 +28,9 @@ internal static class WindowsFileAuditSmoke
             for (var attempt = 0; attempt < 30; ++attempt)
             {
                 var sources = collector.Read(device, policy, since, CancellationToken.None);
+                if (sources["windows-usb-audit"] != "disabled" ||
+                    storage.ReadState<LogCursor>("usb-audit.cursor") is not null)
+                    throw new InvalidOperationException("The file-only policy ran USB audit.");
                 status = sources["windows-file-audit"];
                 events = storage.Peek(50).Select(item => item.Event).ToArray();
                 if (events.Any(item => item.Context["scopeId"] != "fixture" ||
@@ -53,6 +56,11 @@ internal static class WindowsFileAuditSmoke
                         VerifyOriginal(directory, entry, filePaths);
                         Console.WriteLine("DLP_NATIVE_FILE_EVENT " + JsonSerializer.Serialize(entry, JsonSerializerOptions.Web));
                     }
+                    var usbOnly = policy with { Categories = ["usb"] };
+                    var usbHealth = collector.Read(device, usbOnly, since, CancellationToken.None)["windows-usb-audit"];
+                    if (usbHealth is not ("no-matching-events" or "matching-events-observed"))
+                        throw new InvalidOperationException("USB policy did not enable the native Security query: " + usbHealth);
+                    Console.WriteLine("DLP_NATIVE_USB_POLICY off=disabled,cursor=absent on=" + usbHealth);
                     Console.WriteLine("DLP_NATIVE_FILE_DENIAL " + (denialLogged ? "security-event-confirmed" : "not-logged-by-windows"));
                     return;
                 }
