@@ -5,6 +5,7 @@ import { timelineHref } from './subject-search.js';
 import { caseReport } from './case-report.js';
 import { caseGallery } from './case-gallery.js';
 import { materialActions } from './integration-actions.js';
+import { caseFileMove } from './file-stores.js';
 
 const statusTone = { open: 'info', review: 'warn', closed: 'good' };
 const severityTone = { low: 'neutral', medium: 'info', high: 'warn', critical: 'bad' };
@@ -23,7 +24,7 @@ function goToCase(caseId) { location.hash = `cases/${id(caseId)}`; }
 
 export async function cases(main, { key, refresh, session }) {
   if (key) {
-    await caseDetail(main, key, refresh, session.username);
+    await caseDetail(main, key, refresh, session);
     return;
   }
   const items = list(await api('/cases'));
@@ -52,7 +53,7 @@ export async function cases(main, { key, refresh, session }) {
   ]), 'Расследований ещё нет. Откройте дело, чтобы собрать его хронологию и материалы.'), h('span', { class: 'count' }, items.length)));
 }
 
-async function caseDetail(main, key, refresh, currentUser) {
+async function caseDetail(main, key, refresh, session) {
   const endpoint = `/cases/${id(key)}`;
   const [item, integrations] = await Promise.all([api(endpoint), api('/integration-actions').then(list)]);
   const caseEvents = list(item.events);
@@ -129,7 +130,9 @@ async function caseDetail(main, key, refresh, currentUser) {
     matchedCount.textContent = query ? `Найдено ${matches.length} из ${caseMaterials.length}` : `Материалов: ${caseMaterials.length}`;
     materialList.replaceChildren(table('Материалы', ['Файл', 'Загружен', 'Целостность', 'Привязка', 'Доступ'], matches.map((material) => [
       h('div', { class: 'cell-stack' }, h('strong', {}, material.name), h('small', {}, val(material.contentType)),
-        material.sourceDeviceId && h('small', {}, 'Получено от корпоративного приложения')),
+        material.sourceDeviceId && h('small', {}, 'Получено от корпоративного приложения'),
+        material.canMove && h('small', {}, material.storageName || 'PostgreSQL'),
+        material.previousCopies > 0 && h('small', {}, `Прежних копий: ${material.previousCopies}`)),
       date(material.createdAt), mono(material.sha256), mono(material.eventId), h('div', { class: 'cell-stack' },
         link('Скачать', apiPath(`${endpoint}/materials/${id(material.id)}`), { download: true, symbol: 'releases' }),
         material.contentType === 'image/png' && disclosure('Просмотр изображения', h('img', {
@@ -144,9 +147,12 @@ async function caseDetail(main, key, refresh, currentUser) {
     { type: 'search', placeholder: 'Имя файла или текст материала' });
   const materialTools = h('div', { class: 'panel-body filter-grid',
     oninput: () => renderMaterials(materialSearch.querySelector('input').value) }, materialSearch, materialView);
+  const moveFiles = session.role === 'owner' && caseFileMove(endpoint, caseMaterials, () => {
+    renderMaterials(materialSearch.querySelector('input').value);
+  });
   const comments = list(item.comments);
   const feedback = h('div', { role: 'status' });
-  const revokeMember = (member) => member.username !== currentUser && button('Отозвать', { tone: 'danger-text', onclick: async () => {
+  const revokeMember = (member) => member.username !== session.username && button('Отозвать', { tone: 'danger-text', onclick: async () => {
     if (!await confirmAction('Отозвать доступ к делу?', `${member.username} больше не сможет открыть это расследование.`, 'Отозвать доступ')) return;
     try { await api(`${endpoint}/members/${id(member.username)}`, { method: 'DELETE' }); await refresh(); }
     catch (error) { feedback.replaceChildren(errorMessage(error)); }
@@ -165,7 +171,7 @@ async function caseDetail(main, key, refresh, currentUser) {
         link('Фильтры и снимки', timelineHref({ caseId: item.id, from: item.from, to: item.to }), { tone: 'quiet', symbol: 'arrow' }),
         link('Все события', timelineHref({ from: item.from, to: item.to }), { tone: 'quiet' }))),
     panel('Подтверждающие материалы', [caseMaterials.length > 0 && materialTools, materialList,
-      h('div', { class: 'panel-body stack' }, disclosure('Загрузить материал', materialForm), appImage)], matchedCount),
+      h('div', { class: 'panel-body stack' }, disclosure('Загрузить материал', materialForm), moveFiles, appImage)], matchedCount),
     reportBuilder,
     h('div', { class: 'equal-grid' },
       panel('Записи по делу', [comments.length ? h('ul', { class: 'comments' }, comments.map((comment) => h('li', {},

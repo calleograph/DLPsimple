@@ -32,8 +32,13 @@ load_instance() {
 }
 
 compose() {
+    local -a config=(--file "$repo_root/deploy/compose.yaml")
+    if [[ -n "${DLP_FILE_STORAGE_MOUNT_SOURCE:-}" ]]; then
+        [[ "$DLP_FILE_STORAGE_MOUNT_SOURCE" == /* ]] || fail "Укажите абсолютный путь к внешнему тому."
+        config+=(--file "$repo_root/deploy/file-storage-mount.yaml")
+    fi
     COMPOSE_PROFILES='' docker compose --env-file "$DLP_STATE_DIR/instance.env" \
-        --project-name "$DLP_PROJECT" --file "$repo_root/deploy/compose.yaml" "$@"
+        --project-name "$DLP_PROJECT" "${config[@]}" "$@"
 }
 
 project_is_empty() {

@@ -317,7 +317,7 @@ td .key-values div { grid-template-columns: auto minmax(42px, 1fr); }
   .table-cell-label { display: block; font-size: .82rem; font-weight: 660; color: var(--muted); overflow-wrap: anywhere; }
   .table-cell-value { min-width: 0; overflow-wrap: anywhere; }
   .table-cell-value :is(.tabular, .cell-stack, .disclosure, .disclosure .disclosure-body) { min-width: 0; white-space: normal; }
-  .table-cell-value .disclosure-body { padding-inline: 5px; }
+  .table-cell-value .disclosure-body { padding-inline: 8px; }
   .table-cell-value .key-values div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
 .text-block { color: var(--ink); max-width: 70ch; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -378,12 +378,12 @@ td .key-values div { grid-template-columns: auto minmax(42px, 1fr); }
 .field :is(input, select, textarea):hover, .search-field input:hover { border-color: var(--accent); }
 .field :is(input, select, textarea):focus-visible, .search-field input:focus-visible { outline-offset: 1px; }
 .field :is(input, textarea)::placeholder, .search-field input::placeholder { color: var(--muted); opacity: 1; }
-.field input[type='file'] { padding: 5px 8px; }
+.field input[type='file'] { padding: 8px; }
 .field textarea { resize: vertical; }
 .checkbox-set { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; border: 1px solid var(--border); border-radius: 6px; margin: 0; padding: 8px 12px; }
 .checkbox { display: flex; align-items: center; min-height: 28px; gap: 8px; }
 .checkbox input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
-.notice { display: grid; gap: 8px; background: var(--muted-surface); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
+.notice { display: grid; gap: 8px; background: var(--muted-surface); border: 1px solid var(--border); border-radius: 6px; padding: 8px 12px; }
 .notice.error { color: var(--bad); background: var(--bad-wash); border-color: var(--bad); }
 .notice.success { color: var(--good); background: var(--good-wash); }
 .notice .button { justify-self: start; }

@@ -1,6 +1,6 @@
 using Npgsql;
 
-internal sealed class Retention(Store store, ILogger<Retention> logger) : BackgroundService
+internal sealed class Retention(Store store, Secrets secrets, ILogger<Retention> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -10,6 +10,7 @@ internal sealed class Retention(Store store, ILogger<Retention> logger) : Backgr
             try
             {
                 await Clean(stoppingToken);
+                await CaseFileStorage.Clean(store, secrets, stoppingToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

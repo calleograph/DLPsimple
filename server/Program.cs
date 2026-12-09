@@ -162,6 +162,7 @@ Devices.Map(api);
 WindowsRollouts.Map(api);
 SoftwareInventory.Map(api);
 Investigations.Map(api);
+FileStores.Map(api);
 Administration.Map(api);
 ContentRules.Map(api);
 Operations.Map(api);

@@ -137,11 +137,9 @@ internal static class IntegrationFlows
             var saved = await Store.Scalar<Guid>(db, "SELECT integration_id FROM material_s3_copies WHERE material_id=$1", materialId);
             if (saved != Guid.Empty && saved != connector.Id)
                 throw new RequestError("У материала уже есть копия в другом настроенном хранилище.", 409);
-            _ = await Investigations.MaterialBytes(db, secrets, id, materialId);
-            var protectedBytes = await Store.Scalar<byte[]>(db,
-                "SELECT content_protected FROM materials WHERE id=$1 AND case_id=$2", materialId, id);
+            var payload = await CaseFileStorage.Read(db, secrets, id, materialId, token);
             using var client = S3Client(connector);
-            using var stream = new MemoryStream(protectedBytes!, writable: false);
+            using var stream = new MemoryStream(payload.Envelope, writable: false);
             _ = await client.PutObjectAsync(new PutObjectRequest
             {
                 BucketName = connector.Details.Scope, Key = ObjectKey(id, materialId), InputStream = stream,
