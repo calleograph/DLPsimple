@@ -23,6 +23,7 @@ internal static class Administration
         api.MapGet("/settings", Settings).RequireAuthorization("manage");
         api.MapPatch("/settings", UpdateSettings).RequireAuthorization("manage");
         api.MapGet("/policies", Policies).RequireAuthorization("manage");
+        api.MapGet("/policies/effective", ReadFleetPolicy).RequireAuthorization("manage");
         api.MapPost("/policies", WritePolicy).RequireAuthorization("manage");
         api.MapPost("/policies/{version:int}/rollback", RollbackPolicy).RequireAuthorization("manage");
         api.MapGet("/audit", AuditLog).RequireAuthorization("owner");
@@ -82,6 +83,55 @@ internal static class Administration
     internal static Task<JsonElement> Policy(NpgsqlConnection db, string group = "") => Store.Json(db,
         "SELECT " + PolicyJson + "::text FROM policies WHERE group_name IN ('',$1) " +
         "ORDER BY (group_name=$1) DESC,version DESC LIMIT 1", group);
+
+    internal static string FleetPolicyQuery(string group) => $"""
+        WITH RECURSIVE lineage(name,depth) AS (
+            SELECT ({group})::text,0
+            UNION ALL
+            SELECT f.parent_name,l.depth+1 FROM fleet_groups f JOIN lineage l ON f.name=l.name
+            WHERE f.parent_name IS NOT NULL
+        ) CYCLE name SET is_cycle USING path
+        SELECT p.* FROM (
+            SELECT name,depth FROM lineage WHERE NOT is_cycle
+            UNION ALL SELECT '',2147483647 WHERE ({group})<>''
+        ) AS scope
+        JOIN LATERAL (
+            SELECT * FROM policies WHERE group_name=scope.name ORDER BY version DESC LIMIT 1
+        ) AS p ON true
+        ORDER BY scope.depth LIMIT 1
+        """;
+
+    internal static Task<JsonElement> DevicePolicy(NpgsqlConnection db, string group, string? sourceKind) =>
+        sourceKind == "windows" ? FleetPolicy(db, group) : Policy(db, group);
+
+    private static Task<JsonElement> FleetPolicy(NpgsqlConnection db, string group)
+    {
+        var query = FleetPolicyQuery("$1");
+        return Store.Json(db, $"""
+        SELECT ({PolicyJson} || CASE WHEN legacy.preserved IS NULL THEN jsonb_build_object()
+            ELSE jsonb_build_object('enabled',p.enabled OR cardinality(legacy.preserved)>0,'categories',
+                (CASE WHEN p.enabled THEN array_remove(array_remove(p.categories,'keyboard'),'screen')
+                    ELSE ARRAY[]::text[] END) || legacy.preserved)
+            END)::text
+        FROM ({query}) p
+        -- These separately managed categories retain their existing direct assignment.
+        LEFT JOIN LATERAL (
+            SELECT CASE WHEN general.enabled THEN ARRAY(
+                SELECT category FROM unnest(general.categories) AS category WHERE category IN ('keyboard','screen')
+            ) ELSE ARRAY[]::text[] END AS preserved
+            FROM policies general WHERE general.group_name='' ORDER BY general.version DESC LIMIT 1
+        ) legacy ON p.group_name NOT IN ('',$1)
+        """, group);
+    }
+
+    private static async Task<IResult> ReadFleetPolicy(string? group, Store store)
+    {
+        var target = Store.Require(group, "Группа", 80, 0);
+        var query = FleetPolicyQuery("$1");
+        await using var db = await store.Open();
+        return Results.Ok(await Store.Json(db,
+            $"SELECT {PolicyJson}::text FROM ({query}) p", target));
+    }
 
     private static async Task<IResult> Policies(Store store)
     {

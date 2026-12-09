@@ -12,6 +12,7 @@ internal sealed record ScreenCapture(Guid Id, DateTime OccurredAt, string Accoun
 internal sealed class Storage
 {
     internal const int MaxQueue = 5000;
+    private const int MaxCaptureBytes = 128 * 1024 * 1024;
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("DLPsimple.Client.v1");
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly string root;
@@ -105,9 +106,14 @@ internal sealed class Storage
         {
             if (File.Exists(path))
                 return true;
-            var captures = Directory.EnumerateFiles(queue, "*.capture").Order(StringComparer.Ordinal).ToArray();
-            if (captures.Length >= 256)
+            var captures = Directory.EnumerateFiles(queue, "*.capture").Order(StringComparer.Ordinal).ToList();
+            var bytes = captures.Sum(path => new FileInfo(path).Length);
+            while (captures.Count > 0 && (captures.Count >= 256 || bytes + capture.Image.Length > MaxCaptureBytes))
+            {
+                bytes -= new FileInfo(captures[0]).Length;
                 File.Delete(captures[0]);
+                captures.RemoveAt(0);
+            }
             Write(path, capture);
             return true;
         }

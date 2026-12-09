@@ -10,8 +10,9 @@ export const commonCategories = {
   file: 'Файлы и передача', print: 'Печать Windows', usb: 'USB-накопители',
   keyboard: 'Ввод с клавиатуры', screen: 'Снимки экрана',
 };
-const policyCategories = { ...commonCategories, 'software-inventory': 'Установленные приложения Windows',
-  'hardware-inventory': 'Оборудование Windows' };
+const policyCategories = { ...commonCategories, screen: 'Периодические снимки экрана',
+  'screen-events': 'Снимки при смене окна или вкладки', 'screen-continuous': 'Непрерывная запись экрана',
+  'software-inventory': 'Установленные приложения Windows', 'hardware-inventory': 'Оборудование Windows' };
 const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журнал Windows Security', powershell: 'PowerShell',
   wef: 'Коллектор WEF', windows: 'Агент Windows', directory: 'Каталог', corporate: 'Корпоративная система',
   exchange: 'Exchange Server',
@@ -559,7 +560,7 @@ export async function policies(main, { refresh }) {
     Object.entries({ messageText: 'Текст сообщения', searchQuery: 'Поисковый запрос', commandText: 'Текст команды' }).map(([key, text]) =>
       h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'content', value: key, checked: list(current.contentFields).includes(key) }), text)));
   const edit = form([field('Группа назначения', 'group', { value: scope, maxlength: 80,
-    hint: 'Пустое поле обновит общую политику. Группа без собственной версии наследует общую.' }),
+    hint: 'Пустое поле обновит общую политику. Группа без собственной версии наследует политику ближайшей родительской группы, затем общую.' }),
     h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'enabled', checked: current.enabled }), 'Сбор разрешён'),
     categoriesControl,
     field('Разрешённые приложения', 'applications', { type: 'textarea', rows: 3, value: list(current.applications).join('\n'),

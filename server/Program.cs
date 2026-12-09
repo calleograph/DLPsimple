@@ -81,6 +81,11 @@ builder.Services.AddRateLimiter(options =>
     options.AddPolicy("enroll", context =>
         RateLimitPartition.GetFixedWindowLimiter(context.Connection.RemoteIpAddress?.ToString() ?? "unknown", _ =>
             new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+    options.AddPolicy("capture", context =>
+        // Continuous capture must not share one NAT quota across registered workstations.
+        RateLimitPartition.GetFixedWindowLimiter((context.Request.Headers.Authorization.ToString() is { Length: > 0 } credential
+            ? credential : context.Connection.RemoteIpAddress?.ToString()) ?? "unknown", _ =>
+            new FixedWindowRateLimiterOptions { PermitLimit = 300, Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
 });
 
 var app = builder.Build();

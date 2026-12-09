@@ -24,10 +24,13 @@ def smoke(config, scratch):
         "organization": "DLPsimple isolated keyboard and screen", "username": "evidence-owner", "password": password})
     call("POST", "/login", actor="owner", data=dict(username=owner["username"], password=password,
                                                     code=test.code(owner["totpSecret"])))
-    call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["keyboard", "screen", "browser"],
+    call("POST", "/policies", actor="owner", data=dict(enabled=True,
+        categories=["keyboard", "screen", "browser", "screen-events"],
         applications=[], description="Managed corporate workstations"))
     call("POST", "/rules", actor="owner", data=dict(label="Synthetic typed marker", field="keyboardText",
         mode="contains", pattern="Synthetic approved phrase", category="keyboard", severity="high", effect="detect"))
+    call("POST", "/rules", actor="owner", status=400, data=dict(label="Invalid trigger rule", field="pageUrl",
+        mode="contains", pattern="synthetic", category="screen-events", severity="low", effect="detect"))
     token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5})["token"]
     workstation = call("POST", "/enroll", data=dict(token=token, hostname="keyboard-workstation",
                                                    os="Windows test", version="0.6.0"))
@@ -95,6 +98,30 @@ def smoke(config, scratch):
     assert len(browser_events) == 2
     assert next(row for row in browser_events if row["action"] == "request-completed")["context"] == request["context"]
     assert {row["action"] for row in browser_events} == {"page-opened", "request-completed"}
+
+    tab_shot = uuid.uuid4()
+    tab_url = "https://portal.example.test/documents/report?tab=1"
+    tab_path = "/device/screenshots/" + str(tab_shot) + "?" + test.urllib.parse.urlencode({"pageUrl": tab_url})
+    call("POST", tab_path, key=browser["deviceToken"], status=204,
+         headers={"Content-Type": "image/jpeg"}, raw=jpeg)
+    call("POST", tab_path, key=browser["deviceToken"], status=204,
+         headers={"Content-Type": "image/jpeg"}, raw=jpeg)
+    call("POST", "/device/screenshots/" + str(uuid.uuid4()) + "?pageUrl=javascript:alert(1)",
+         key=browser["deviceToken"], status=400, headers={"Content-Type": "image/jpeg"}, raw=jpeg)
+    call("POST", "/device/screenshots/" + str(uuid.uuid4()), key=key, status=400,
+         headers={"Content-Type": "image/jpeg"}, raw=jpeg)
+    browser_rows = call("GET", test.params("/events", deviceId=browser["deviceId"]), actor="owner")
+    tab_row = next(row for row in browser_rows if row["action"] == "tab-captured")
+    assert tab_row["source"] == "managed-browser"
+    assert tab_row["actionLabel"] == "Снимок при смене вкладки"
+    assert tab_row["context"]["pageUrl"] == tab_url
+    assert tab_row["context"]["sha256"] == hashlib.sha256(jpeg).hexdigest()
+
+    for trigger in ("screen-events", "screen-continuous"):
+        call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=[trigger], applications=[],
+            description="Screen trigger " + trigger))
+        call("POST", "/device/screenshots/" + str(uuid.uuid4()), key=key, status=204,
+             headers={"Content-Type": "image/jpeg", "X-DLP-Account": ACCOUNT}, raw=jpeg)
 
     call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["keyboard"], applications=[],
         description="Screen capture stopped"))

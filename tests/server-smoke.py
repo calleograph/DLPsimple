@@ -620,10 +620,11 @@ def verify_fleet_hierarchy(call, enrollment):
         device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname=hostname))
         if hostname == "hierarchy-child":
             child_key = device["deviceToken"]
-    before = call("GET", "/device/policy", key=child_key)["version"]
     call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["hardware-inventory"],
          group="Эксплуатация", applications=[], description="Parent inventory"))
-    expect(call("GET", "/device/policy", key=child_key)["version"] == before, "policies stay scoped to an exact group")
+    inherited = call("GET", "/device/policy", key=child_key)
+    expect(inherited["group"] == "Эксплуатация" and "hardware-inventory" in inherited["categories"],
+           "a child group inherits the nearest ancestor policy instead of the global one")
     exact = call("GET", params("/fleet/devices", group="Эксплуатация"), actor="admin")
     tree = call("GET", params("/fleet/devices", group="Эксплуатация", includeDescendants="true"), actor="admin")
     expect([entry["hostname"] for entry in exact["items"]] == ["hierarchy-parent"], "exact fleet group is the default")

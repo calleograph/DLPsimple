@@ -6,7 +6,7 @@ using System.Text.Json;
 namespace DLPsimple.Client;
 
 [SupportedOSPlatform("windows")]
-internal sealed record ClientConfiguration(Uri Origin, bool ManagedUi)
+internal sealed record ClientConfiguration(Uri Origin, bool ManagedUi, bool Hidden)
 {
     private static readonly SecurityIdentifier TrustedInstaller = new("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
 
@@ -20,7 +20,8 @@ internal sealed record ClientConfiguration(Uri Origin, bool ManagedUi)
         using var document = JsonDocument.Parse(reader.ReadToEnd());
         var root = document.RootElement;
         var managed = root.TryGetProperty("managedUi", out var value) && value.GetBoolean();
-        if (managed)
+        var hidden = root.TryGetProperty("hidden", out var hiddenValue) && hiddenValue.GetBoolean();
+        if (managed || hidden)
         {
             var directory = new DirectoryInfo(Path.GetDirectoryName(path)!);
             if ((directory.Attributes & FileAttributes.ReparsePoint) != 0 ||
@@ -37,7 +38,7 @@ internal sealed record ClientConfiguration(Uri Origin, bool ManagedUi)
             address.Scheme != Uri.UriSchemeHttps || address.UserInfo.Length != 0 ||
             address.Query.Length != 0 || address.Fragment.Length != 0 || address.AbsolutePath != "/")
             throw new InvalidDataException("serverUrl must be an HTTPS origin");
-        return new ClientConfiguration(address, managed);
+        return new ClientConfiguration(address, managed, hidden);
     }
 
     private static void RequireProtected(FileSystemSecurity security, bool isDirectory)

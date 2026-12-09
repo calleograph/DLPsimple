@@ -10,7 +10,7 @@ internal static partial class Devices
 {
     internal static readonly string[] Categories =
         ["session", "application", "process", "powershell", "administration", "diagnostic", "browser", "directory",
-         "corporate", "security", "test-screenshot", "usb", "print", "keyboard", "screen",
+         "corporate", "security", "test-screenshot", "usb", "print", "keyboard", "screen", "screen-events", "screen-continuous",
          DocumentGateway.Category, SoftwareInventory.Category, HardwareInventory.Category];
     private static readonly HashSet<string> MetadataKeys = new(StringComparer.Ordinal)
     {
@@ -226,7 +226,8 @@ internal static partial class Devices
     {
         await using var db = await store.Open();
         var id = await Authenticate(db, http);
-        return Results.Ok(await Administration.Policy(db, await DeviceGroup(db, id)));
+        var sourceKind = await Store.Scalar<string>(db, "SELECT source_kind FROM devices WHERE id=$1", id);
+        return Results.Ok(await Administration.DevicePolicy(db, await DeviceGroup(db, id), sourceKind));
     }
 
     private static async Task<IResult> Heartbeat(HeartbeatInput input, HttpContext http, Store store)
@@ -293,7 +294,7 @@ internal static partial class Devices
         var browserBinding = sourceKind == "browser" ? await ReadBrowserBinding(db, device) : null;
         var exchangeScope = sourceKind == "exchange" ? await Store.Scalar<string>(db,
             "SELECT exchange_scope FROM devices WHERE id=$1", device) : null;
-        var policy = await Administration.Policy(db, await DeviceGroup(db, device));
+        var policy = await Administration.DevicePolicy(db, await DeviceGroup(db, device), sourceKind);
         var categories = policy.GetProperty("categories").EnumerateArray().Select(c => c.GetString()).ToHashSet();
         var apps = policy.GetProperty("applications").EnumerateArray().Select(c => c.GetString())
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -904,6 +905,7 @@ internal static partial class Devices
             ("windows-keyboard", "keys-recorded") => "Записан ввод с клавиатуры",
             ("windows-screen", "screen-captured") => "Сделан снимок экрана",
             ("managed-browser", "request-completed") => "Завершён запрос браузера",
+            ("managed-browser", "tab-captured") => "Снимок при смене вкладки",
             ("approved-receipt-winforms", "request-approved") => "Согласование заявки",
             _ => Action
         };

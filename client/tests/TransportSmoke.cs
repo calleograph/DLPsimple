@@ -36,7 +36,7 @@ internal static class TransportSmoke
         var savedConfig = File.ReadAllBytes(config);
         var initialConfig = ClientConfiguration.Read(config);
         var expectedOrigin = new Uri(auditProcess ? "https://dlp-ci.example.invalid/" : "https://dlp.example.invalid/");
-        if (Directory.Exists(profile) || initialConfig != new ClientConfiguration(expectedOrigin, !auditProcess))
+        if (Directory.Exists(profile) || initialConfig != new ClientConfiguration(expectedOrigin, !auditProcess, false))
             throw new InvalidOperationException("The smoke needs a clean runner profile and the installer smoke configuration.");
 
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
@@ -311,14 +311,14 @@ internal static class TransportSmoke
 
     private static void VerifyManagedConfiguration(string path, Uri origin, string fixtureConfig)
     {
-        if (ClientConfiguration.Read(path) != new ClientConfiguration(origin, true))
+        if (ClientConfiguration.Read(path) != new ClientConfiguration(origin, true, false))
             throw new InvalidOperationException("The product did not accept the protected managed configuration.");
 
         var testFile = new FileInfo(Path.Combine(Path.GetDirectoryName(path)!, $"acl-test-{Guid.NewGuid():N}.json"));
         File.WriteAllText(testFile.FullName, fixtureConfig);
         try
         {
-            if (ClientConfiguration.Read(testFile.FullName) != new ClientConfiguration(origin, true))
+            if (ClientConfiguration.Read(testFile.FullName) != new ClientConfiguration(origin, true, false))
                 throw new InvalidOperationException("The product did not accept the managed test file before the ACL change.");
             var testAcl = testFile.GetAccessControl();
             testAcl.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),

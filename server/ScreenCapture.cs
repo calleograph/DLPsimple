@@ -10,19 +10,22 @@ internal static partial class ScreenCapture
 
     internal static void Map(RouteGroupBuilder api)
     {
-        api.MapPost("/device/screenshots/{id:guid}", Submit).RequireRateLimiting("enroll");
+        api.MapPost("/device/screenshots/{id:guid}", Submit).RequireRateLimiting("capture");
         api.MapGet("/screenshots/{id:guid}", Read).RequireAuthorization("owner");
     }
 
     private const int MaxScreenshot = 4 * 1024 * 1024;
 
-    private static async Task<IResult> Submit(Guid id, HttpContext http, Store store, Secrets secrets, StorageLimits limits)
+    private static async Task<IResult> Submit(Guid id, string? pageUrl, HttpContext http, Store store,
+        Secrets secrets, StorageLimits limits)
     {
         var account = http.Request.Headers["X-DLP-Account"].ToString();
-        if (id == Guid.Empty || account.Length is not (> 4 and <= 184) || !Account().IsMatch(account) ||
-            http.Request.ContentType != "image/jpeg" ||
-            http.Request.ContentLength is not > 32 or > MaxScreenshot)
+        if (id == Guid.Empty || account.Length > 184 || (account.Length > 0 && !Account().IsMatch(account)) ||
+            http.Request.ContentType != "image/jpeg" || http.Request.ContentLength is not > 32 or > MaxScreenshot)
             throw new RequestError("Нужны идентификатор события, SID и один JPEG до 4 МиБ.");
+        if (pageUrl is { Length: > 2048 } || pageUrl is not null &&
+            (!Uri.TryCreate(pageUrl, UriKind.Absolute, out var page) || page.Scheme is not ("http" or "https")))
+            throw new RequestError("Недопустимый адрес страницы.");
 
         var token = http.RequestAborted;
         var bytes = new byte[checked((int)http.Request.ContentLength.Value)];
@@ -33,13 +36,24 @@ internal static partial class ScreenCapture
         await using var db = await store.Open(token);
         await using var tx = await db.BeginTransactionAsync(token);
         var device = await Devices.Authenticate(db, http, lockRow: true);
-        var group = await Store.Scalar<string>(db, "SELECT group_name FROM devices WHERE id=$1 AND source_kind='windows'", device);
-        if (group is null)
-            throw new RequestError("Снимки принимает только клиент Windows.", 403);
-        var policy = await Administration.Policy(db, group);
+        var registration = await Store.Json(db, """
+            SELECT jsonb_build_object('kind',source_kind,'group',group_name)::text FROM devices WHERE id=$1
+            """, device);
+        var kind = registration.GetProperty("kind").GetString();
+        var accepted = kind switch
+        {
+            "windows" => new[] { "screen", "screen-events", "screen-continuous" },
+            "browser" => new[] { "screen-events" },
+            _ => throw new RequestError("Снимки принимает только клиент Windows или управляемый браузер.", 403)
+        };
+        if (kind == "windows" && account.Length == 0)
+            throw new RequestError("Для снимка Windows требуется SID профиля.", 400);
+        if (kind == "browser")
+            account = "";
+        var policy = await Administration.DevicePolicy(db, registration.GetProperty("group").GetString()!, kind);
         if (!policy.GetProperty("enabled").GetBoolean() ||
-            !policy.GetProperty("categories").EnumerateArray().Any(item => item.GetString() == "screen"))
-            throw new RequestError("Действующая политика не разрешает снимки экрана.", 403);
+            !policy.GetProperty("categories").EnumerateArray().Any(item => accepted.Contains(item.GetString())))
+            throw new RequestError("Действующая политика не разрешает этот снимок.", 403);
 
         await limits.Check(db, token);
         var existing = await Store.Json(db, """
@@ -59,11 +73,15 @@ internal static partial class ScreenCapture
             ["screenshotId"] = id.ToString("D"), ["sha256"] = sha256,
             ["width"] = width.ToString(CultureInfo.InvariantCulture), ["height"] = height.ToString(CultureInfo.InvariantCulture)
         };
+        if (pageUrl is not null)
+            metadata["pageUrl"] = pageUrl;
+        var source = kind == "browser" ? "managed-browser" : "windows-screen";
+        var action = kind == "browser" ? "tab-captured" : "screen-captured";
         if (await Store.Execute(db, """
             INSERT INTO events(id,device_id,occurred_at,category,source,account,session,action,result,context,context_protected)
-            VALUES($1,$2,now(),'screen','windows-screen',$3,'','screen-captured','observed','{}',$4)
+            VALUES($1,$2,now(),'screen',$3,NULLIF($4,''),'',$5,'observed','{}',$6)
             ON CONFLICT(id) DO NOTHING
-            """, id, device, account,
+            """, id, device, source, account, action,
             secrets.Protect(JsonSerializer.SerializeToUtf8Bytes(metadata), $"event:{id}")) != 1)
             throw new RequestError("Идентификатор события занят.", 409);
         await Store.Execute(db, """

@@ -41,7 +41,8 @@ internal static class Workstations
             """, id);
         if (registration.ValueKind != JsonValueKind.Object)
             throw new RequestError("Регистрация источника не найдена.", 404);
-        var policy = await Administration.Policy(db, registration.GetProperty("policyGroup").GetString()!);
+        var policy = await Administration.DevicePolicy(db, registration.GetProperty("policyGroup").GetString()!,
+            registration.GetProperty("kind").GetString());
         var sources = await Store.Json(db, """
             WITH registered AS (
                 SELECT id,hostname,source_kind,source_status,last_heartbeat_at,policy_version,queue_depth,error,revoked
@@ -127,7 +128,7 @@ internal static class Workstations
         await Store.Audit(db, Accounts.Actor(http), "view_source_coverage", id.ToString());
         return Results.Ok(new { registration, sources, observations, from = start, to = end,
             policy = new { version = policy.GetProperty("version"), enabled = policy.GetProperty("enabled"),
-                categories = policy.GetProperty("categories") } });
+                categories = policy.GetProperty("categories"), group = policy.GetProperty("group") } });
     }
 
     private static async Task<IResult> View(Guid id, string? q, int? page, HttpContext http, Store store)
