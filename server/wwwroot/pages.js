@@ -644,6 +644,10 @@ export async function audits(main, { refresh }) {
     approve_windows_main: 'Подтверждение основной группы Windows',
     retention_delete_software: 'Очистка сведений о приложениях',
     create_integration: 'Добавление интеграции', remove_integration: 'Удаление интеграции', test_integration: 'Проверка интеграции',
+    create_file_store: 'Добавление файлового хранилища', update_file_store: 'Изменение файлового хранилища',
+    remove_file_store: 'Удаление файлового хранилища', check_file_store: 'Проверка файлового хранилища',
+    assign_file_store: 'Назначение файлового хранилища', move_case_material: 'Перенос материала',
+    clean_case_material_sources: 'Очистка исходных копий материалов',
     export_configuration: 'Экспорт конфигурации', import_configuration: 'Импорт конфигурации',
   };
   const filters = form([h('div', { class: 'field-row' },
@@ -776,7 +780,8 @@ export async function settings(main, { session, refresh }) {
     await api('/settings', { method: 'PATCH', body });
     message.replaceChildren(h('p', { class: 'notice success' }, 'Настройки сохранены.'));
   });
-  main.replaceChildren(title('Настройки системы', 'Идентификация организации, адрес сервера и сроки хранения.'),
+  const storage = session.role === 'owner' ? [link('Файловые хранилища', '#file-stores', { tone: 'quiet' })] : [];
+  main.replaceChildren(title('Настройки системы', 'Идентификация организации, адрес сервера и сроки хранения.', ...storage),
     panel('Общие настройки', h('div', { class: 'panel-body limited' }, general)),
     session.role === 'owner' && configuration(general, refresh));
 }

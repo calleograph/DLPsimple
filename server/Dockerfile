@@ -9,7 +9,7 @@ FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble
 LABEL org.opencontainers.image.title="DLPsimple" \
       org.opencontainers.image.source="https://github.com/calleograph/DLPsimple" \
       org.opencontainers.image.licenses="Apache-2.0"
-RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng libldap2 poppler-utils weasyprint fonts-dejavu-core && rm -rf /var/lib/apt/lists/* \
+RUN apt-get update && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-rus tesseract-ocr-eng libldap2 poppler-utils smbclient weasyprint fonts-dejavu-core && rm -rf /var/lib/apt/lists/* \
     && install -d -o app -g app -m 0750 /var/lib/dlpsimple /var/lib/dlpsimple/releases /var/lib/dlpsimple/operations/requests /var/lib/dlpsimple/operations/reports
 WORKDIR /app
 COPY --from=build /out/ .

@@ -22,6 +22,8 @@ internal static class Investigations
         cases.MapPost("/{id:guid}/events", Link);
         cases.MapPost("/{id:guid}/comments", Comment);
         cases.MapPost("/{id:guid}/materials", Upload);
+        cases.MapPost("/{id:guid}/materials/move", CaseFileStorage.Move).RequireAuthorization("owner");
+        cases.MapPost("/{id:guid}/materials/clean-sources", CaseFileStorage.CleanSources).RequireAuthorization("owner");
         cases.MapGet("/{id:guid}/materials/{materialId:guid}", ReadMaterial);
         cases.MapGet("/{id:guid}/report", Reports.Export);
     }
@@ -195,8 +197,11 @@ internal static class Investigations
         var text = await Extract(media, bytes, http.RequestAborted);
         var material = Guid.NewGuid();
         var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
-        await using var db = await store.Open();
-        await using var tx = await db.BeginTransactionAsync();
+        await using var db = await store.Open(http.RequestAborted);
+        await RequireAccess(db, id, Accounts.UserId(http));
+        var storage = await FileStores.Assigned(db, media);
+        var storageKey = await CaseFileStorage.Reserve(db, storage);
+        await using var tx = await db.BeginTransactionAsync(http.RequestAborted);
         await RequireAccess(db, id, Accounts.UserId(http), write: true);
         if (eventId is not null &&
             !await Store.Scalar<bool>(db, "SELECT EXISTS(SELECT 1 FROM case_events WHERE case_id=$1 AND event_id=$2)", id, eventId.Value))
@@ -204,11 +209,15 @@ internal static class Investigations
         if (await Store.Scalar<long>(db, "SELECT coalesce(sum(size),0) FROM materials WHERE case_id=$1", id)
                 + bytes.Length > 256L * 1024 * 1024)
             throw new RequestError("Достигнут лимит материалов для этого дела.", 413);
+        var envelope = secrets.Protect(bytes, $"material:{material}");
+        if (storage is { } target && storageKey is { } key)
+            await CaseFileStorage.Stage(db, secrets, target, key, envelope, http.RequestAborted);
         await Store.Execute(db, """
-            INSERT INTO materials(id,case_id,event_id,filename,content_type,sha256,size,content_protected,text_protected)
-            VALUES($1,$2,NULLIF($3,'00000000-0000-0000-0000-000000000000'::uuid),$4,$5,$6,$7,$8,$9)
+            INSERT INTO materials(id,case_id,event_id,filename,content_type,sha256,size,content_protected,text_protected,
+                storage_id,storage_key)
+            VALUES($1,$2,NULLIF($3,'00000000-0000-0000-0000-000000000000'::uuid),$4,$5,$6,$7,$8::bytea,$9,$10::uuid,$11::uuid)
             """, material, id, eventId ?? Guid.Empty, displayName, media, hash, bytes.Length,
-            secrets.Protect(bytes, $"material:{material}"), Seal(secrets, text, material, "ocr"));
+            storageKey is null ? envelope : null, Seal(secrets, text, material, "ocr"), storage, storageKey);
         await Store.Audit(db, Accounts.Actor(http), "upload_material", $"{id}:{material}");
         await tx.CommitAsync();
         return Results.Created($"/api/v1/cases/{id}/materials/{material}", new { id = material, sha256 = hash, ocrText = text });
@@ -316,24 +325,14 @@ internal static class Investigations
             media = row.GetString(0);
             filename = row.GetString(1);
         }
-        var bytes = await MaterialBytes(db, secrets, id, materialId);
+        var bytes = await MaterialBytes(db, secrets, id, materialId, http.RequestAborted);
         await Store.Audit(db, Accounts.Actor(http), "view_material", $"{id}:{materialId}");
         await tx.CommitAsync();
         return media == "image/png" ? Results.File(bytes, media) : Results.File(bytes, media, filename);
     }
 
-    internal static async Task<byte[]> MaterialBytes(NpgsqlConnection db, Secrets secrets, Guid caseId, Guid id)
-    {
-        await using var cmd = Store.Command(db,
-            "SELECT content_protected,sha256 FROM materials WHERE case_id=$1 AND id=$2", caseId, id);
-        await using var reader = await cmd.ExecuteReaderAsync();
-        if (!await reader.ReadAsync())
-            throw new RequestError("Материал не найден.", 404);
-        var bytes = secrets.Unprotect(reader.GetFieldValue<byte[]>(0), $"material:{id}");
-        if (!Convert.ToHexStringLower(SHA256.HashData(bytes)).Equals(reader.GetString(1), StringComparison.Ordinal))
-            throw new RequestError("Нарушена целостность материала.", 409);
-        return bytes;
-    }
+    internal static async Task<byte[]> MaterialBytes(NpgsqlConnection db, Secrets secrets, Guid caseId, Guid id,
+        CancellationToken token) => (await CaseFileStorage.Read(db, secrets, caseId, id, token)).Bytes;
 
     internal static async Task RequireAccess(NpgsqlConnection db, Guid id, Guid user, bool write = false)
     {
@@ -386,8 +385,10 @@ internal static class Investigations
         var materials = new List<CaseMaterial>();
         await using (var command = Store.Command(db, """
             SELECT m.id,filename,content_type,sha256,size,created_at,text_protected,event_id,s.integration_id,
-              m.source_device_id
+              m.source_device_id,m.storage_id,f.name,
+              (SELECT count(*)::int FROM file_storage_previous p WHERE p.material_id=m.id)
             FROM materials m LEFT JOIN material_s3_copies s ON s.material_id=m.id
+              LEFT JOIN file_stores f ON f.id=m.storage_id
             WHERE case_id=$1 ORDER BY created_at,m.id
             """, id))
         await using (var row = await command.ExecuteReaderAsync())
@@ -399,7 +400,9 @@ internal static class Investigations
                     row.GetInt32(4), row.GetDateTime(5),
                     row.IsDBNull(6) ? "" : Open(secrets, row.GetFieldValue<byte[]>(6), material, "ocr"),
                     row.IsDBNull(7) ? null : row.GetGuid(7),
-                    row.IsDBNull(8) ? null : row.GetGuid(8), row.IsDBNull(9) ? null : row.GetGuid(9)));
+                    row.IsDBNull(8) ? null : row.GetGuid(8), row.IsDBNull(9) ? null : row.GetGuid(9),
+                    row.IsDBNull(10) ? null : row.GetGuid(10), row.IsDBNull(11) ? null : row.GetString(11),
+                    row.IsDBNull(9), row.GetInt32(12)));
             }
         }
         return new CaseDetail(summary.Id, summary.Title, summary.Description, summary.Basis, summary.Severity,
@@ -422,7 +425,8 @@ internal static class Investigations
         string Status, DateTime From, DateTime To, DateTime CreatedAt, string Findings, string Limitations);
     internal sealed record CaseComment(Guid Id, string Author, DateTime CreatedAt, string Text, string Kind);
     internal sealed record CaseMaterial(Guid Id, string Name, string ContentType, string Sha256, int Size,
-        DateTime CreatedAt, string OcrText, Guid? EventId, Guid? S3Copy, Guid? SourceDeviceId);
+        DateTime CreatedAt, string OcrText, Guid? EventId, Guid? S3Copy, Guid? SourceDeviceId,
+        Guid? StorageId, string? StorageName, bool CanMove, int PreviousCopies);
     internal sealed record CaseDetail(Guid Id, string Title, string Description, string Basis, string Severity,
         string Status, DateTime From, DateTime To, DateTime CreatedAt, string Findings, string Limitations, System.Text.Json.JsonElement Members,
         IReadOnlyList<Devices.AuditEvent> Events, IReadOnlyList<CaseComment> Comments, IReadOnlyList<CaseMaterial> Materials);

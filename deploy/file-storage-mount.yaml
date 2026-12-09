@@ -1,0 +1,10 @@
+services:
+  web:
+    environment:
+      DLP_FILE_STORAGE_MOUNT_PATH: /mnt/dlpsimple-file-stores
+    volumes:
+      - type: bind
+        source: "${DLP_FILE_STORAGE_MOUNT_SOURCE:?Укажите путь внешнего тома}"
+        target: /mnt/dlpsimple-file-stores
+        bind:
+          create_host_path: false

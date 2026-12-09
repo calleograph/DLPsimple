@@ -4,6 +4,7 @@ import { cases } from './cases.js';
 import { devices, releases, software } from './fleet.js';
 import { subjectSearch } from './subject-search.js';
 import { incidents, integrations, rules, sources } from './governance.js';
+import { fileStores } from './file-stores.js';
 
 const routes = [
   ['Основное', [
@@ -18,6 +19,7 @@ const routes = [
     ['rules', 'Правила анализа', rules, 'события шаблоны контент условия'],
     ['sources', 'Источники аудита', sources, 'интеграции события корпоративные системы'],
     ['integrations', 'Интеграции', integrations, 'ldaps почта smtp exchange syslog siem s3 ollama'],
+    ['file-stores', 'Файловые хранилища', fileStores, 'smb unc nas материалы перенос'],
     ['users', 'Учётные записи', users, 'пользователи роли администраторы'],
     ['settings', 'Настройки системы', settings, 'организация время хранение адрес импорт экспорт конфигурация'],
     ['releases', 'Пакеты Windows', releases, 'загрузки клиенты версии'],
@@ -30,7 +32,7 @@ const routes = [
 ];
 
 const adminOnly = ['devices', 'policies', 'software', 'settings', 'releases', 'diagnostics', 'operations', 'rules', 'sources', 'integrations'];
-const ownerOnly = ['users', 'audit'];
+const ownerOnly = ['users', 'audit', 'file-stores'];
 const analystOnly = ['events', 'cases', 'incidents'];
 const canManage = (role) => role === 'admin' || role === 'owner';
 const canInvestigate = (role) => role === 'analyst' || role === 'owner';

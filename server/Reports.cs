@@ -45,7 +45,7 @@ internal static class Reports
                     throw new RequestError("Очередь отчётов занята. Повторите запрос позже.", 503);
                 try
                 {
-                    var previews = await Previews(db, secrets, report);
+                    var previews = await Previews(db, secrets, report, http.RequestAborted);
                     result = await LocalTools.Run("weasyprint", ["-", "-"],
                         Encoding.UTF8.GetBytes(Html(report, selection, evidence, previews)), 64 * 1024 * 1024,
                         TimeSpan.FromSeconds(45), http.RequestAborted);
@@ -74,7 +74,7 @@ internal static class Reports
                     PutWithHash(zip, manifest, "case.json", JsonSerializer.SerializeToUtf8Bytes(report, JsonSerializerOptions.Web));
                     foreach (var item in report.Materials)
                     {
-                        var image = await Investigations.MaterialBytes(db, secrets, id, item.Id);
+                        var image = await Investigations.MaterialBytes(db, secrets, id, item.Id, http.RequestAborted);
                         PutWithHash(zip, manifest, $"materials/{item.Id}{Investigations.MaterialExtension(item.ContentType)}", image);
                     }
                     Put(zip, "manifest.json", JsonSerializer.SerializeToUtf8Bytes(new { caseId = id, entries = manifest },
@@ -86,7 +86,7 @@ internal static class Reports
             }
             default:
                 media = "text/html; charset=utf-8";
-                result = Encoding.UTF8.GetBytes(Html(report, selection, evidence, await Previews(db, secrets, report)));
+                result = Encoding.UTF8.GetBytes(Html(report, selection, evidence, await Previews(db, secrets, report, http.RequestAborted)));
                 break;
         }
         await Store.Audit(db, Accounts.Actor(http), "export_case", $"{id}:{type}");
@@ -124,7 +124,7 @@ internal static class Reports
             """, report.Events.Select(item => item.Id).ToArray(), report.From, report.To);
 
     private static async Task<Dictionary<Guid, string>> Previews(Npgsql.NpgsqlConnection db, Secrets secrets,
-        Investigations.CaseDetail report)
+        Investigations.CaseDetail report, CancellationToken token)
     {
         var previews = new Dictionary<Guid, string>();
         var images = report.Materials.Where(item => item.ContentType == "image/png").ToArray();
@@ -132,7 +132,7 @@ internal static class Reports
         {
             foreach (var item in images)
             {
-                var bytes = await Investigations.MaterialBytes(db, secrets, report.Id, item.Id);
+                var bytes = await Investigations.MaterialBytes(db, secrets, report.Id, item.Id, token);
                 previews[item.Id] = "data:image/png;base64," + Convert.ToBase64String(bytes);
             }
         }

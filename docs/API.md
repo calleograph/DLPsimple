@@ -40,6 +40,10 @@
 
 ## Эксплуатация
 
+Владелец управляет профилями через `GET` и `POST /file-stores`, `PATCH` и `DELETE /file-stores/{id}` и `POST /file-stores/{id}/check`. `PUT /file-store-assignments` принимает `{format, storageId}` для `png`, `pdf` или `txt`. Значение `null` возвращает хранение новых файлов в PostgreSQL.
+
+Владелец с доступом к делу может вызвать `POST /cases/{id}/materials/move` с `{materialIds, storageId}` и `POST /cases/{id}/materials/clean-sources` с `{materialIds}`. Каждый запрос принимает до 40 идентификаторов и возвращает результат по каждому материалу. [Файловые хранилища](FILE-STORAGE.md)
+
 `/settings`, `/policies`, `/policies/effective`, `/diagnostics`, `/integrations`, `/client-releases` и `/operations` требуют административной роли. `GET /policies/effective?group=...` возвращает действующую политику Windows-группы с учётом родителей. `/audit` доступен владельцу. `GET /healthz` проверяет готовность БД и приложения.
 
 Владелец может экспортировать настройки и активные политики в зашифрованный файл запросом `POST /configuration/export` с `{passphrase}`. Для импорта используется `POST /configuration/import` с `{passphrase,content}`, где `content` содержит Base64 без префикса. Импорт применяет настройки организации и версии политик, сохраняя адрес, ключи и учётные записи целевого экземпляра.

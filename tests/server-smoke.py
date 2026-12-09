@@ -944,6 +944,30 @@ def smoke(config):
         call("POST", "/devices/" + inventory_device["deviceId"] + "/revoke", actor="admin", status=204)
         call("POST", hardware_endpoint, key=inventory_key, data=hardware, status=401)
         verify_fleet_hierarchy(call, enrollment)
+        store = call("POST", "/file-stores", actor="owner", status=201,
+                     data=dict(name="Synthetic case files", kind="local", address="case-files"))
+        store_id = store["id"]
+        expect(call("POST", f"/file-stores/{store_id}/check", actor="owner")["status"] == "ok",
+               "local file storage supports a write/read/delete probe")
+        call("GET", "/file-stores", actor="analyst", status=403)
+        call("PUT", "/file-store-assignments", actor="owner", status=204, data=dict(format="txt", storageId=store_id))
+        external = call("POST", path + "/materials", actor="owner", status=201, upload=(document, ""))["id"]
+        call("PUT", "/file-store-assignments", actor="owner", status=204, data=dict(format="txt", storageId=None))
+        files = {item["id"]: item for item in call("GET", path, actor="owner")["materials"]}
+        expect(files[external]["storageId"] == store_id and files[unlinked["id"]]["storageId"] is None,
+               "assignments route new files only")
+        call("POST", path + "/materials/move", actor="analyst", status=403,
+             data=dict(materialIds=[external], storageId=None))
+        moved = call("POST", path + "/materials/move", actor="owner", data=dict(materialIds=[external], storageId=None))
+        expect(moved["items"][0]["status"] == "moved", "material moves from local store to PostgreSQL")
+        files = {item["id"]: item for item in call("GET", path, actor="owner")["materials"]}
+        expect(files[external]["previousCopies"] == 1 and files[external]["storageId"] is None, "source is retained")
+        call("DELETE", f"/file-stores/{store_id}", actor="owner", status=409)
+        call("GET", path + "/materials/" + external, actor="analyst", status=404)
+        expect(call("GET", path + "/materials/" + external, actor="owner", binary=True) == text,
+               "moving preserves the original and respects the revoked membership")
+        cleaned = call("POST", path + "/materials/clean-sources", actor="owner", data=dict(materialIds=[external]))
+        expect(cleaned["items"][0]["status"] == "cleaned", "explicitly confirm cleanup of the previous location")
 
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 
