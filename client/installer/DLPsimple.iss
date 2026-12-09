@@ -5,7 +5,7 @@
   #define InstallerDir "..\artifacts\installer"
 #endif
 #ifndef AppBuildVersion
-  #define AppBuildVersion "0.7.0"
+  #define AppBuildVersion "0.8.0"
 #endif
 
 [Setup]
@@ -39,9 +39,6 @@ Source: "client.example.json"; DestDir: "{commonappdata}\DLPsimple"; DestName: "
 
 [Registry]
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DLPsimple"; ValueData: """{app}\DLPsimple.Client.exe"""; Flags: uninsdeletevalue
-
-[Icons]
-Name: "{autoprograms}\DLPsimple"; Filename: "{app}\DLPsimple.Client.exe"; WorkingDir: "{app}"
 
 [Code]
 type

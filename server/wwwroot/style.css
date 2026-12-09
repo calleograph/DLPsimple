@@ -380,7 +380,7 @@ td .key-values div { grid-template-columns: auto minmax(42px, 1fr); }
 .field :is(input, textarea)::placeholder, .search-field input::placeholder { color: var(--muted); opacity: 1; }
 .field input[type='file'] { padding: 5px 8px; }
 .field textarea { resize: vertical; }
-.checkbox-set { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; border: 1px solid var(--border); border-radius: 6px; margin: 0; padding: 8px 10px; }
+.checkbox-set { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px; border: 1px solid var(--border); border-radius: 6px; margin: 0; padding: 8px 12px; }
 .checkbox { display: flex; align-items: center; min-height: 28px; gap: 8px; }
 .checkbox input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .notice { display: grid; gap: 8px; background: var(--muted-surface); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }

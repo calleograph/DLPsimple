@@ -12,6 +12,7 @@ const statuses = [];
 let values = { serverUrl: 'https://dlp.example.test', deviceToken: 'a'.repeat(64) };
 let policy = { enabled: true, categories: ['browser'], version: 3 };
 let holdEvent;
+let holdScreenshot;
 const event = name => ({ addListener: (handler, filter) => hooks.set(name, { handler, filter }) });
 const emit = (name, ...args) => hooks.get(name).handler(...args);
 const completed = (options = {}) => emit('completed', { url: 'https://portal.example.test/synthetic-path?token=synthetic-query',
@@ -32,13 +33,30 @@ globalThis.chrome = {
   alarms: { onAlarm: event('alarm'), create: async () => {} },
   action: { setBadgeText: async () => {}, setTitle: async () => {} },
   webNavigation: { onCommitted: event('navigate'), onHistoryStateUpdated: event('history') },
-  webRequest: { onCompleted: event('completed'), onErrorOccurred: event('error') }
+  webRequest: { onCompleted: event('completed'), onErrorOccurred: event('error') },
+  tabs: { onActivated: event('activated'),
+    query: async () => [{ url: 'https://portal.example.test/report?x=1' }],
+    captureVisibleTab: async () => 'data:image/jpeg;base64,c3ludGhldGljLWpwZWc=' }
 };
 globalThis.fetch = async (url, options) => {
+  if (url.startsWith('data:')) return { ok: true, blob: async () => 'synthetic-jpeg' };
   const parsed = new URL(url);
   const call = { op: parsed.pathname.split('/').at(-1), origin: parsed.origin,
-    auth: options.headers.Authorization, body: options.body && JSON.parse(options.body) };
+    screenshot: parsed.pathname.includes('/device/screenshots/'),
+    pageUrl: parsed.searchParams.get('pageUrl'),
+    auth: options.headers.Authorization,
+    body: options.body && options.headers['Content-Type'] === 'application/json'
+      ? JSON.parse(options.body) : options.body };
   calls.push(call);
+  if (call.screenshot && holdScreenshot) {
+    await new Promise((resolve, reject) => {
+      holdScreenshot.release = resolve;
+      options.signal.addEventListener('abort', () => {
+        call.aborted = true;
+        reject(options.signal.reason);
+      }, { once: true });
+    });
+  }
   if (call.op === 'events' && holdEvent) {
     await new Promise((resolve, reject) => {
       holdEvent.release = resolve;
@@ -123,4 +141,22 @@ assert.equal(callsTo('policy').length, 3);
 assert.equal(delivered().length, 108);
 assert.deepEqual(callsTo('heartbeat').at(-1).body.sourceStatus, { browser: 'disabled' });
 assert.equal(statuses.at(-1).status, 'Сбор отключён политикой');
+
+policy = { enabled: true, categories: ['browser', 'screen-events'], version: 5 };
+emit('alarm', { name: 'DLPsimple' });
+await until(() => callsTo('heartbeat').length === 4);
+emit('activated', { windowId: 7 });
+await until(() => calls.some(call => call.screenshot));
+const shot = calls.find(call => call.screenshot);
+assert.equal(shot.origin, values.serverUrl);
+assert.equal(shot.auth, `Bearer ${values.deviceToken}`);
+assert.equal(shot.pageUrl, 'https://portal.example.test/report?x=1');
+assert.equal(shot.body, 'synthetic-jpeg');
+const pendingShot = holdScreenshot = {};
+emit('activated', { windowId: 7 });
+await until(() => Boolean(pendingShot.release));
+values = { serverUrl: 'https://dlp-third.example.test', deviceToken: 'c'.repeat(64) };
+holdScreenshot = undefined;
+emit('changed', { serverUrl: {}, deviceToken: {} }, 'managed');
+await until(() => calls.filter(call => call.screenshot).at(-1).aborted === true);
 console.log('managed browser full request and page history with bounded sync passed');

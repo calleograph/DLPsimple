@@ -6,10 +6,11 @@ let epoch = 0;
 let checkedAt = -Infinity;
 let policyVersion;
 let active = false;
+let captureTabs = false;
 let running = false;
 let checking = false;
 let refreshPending = false;
-let pendingRequest;
+const pendingRequests = new Set();
 
 async function configuration() {
   const values = await api.storage.managed.get(['serverUrl', 'deviceToken']);
@@ -27,7 +28,7 @@ async function configuration() {
 
 async function request(config, path, body) {
   const controller = new AbortController();
-  pendingRequest = controller;
+  pendingRequests.add(controller);
   const timeout = setTimeout(() => controller.abort(), 6000);
   try {
     const response = await fetch(`${config.endpoint}/api/v1/device/${path}`, {
@@ -43,7 +44,7 @@ async function request(config, path, body) {
     if (response.status !== 204) return await response.json();
   } finally {
     clearTimeout(timeout);
-    pendingRequest = undefined;
+    pendingRequests.delete(controller);
   }
 }
 
@@ -68,6 +69,7 @@ async function checkPolicy(generation) {
   }
   if (!settings) {
     checkedAt = Date.now();
+    captureTabs = false;
     await publishState('Не настроено', false);
     return;
   }
@@ -75,6 +77,7 @@ async function checkPolicy(generation) {
   if (generation !== epoch) return;
   if (!Number.isSafeInteger(policy?.version) || !Array.isArray(policy.categories)) throw new Error('Invalid policy');
   const enabled = policy.enabled === true && policy.categories.includes('browser');
+  captureTabs = policy.enabled === true && policy.categories.includes('screen-events');
   if (!enabled || policyVersion !== policy.version || enabled !== active) {
     settings = config;
     clearEvents();
@@ -106,6 +109,7 @@ async function drain() {
       if (generation !== epoch) continue;
       // An unavailable policy disables capture and clears the memory queue.
       active = false;
+      captureTabs = false;
       checkedAt = Date.now();
       clearEvents();
       await publishState('Сервер аудита недоступен', false).catch(() => {});
@@ -135,6 +139,43 @@ function collectionSettings() {
     return undefined;
   }
   return active ? settings : undefined;
+}
+
+function captureSetting() {
+  if (Date.now() - checkedAt >= freshness) {
+    refresh();
+    return undefined;
+  }
+  return captureTabs ? settings : undefined;
+}
+
+async function captureTab(windowId) {
+  const config = captureSetting();
+  if (!config) return;
+  const generation = epoch;
+  try {
+    const [tab] = await api.tabs.query({ windowId, active: true });
+    if (!tab?.url?.startsWith('http')) return;
+    const image = await api.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 70 });
+    const bytes = await (await fetch(image)).blob();
+    if (generation !== epoch) return;
+    const controller = new AbortController();
+    pendingRequests.add(controller);
+    try {
+      const response = await fetch(
+        `${config.endpoint}/api/v1/device/screenshots/${crypto.randomUUID()}?pageUrl=${encodeURIComponent(tab.url)}`,
+        {
+          method: 'POST', redirect: 'error', credentials: 'omit', cache: 'no-store',
+          headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'image/jpeg' },
+          body: bytes, signal: controller.signal
+        });
+      if (!response.ok) throw new Error('DLPsimple rejected the screenshot');
+    } finally {
+      pendingRequests.delete(controller);
+    }
+  } catch {
+    // Incognito windows and protected pages stay uncaptured; tab screenshots are best-effort.
+  }
 }
 
 function recordPage(url) {
@@ -179,16 +220,18 @@ api.webNavigation.onHistoryStateUpdated.addListener(details => {
 });
 api.webRequest.onCompleted.addListener(details => recordRequest(details), { urls: ['<all_urls>'] });
 api.webRequest.onErrorOccurred.addListener(details => recordRequest(details, true), { urls: ['<all_urls>'] });
+api.tabs.onActivated.addListener(active => void captureTab(active.windowId));
 api.alarms.onAlarm.addListener(alarm => { if (alarm.name === 'DLPsimple') refresh(); });
 api.storage.onChanged.addListener((entries, area) => {
   if (area !== 'managed' || !['serverUrl', 'deviceToken'].some(key => Object.hasOwn(entries, key))) return;
   epoch++;
   active = false;
+  captureTabs = false;
   checkedAt = -Infinity;
   settings = undefined;
   policyVersion = undefined;
   clearEvents();
-  pendingRequest?.abort();
+  for (const controller of pendingRequests) controller.abort();
   refreshPending = true;
   sync();
 });

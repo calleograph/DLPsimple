@@ -31,6 +31,7 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
     public string SessionStatus => CurrentStatus(sessionStatus);
     public string FocusStatus => CurrentStatus(focusStatus);
     public string Session => sessionId.ToString(CultureInfo.InvariantCulture);
+    public IntPtr ForegroundWindow => GetForegroundWindow();
     public long? PendingGap => lastGap;
 
     public void AcknowledgeGap(long? reported)

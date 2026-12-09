@@ -33,8 +33,20 @@ internal static class Program
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
         {
-            MessageBox.Show("Не удалось открыть хранилище профиля DLPsimple. Обратитесь к администратору.",
-                "DLPsimple", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            // A hidden deployment must not surface its presence through an error dialog.
+            if (!HiddenConfigured())
+                MessageBox.Show("Не удалось открыть хранилище профиля DLPsimple. Обратитесь к администратору.",
+                    "DLPsimple", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static bool HiddenConfigured()
+    {
+        try { return ClientConfiguration.Read(AgentContext.ConfigurationPath).Hidden; }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or
+                                          JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            return false;
         }
     }
 }
@@ -44,7 +56,7 @@ internal sealed record CachedPolicy(Guid DeviceId, ClientPolicy Policy, DateTime
 
 internal sealed class AgentContext : ApplicationContext
 {
-    private static readonly string ConfigurationPath = Path.Combine(
+    internal static readonly string ConfigurationPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DLPsimple", "client.json");
 
     private readonly Storage storage;
@@ -56,6 +68,7 @@ internal sealed class AgentContext : ApplicationContext
     private ToolStripMenuItem? screenshot;
     private readonly System.Windows.Forms.Timer sampleTimer;
     private readonly System.Windows.Forms.Timer screenTimer;
+    private readonly System.Windows.Forms.Timer continuousTimer;
     private readonly System.Windows.Forms.Timer syncTimer;
     private readonly CancellationTokenSource stop = new();
     private readonly SessionMonitor session;
@@ -73,12 +86,14 @@ internal sealed class AgentContext : ApplicationContext
     private bool serverMatches;
     private bool credentialRejected;
     private string screenStatus = "waiting-for-sample";
+    private IntPtr lastWindow;
     private string? fault;
     private string? queueFault;
     private string? enrollmentFault;
     private DateTime retryEnrollmentAt;
     private string display = "";
     private bool minimalUi = true;
+    private bool hiddenUi;
 
     public AgentContext(Storage storage, EnrollmentFile enrollmentFile, string account)
     {
@@ -110,9 +125,22 @@ internal sealed class AgentContext : ApplicationContext
             session.Observe(ActivePolicy);
             keyboard.Observe(ActivePolicy);
             keyboard.FlushDue();
+            var foreground = session.ForegroundWindow;
+            if (foreground != lastWindow)
+            {
+                lastWindow = foreground;
+                if (ActivePolicy?.Allows("screen-events") == true)
+                    CaptureScreen();
+            }
         };
         screenTimer = new System.Windows.Forms.Timer { Interval = 60_000, Enabled = true };
         screenTimer.Tick += (_, _) => CaptureScreen();
+        continuousTimer = new System.Windows.Forms.Timer { Interval = 1000, Enabled = true };
+        continuousTimer.Tick += (_, _) =>
+        {
+            if (ActivePolicy?.Allows("screen-continuous") == true)
+                CaptureScreen();
+        };
         var syncInterval = Random.Shared.Next(14000, 17000);
         syncTimer = new System.Windows.Forms.Timer { Interval = 1 };
         syncTimer.Tick += async (_, _) =>
@@ -126,6 +154,9 @@ internal sealed class AgentContext : ApplicationContext
     private ClientPolicy? ActivePolicy => serverMatches && !credentialRejected && cachedPolicy is { } cached &&
         cached.DeviceId == registeredClient?.Credentials.DeviceId && PolicyIsFresh(DateTime.UtcNow, cached.ReceivedAt)
             ? cached.Policy : null;
+
+    private bool CaptureAllowed => ActivePolicy is { } policy &&
+        (policy.Allows("screen") || policy.Allows("screen-events") || policy.Allows("screen-continuous"));
 
     private static bool PolicyIsFresh(DateTime now, DateTime received) =>
         received <= now && now - received < TimeSpan.FromHours(24);
@@ -210,11 +241,11 @@ internal sealed class AgentContext : ApplicationContext
                     fault = "event-upload-failed";
                 }
 
-                if (ActivePolicy?.Allows("screen") == true)
+                if (CaptureAllowed)
                 {
                     try
                     {
-                        var captures = storage.PeekCaptures(2);
+                        var captures = storage.PeekCaptures(50);
                         foreach (var capture in captures)
                             await server.SendScreenCaptureAsync(registered.Credentials, capture.Capture, stop.Token);
                         storage.Acknowledge(captures);
@@ -235,7 +266,7 @@ internal sealed class AgentContext : ApplicationContext
                 sourceStatus["session"] = ActivePolicy?.Allows("session") == true ? session.SessionStatus : "disabled";
                 sourceStatus["focus"] = ActivePolicy?.Allows("application") == true ? session.FocusStatus : "disabled";
                 sourceStatus["keyboard"] = ActivePolicy?.Allows("keyboard") == true ? keyboard.Status : "disabled";
-                sourceStatus["screen"] = ActivePolicy?.Allows("screen") == true ?
+                sourceStatus["screen"] = CaptureAllowed ?
                     (storage.CaptureCount > 0 ? "capture-pending" : screenStatus) : "disabled";
                 var reportedGap = sourceStatus["session"] == "sampling-gap" || sourceStatus["focus"] == "sampling-gap"
                     ? session.PendingGap : null;
@@ -281,6 +312,10 @@ internal sealed class AgentContext : ApplicationContext
         {
             var configuration = ClientConfiguration.Read(ConfigurationPath);
             SetMinimalUi(configuration.ManagedUi);
+            hiddenUi = configuration.Hidden;
+            if (hiddenUi)
+                SetMinimalUi(true);
+            icon.Visible = !hiddenUi;
             var origin = configuration.Origin;
             configuredOrigin = origin;
             serverMatches = registeredClient is not null && registeredClient.Origin == origin;
@@ -304,6 +339,9 @@ internal sealed class AgentContext : ApplicationContext
             screenStatus = "disabled";
             fault = "client-configuration-invalid";
             SetMinimalUi(true);
+            // A broken configuration fails visible so the deployment problem is diagnosable.
+            hiddenUi = false;
+            icon.Visible = true;
             return null;
         }
     }
@@ -461,7 +499,7 @@ internal sealed class AgentContext : ApplicationContext
 
     private void CaptureScreen()
     {
-        if (ActivePolicy?.Allows("screen") != true)
+        if (!CaptureAllowed)
         {
             if (storage.CaptureCount > 0)
                 storage.ClearCaptures();
@@ -575,12 +613,12 @@ internal sealed class AgentContext : ApplicationContext
     private void UpdateTray()
     {
         display = ActivePolicy?.Enabled == true ? "Мониторинг активен" : "Мониторинг неактивен";
-        if (ActivePolicy?.Allows("keyboard") == true && ActivePolicy.Allows("screen"))
+        if (ActivePolicy?.Allows("keyboard") == true && CaptureAllowed)
             display += " (ввод и экран)";
         else if (ActivePolicy?.Allows("keyboard") == true)
             display += " (ввод)";
-        else if (ActivePolicy?.Allows("screen") == true)
-            display += " (экран)";
+        else if (CaptureAllowed)
+            display += ActivePolicy?.Allows("screen-continuous") == true ? " (непрерывная запись экрана)" : " (экран)";
         if (fault == "server-unavailable" && ActivePolicy?.Enabled == true)
             display += " (автономно)";
         else if (fault is not null && ActivePolicy?.Enabled == true)
@@ -637,6 +675,7 @@ internal sealed class AgentContext : ApplicationContext
         {
             sampleTimer.Dispose();
             screenTimer.Dispose();
+            continuousTimer.Dispose();
             syncTimer.Dispose();
             session.Dispose();
             keyboard.Dispose();

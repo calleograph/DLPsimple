@@ -6,12 +6,9 @@ internal static class SoftwareInventory
 {
     internal const string Category = "software-inventory";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    internal const string Eligible = """
+    internal static readonly string Eligible = $"""
         SELECT d.id,d.group_name FROM devices d
-        JOIN LATERAL (
-            SELECT enabled,categories FROM policies WHERE group_name IN ('',d.group_name)
-            ORDER BY (group_name=d.group_name) DESC,version DESC LIMIT 1
-        ) p ON p.enabled AND $1=ANY(p.categories)
+        JOIN LATERAL ({Administration.FleetPolicyQuery("d.group_name")}) p ON p.enabled AND $1=ANY(p.categories)
         WHERE d.source_kind='windows' AND NOT d.revoked
         """;
     internal const string Cutoff = """

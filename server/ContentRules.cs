@@ -30,6 +30,8 @@ internal static class ContentRules
         var label = Store.Require(input.Label, "Название", 120);
         var category = string.IsNullOrEmpty(input.Category) ? "" :
             Store.EnumValue(input.Category, "Категория", Devices.Categories);
+        if (category is "screen-events" or "screen-continuous")
+            throw new RequestError("Правила для всех снимков используют общую категорию «Снимки экрана».");
         var severity = Store.EnumValue(input.Severity, "Критичность", "low", "medium", "high", "critical");
         var effect = Store.EnumValue(input.Effect ?? "detect", "Действие правила", "detect", "block");
         var first = Validate(new Condition(input.Field, input.Mode, input.Pattern));
