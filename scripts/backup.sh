@@ -62,6 +62,7 @@ tar -C "$stage" -cf - format database.dump app-data.tar data_key SHA256SUMS |
     backup_gpg --cipher-algo AES256 --symmetric >"$saved_archive"
 mv -T --no-clobber -- "$saved_archive" "$archive"
 [[ ! -e "$saved_archive" ]] || fail "Архив уже существует: $archive"
+printf '%s\n' 'Архив содержит базу, ключ и том приложения. Для SMB и внешних томов нужны отдельные снимки.' >&2
 printf 'Зашифрованная резервная копия: %s\n' "$archive"
 if "$restart_failed"; then
     fail "Архив сохранён. Проверьте запуск сервисов в экземпляре $DLP_STATE_DIR."

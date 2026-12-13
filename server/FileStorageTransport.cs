@@ -270,7 +270,8 @@ internal static partial class FileStorageTransport
 
     private static SmbAddress ParseSmb(string address)
     {
-        if (address.Length > 2048 || address.Any(char.IsControl))
+        // The API limits input to 2048 characters. Stored percent-encoded paths can be longer.
+        if (address.Any(char.IsControl))
             throw InvalidAddress();
         var unc = address.StartsWith(@"\\", StringComparison.Ordinal);
         if (!unc && (!address.StartsWith("smb://", StringComparison.OrdinalIgnoreCase) || address.Contains('?') || address.Contains('#')))

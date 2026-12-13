@@ -24,7 +24,23 @@ internal static class FileStores
         await using var tx = await db.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, token);
         var profiles = new List<ProfileItem>();
         await using (var command = Store.Command(db,
-            $"SELECT {ProfileFields},checked_at,check_status,check_message FROM file_stores ORDER BY name,id"))
+            $"""
+            SELECT {ProfileFields},checked_at,check_status,check_message,
+                   coalesce(originals,0),coalesce(bytes,0),coalesce(previous,0),coalesce(pending,0)
+            FROM file_stores f
+            LEFT JOIN (
+                SELECT storage_id,count(*) originals,sum(size) bytes
+                FROM materials WHERE storage_id IS NOT NULL GROUP BY storage_id
+            ) m ON m.storage_id=f.id
+            LEFT JOIN (
+                SELECT storage_id,count(*) previous
+                FROM file_storage_previous WHERE storage_id IS NOT NULL GROUP BY storage_id
+            ) p ON p.storage_id=f.id
+            LEFT JOIN (
+                SELECT storage_id,count(*) pending FROM file_storage_cleanup GROUP BY storage_id
+            ) q ON q.storage_id=f.id
+            ORDER BY name,id
+            """))
         await using (var row = await command.ExecuteReaderAsync(token))
         {
             while (await row.ReadAsync(token))
@@ -32,7 +48,8 @@ internal static class FileStores
                 var (profile, _) = Decode(row, secrets);
                 profiles.Add(new(profile.Id, profile.Name, profile.Kind, profile.Address, profile.Username, profile.Domain,
                     row.IsDBNull(6) ? null : row.GetFieldValue<DateTimeOffset>(6),
-                    row.IsDBNull(7) ? null : row.GetString(7), row.IsDBNull(8) ? null : row.GetString(8)));
+                    row.IsDBNull(7) ? null : row.GetString(7), row.IsDBNull(8) ? null : row.GetString(8),
+                    row.GetInt64(9), row.GetInt64(10), row.GetInt64(11), row.GetInt64(12)));
             }
         }
         var assignments = await Store.Json(db, """
@@ -237,6 +254,8 @@ internal static class FileStores
         }
         if (password is not { Length: > 0 and <= 512 } || password.Any(char.IsControl))
             throw new RequestError("Введите пароль служебной учётной записи SMB.");
+        if (password != password.Trim())
+            throw new RequestError("Пароль SMB не должен начинаться или заканчиваться пробельным символом.");
         return new(Store.Require(username, "Учётная запись SMB", 256), password,
             Store.Require(domain, "Домен SMB", 128, 0));
     }
@@ -244,7 +263,8 @@ internal static class FileStores
     internal sealed record Profile(Guid Id, string Name, string Kind, string Address, string Username, string Password, string Domain);
     private sealed record Credentials(string Username, string Password, string Domain);
     private sealed record ProfileItem(Guid Id, string Name, string Kind, string Address, string Username,
-        string Domain, DateTimeOffset? LastCheckedAt, string? LastCheckStatus, string? LastCheckMessage);
+        string Domain, DateTimeOffset? LastCheckedAt, string? LastCheckStatus, string? LastCheckMessage,
+        long OriginalCount, long OriginalBytes, long PreviousCount, long PendingCleanup);
     private sealed record ProfileInput(string? Name, string? Kind, string? Address, string? Username,
         string? Password, string? Domain);
     private sealed record AssignmentInput(string? Format, Guid? StorageId);

@@ -40,6 +40,8 @@
 
 ## Эксплуатация
 
+Каждый профиль в ответе `GET /file-stores` содержит число текущих оригиналов `originalCount`, сумму их исходных размеров `originalBytes`, число прежних копий `previousCount` и число записей очереди очистки `pendingCleanup`. В очередь временно попадают и резервирования для незавершённых записей.
+
 Владелец управляет профилями через `GET` и `POST /file-stores`, `PATCH` и `DELETE /file-stores/{id}` и `POST /file-stores/{id}/check`. `PUT /file-store-assignments` принимает `{format, storageId}` для `png`, `pdf` или `txt`. Значение `null` возвращает хранение новых файлов в PostgreSQL.
 
 Владелец с доступом к делу может вызвать `POST /cases/{id}/materials/move` с `{materialIds, storageId}` и `POST /cases/{id}/materials/clean-sources` с `{materialIds}`. Каждый запрос принимает до 40 идентификаторов и возвращает результат по каждому материалу. [Файловые хранилища](FILE-STORAGE.md)
