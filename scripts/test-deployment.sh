@@ -10,12 +10,13 @@ export GNUPGHOME="$root/nonexistent-gpg-home"
 label="dlpsimple-test-$(openssl rand -hex 5)"
 before="$root/before"
 after="$root/after"
+ip_origin="$root/ip-origin"
 fixture_image=''
 cleanup() {
     local status=$?
     trap - EXIT
     cd -- "$repo_root"
-    for instance in "$before" "$after"; do
+    for instance in "$before" "$after" "$ip_origin"; do
         if [[ -f "$instance/instance.env" ]]; then
             (
                 load_instance "$instance" 20
@@ -47,24 +48,24 @@ trap 'exit 143' TERM
 free_ports=$(python3 - <<'PY'
 import socket
 
-with socket.socket() as first, socket.socket() as second:
-    for listener in (first, second):
+with socket.socket() as first, socket.socket() as second, socket.socket() as third:
+    for listener in (first, second, third):
         listener.bind(("127.0.0.1", 0))
-    print(first.getsockname()[1], second.getsockname()[1])
+    print(first.getsockname()[1], second.getsockname()[1], third.getsockname()[1])
 PY
 )
-read -r before_port after_port <<<"$free_ports"
+read -r before_port after_port ip_port <<<"$free_ports"
 cd -- "$repo_root"
 origin=https://dlp.test
 install_test() {
-    local instance=$1 project=$2 port=$3
+    local instance=$1 project=$2 port=$3 instance_origin=$4
     local -a image=()
-    shift 3
+    shift 4
     if [[ -n "${DLP_SMOKE_SERVER_IMAGE:-}" ]]; then
         image=(--server-image "$DLP_SMOKE_SERVER_IMAGE")
     fi
     ./install.sh --state-dir "$instance" --project "$project" --port "$port" \
-        --public-origin "$origin" --self-signed "${image[@]}" "$@"
+        --public-origin "$instance_origin" --self-signed "${image[@]}" "$@"
 }
 request() {
     local instance=$1 port=$2
@@ -85,11 +86,16 @@ check_job() {
         python3 -c 'import json, sys; assert any(job["id"] == sys.argv[1] and job["status"] == sys.argv[2] for job in json.load(sys.stdin)["items"])' "$1" "$2"
 }
 
-install_test "$before" "$label-before" "$before_port"
+install_test "$before" "$label-before" "$before_port" "$origin"
 request "$before" "$before_port" -H 'X-Forwarded-Proto: http' "$origin/" >/dev/null
 if curl --noproxy '*' --fail --silent "http://127.0.0.1:$before_port/healthz" >/dev/null; then
     fail "Незашифрованный запрос неожиданно принят."
 fi
+
+# Clients omit SNI for IP-literal origins (RFC 6066); the instance must still serve its certificate.
+install_test "$ip_origin" "$label-ip" "$ip_port" "https://127.0.0.1"
+curl --noproxy '*' --fail --silent --show-error --cacert "$ip_origin/tls-ca.pem" \
+    "https://127.0.0.1:$ip_port/healthz" >/dev/null
 
 python3 - "$before/secrets/bootstrap_token" >"$root/setup.json" <<'PY'
 import json
@@ -116,7 +122,7 @@ scripts/backup.sh "$before" "$root/backup.gpg" "$root/passphrase" 2> "$root/back
     { cat "$root/backup.log" >&2; exit 1; }
 grep -q 'SMB' "$root/backup.log"
 request "$before" "$before_port" "$origin/healthz" >/dev/null
-install_test "$after" "$label-after" "$after_port" --external-proxy --prepare-only
+install_test "$after" "$label-after" "$after_port" "$origin" --external-proxy --prepare-only
 if scripts/restore.sh "$after" "$root/backup.gpg" "$root/other-passphrase" >/dev/null 2>&1; then
     fail "Неверная парольная фраза была принята."
 fi

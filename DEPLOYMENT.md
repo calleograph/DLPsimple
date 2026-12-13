@@ -2,7 +2,7 @@
 
 ## Требования
 
-Подготовьте Linux-хост с Docker Engine 28 или новее, Docker Compose v2, curl, OpenSSL 3, GNU coreutils, GNU tar и flock. Для установки из подписанного выпуска и обработки заданий из веб-интерфейса нужен Python 3. Для зашифрованного резервного копирования нужен GnuPG. Выполняйте команды экземпляра под учётной записью владельца его каталога состояния с доступом к Docker. [Docker о публикации портов](https://docs.docker.com/engine/network/port-publishing/)
+Подготовьте Linux-хост с Docker Engine 28 или новее, Docker Compose v2, curl, OpenSSL 3, GNU coreutils, GNU tar и flock. Если Docker ещё не установлен, поставьте его по официальному руководству своей платформы (https://docs.docker.com/engine/install/) и откройте учётной записи оператора доступ к Docker через группу `docker` или `sudo`. Для установки из подписанного выпуска и обработки заданий из веб-интерфейса нужен Python 3. Для зашифрованного резервного копирования нужен GnuPG. Выполняйте команды экземпляра под учётной записью владельца его каталога состояния с доступом к Docker. [Docker о публикации портов](https://docs.docker.com/engine/network/port-publishing/)
 
 Сборка из исходников требует образов .NET 10, PostgreSQL 17 и Caddy, доступа к зависимостям .NET и системным пакетам. Для установки в изолированном контуре заранее перенесите образы DLPsimple, `postgres:17` и `caddy:2-alpine` и установочные файлы той же версии. После загрузки образов на хост укажите локальное имя образа DLPsimple в параметре `--server-image`.
 
@@ -24,7 +24,7 @@ sudo bash ./install-release.sh v0.9.1 --verify-key /secure/dlp-release-public-ke
 
 ## Установка и TLS
 
-1. Создайте DNS-запись для DLPsimple. Подготовьте PEM-файл сертификата и промежуточных сертификатов, PEM-файл закрытого ключа и при необходимости PEM доверенного центра. Ключ для Caddy должен загружаться без интерактивного ввода парольной фразы.
+1. Создайте DNS-запись для DLPsimple. Подготовьте PEM-файл сертификата и промежуточных сертификатов, PEM-файл закрытого ключа и при необходимости PEM доверенного центра. Если указан `--ca`, установщик проверяет цепочку доверия до создания экземпляра. При ошибке проверьте, что сертификат сервера стоит первым в `--cert`, за ним идут промежуточные сертификаты, а `--ca` содержит доверенный сертификат УЦ. Ключ для Caddy должен загружаться без интерактивного ввода парольной фразы.
 2. Запустите установку с корпоративным адресом и IP интерфейса. Значения из примера замените своими.
 
    ~~~bash
@@ -43,6 +43,29 @@ sudo bash ./install-release.sh v0.9.1 --verify-key /secure/dlp-release-public-ke
 Публичный порт принимает HTTPS в Caddy. ASP.NET слушает `127.0.0.1:8080` в сетевом пространстве, общем с Caddy. PostgreSQL доступен внутри сети проекта. Ограничьте входящий сетевой доступ к порту публикации разрешёнными сегментами.
 
 Режим `--self-signed` предназначен для временного экземпляра на отдельном loopback-порту. Его `tls-ca.pem` добавляйте в хранилище доверия только на время работы экземпляра. Для корпоративной установки настройте доверие к УЦ организации.
+
+### Стенд без корпоративного УЦ
+
+Для изолированного стенда подготовьте собственный УЦ и сертификат с адресом стенда. Origin можно указать IP-адресом: клиенты не посылают SNI для IP-литералов, и сервер обслуживает такое соединение сертификатом экземпляра. Расширения УЦ обязательны: строгие клиенты (например, Python-импортёры) отклоняют УЦ без `keyUsage`, хотя curl и установщик примут его молча.
+
+```bash
+umask 077
+mkdir -m 700 -- /secure/dlp
+cd /secure/dlp
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc -days 825 \
+  -subj '/CN=Stand CA' \
+  -addext 'basicConstraints=critical,CA:TRUE' \
+  -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+  -keyout ca.key -out ca.pem
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -noenc \
+  -subj '/CN=dlp1' -addext 'subjectAltName=IP:192.0.2.10' \
+  -addext 'keyUsage=critical,digitalSignature' -addext 'extendedKeyUsage=serverAuth' \
+  -keyout tls.key -out tls.csr
+openssl x509 -req -in tls.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 397 \
+  -copy_extensions copyall -out tls.crt
+```
+
+Передайте `ca.pem` в `--ca`, `tls.crt` в `--cert`, `tls.key` в `--key`. Корпоративные браузеры и рабочие станции доверяют такому УЦ только после ручного добавления `ca.pem` в хранилище доверия стенда.
 
 ### Имеющийся обратный прокси
 
