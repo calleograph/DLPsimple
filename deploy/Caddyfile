@@ -1,5 +1,7 @@
 {
 	admin off
+	# Clients omit SNI for IP-literal origins (RFC 6066); assume the instance host then.
+	default_sni {$DLP_HOST}
 	auto_https off
 	servers {
 		protocols h1 h2

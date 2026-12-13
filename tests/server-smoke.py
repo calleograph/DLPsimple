@@ -586,10 +586,17 @@ runpy.run_path(sys.argv.pop(1), run_name='__main__')
     forbidden = subprocess.run(line + args + ["--csv", str(extra), "--scope", scope], capture_output=True)
     expect(forbidden.returncode == 1 and received() is None, "a wider export is rejected before sending")
     run = line + args + ["--scope", scope]
-    imported = json.loads(subprocess.run(run, capture_output=True, check=True).stdout)
+
+    def exchange_transfer(command):
+        result = subprocess.run(command, capture_output=True)
+        expect(result.returncode == 0,
+               f"Exchange importer failed: {result.stderr.decode(errors='replace').strip()}")
+        return json.loads(result.stdout)
+
+    imported = exchange_transfer(run)
     expect(imported == {"accepted": 5, "duplicates": 0, "discarded": 0, "unsupported": 1}, "Exchange HTTPS transfer")
     first_receipt = received()
-    repeat = json.loads(subprocess.run(run, capture_output=True, check=True).stdout)
+    repeat = exchange_transfer(run)
     expect(repeat["accepted"] == 0 and repeat["duplicates"] == 5 and received() == first_receipt,
            "repeat transfer preserves the last actual receipt")
 
