@@ -26,7 +26,7 @@ openssl dgst -sha256 -sign "$key" -passin pass: -out "$out/server-release.json.s
 
 bundle="dlpsimple-server-linux-v$version.tar.gz"
 git archive --format=tar HEAD -- \
-    install.sh deploy scripts server VERSION .dockerignore DEPLOYMENT.md LICENSE |
+    install.sh deploy scripts server VERSION .dockerignore DEPLOYMENT.md docs/FILE-STORAGE.md LICENSE |
     gzip -n >"$out/$bundle"
 git show HEAD:scripts/install-release.sh >"$out/install-release.sh"
 chmod 0755 "$out/install-release.sh"

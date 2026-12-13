@@ -40,6 +40,8 @@
 
 ## Эксплуатация
 
+Каждый профиль в ответе `GET /file-stores` содержит число текущих оригиналов `originalCount`, сумму их исходных размеров `originalBytes`, число прежних копий `previousCount` и число записей очереди очистки `pendingCleanup`. В очередь временно попадают и резервирования для незавершённых записей.
+
 Владелец управляет профилями через `GET` и `POST /file-stores`, `PATCH` и `DELETE /file-stores/{id}` и `POST /file-stores/{id}/check`. `PUT /file-store-assignments` принимает `{format, storageId}` для `png`, `pdf` или `txt`. Значение `null` возвращает хранение новых файлов в PostgreSQL.
 
 Владелец с доступом к делу может вызвать `POST /cases/{id}/materials/move` с `{materialIds, storageId}` и `POST /cases/{id}/materials/clean-sources` с `{materialIds}`. Каждый запрос принимает до 40 идентификаторов и возвращает результат по каждому материалу. [Файловые хранилища](FILE-STORAGE.md)
@@ -63,6 +65,8 @@
 ## Поиск и хронология расследования
 
 `GET /events/subjects` доступен владельцу и специалисту ИБ. Передайте `q` от двух символов и при необходимости `from`, `to`, `limit`. Ответ содержит `devices` (`deviceId`, `hostname`, `sourceKind`, `lastSeenAt`) и `accounts` (`account`, `lastSeenAt`). Поиск совпадает с началом имени или логина без учёта регистра. Выдаются только объекты с принятыми событиями за выбранный период. При поиске WEF имя относится к зарегистрированному коллектору. Исходная машина может быть указана в `context.originHost` самого события.
+
+`GET /events/related` принимает те же объектные фильтры `deviceId`, `subjectDeviceId`, `account`, `configuredAccount` и период. Ответ `devices` содержит машины Windows с событиями объекта (`id`, `hostname`, `lastSeenAt`, `events`), а `cases` и `incidents` — доступные связанные расследования и инциденты. Для среза «пользователь на конкретной машине» передайте `account` вместе с `subjectDeviceId`.
 
 `GET /events` и `GET /events/activity` принимают `from`, `to`, `deviceId`, `account`, `category`, `q`, `origin`, `caseId`, `material`. Поле `origin` относится к каналу сбора и принимает `browser`, `windows-security`, `powershell`, `wef`, `windows`, `directory`, `corporate`, `security`. При `caseId` сервер проверяет членство и выдаёт связанные события. `material` допускает `png`, `pdf` и `text` в выбранном деле. Для связанных материалов используется существующий защищённый URL `/cases/{id}/materials/{materialId}`. Без `caseId` список вложений отсутствует.
 

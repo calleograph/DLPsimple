@@ -382,8 +382,9 @@ export async function events(main, { key, session }) {
 
 function subjectEvidence(subject) {
   const content = h('div', { class: 'stack', 'aria-live': 'polite' });
-  const section = disclosure('Инциденты, материалы и отчёты', content);
-  let state;
+  const section = disclosure('Компьютеры, инциденты и материалы', content);
+  section.open = Boolean(subject.account || subject.configuredAccount);
+  let state = subject;
   section.addEventListener('toggle', () => {
     if (section.open && state && !content.hasChildNodes()) void load(state);
   });
@@ -398,9 +399,12 @@ function subjectEvidence(subject) {
     const range = { from: snapshot.from, to: snapshot.to };
     const parameters = new URLSearchParams(Object.entries({ ...subject, ...range }).filter(([, value]) => value));
     try {
-      const { cases, incidents } = await api(`/events/related?${parameters}`);
+      const { cases, incidents, devices } = await api(`/events/related?${parameters}`);
       if (snapshot !== state) return;
-      content.replaceChildren(
+      content.replaceChildren(...[
+        list(devices).length > 0 && table('Компьютеры с событиями объекта', ['Компьютер', 'События', 'Последнее событие'],
+          list(devices).map(item => [link(item.hostname, timelineHref({ ...subject, ...range, subjectDeviceId: item.id }), { tone: 'quiet' }),
+            number(item.events), date(item.lastSeenAt)]), '', { stacked: true }),
         table('Доступные расследования', ['Расследование', 'События', 'Снимки и отчёт'], list(cases).map(item => {
           const casePath = `#cases/${id(item.id)}`;
           const casePeriod = { from: new Date(Math.max(Date.parse(item.startsAt), Date.parse(range.from))).toISOString(),
@@ -416,7 +420,7 @@ function subjectEvidence(subject) {
         table('Инциденты объекта', ['Время', 'Правило', 'Критичность', 'Переход'], list(incidents).map(item =>
           [date(item.occurredAt), item.label, severityNames[item.severity] || val(item.severity),
             link('К инциденту', `#incidents?eventId=${id(item.eventId)}`, { tone: 'quiet' })]),
-          'Для выбранного объекта и периода инциденты не зарегистрированы.', { stacked: true }));
+          'Для выбранного объекта и периода инциденты не зарегистрированы.', { stacked: true })].filter(Boolean));
     } catch (error) {
       if (snapshot === state) content.replaceChildren(errorMessage(error), button('Повторить запрос', { onclick: () => void load(snapshot) }));
     }

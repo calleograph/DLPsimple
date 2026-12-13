@@ -427,7 +427,7 @@ td .key-values div { grid-template-columns: auto minmax(42px, 1fr); }
 .subject-results small { display: block; }
 .event-scope { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;
   padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--accent-wash); overflow-wrap: anywhere; }
-.subject-shortcuts { flex-basis: 100%; padding-top: 6px; border-top: 1px solid var(--border); }
+.subject-shortcuts { flex-basis: 100%; padding-top: 8px; border-top: 1px solid var(--border); }
 .subject-shortcuts [aria-current='page'] { border-color: var(--border-form); background: var(--surface); }
 .event-period { min-inline-size: 0; margin: 0; padding: 8px 0 0; border: 0; }
 .event-period > legend { font-size: .88rem; color: var(--muted); padding: 0; }

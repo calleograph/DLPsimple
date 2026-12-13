@@ -112,13 +112,17 @@ request "$before" "$before_port" -H 'X-DLP-Request: 1' -H 'Content-Type: applica
 
 openssl rand -hex 32 >"$root/passphrase"
 openssl rand -hex 32 >"$root/other-passphrase"
-scripts/backup.sh "$before" "$root/backup.gpg" "$root/passphrase"
+scripts/backup.sh "$before" "$root/backup.gpg" "$root/passphrase" 2> "$root/backup.log" ||
+    { cat "$root/backup.log" >&2; exit 1; }
+grep -q 'SMB' "$root/backup.log"
 request "$before" "$before_port" "$origin/healthz" >/dev/null
 install_test "$after" "$label-after" "$after_port" --external-proxy --prepare-only
 if scripts/restore.sh "$after" "$root/backup.gpg" "$root/other-passphrase" >/dev/null 2>&1; then
     fail "Неверная парольная фраза была принята."
 fi
-scripts/restore.sh "$after" "$root/backup.gpg" "$root/passphrase"
+scripts/restore.sh "$after" "$root/backup.gpg" "$root/passphrase" 2> "$root/restore.log" ||
+    { cat "$root/restore.log" >&2; exit 1; }
+grep -q 'изолируйте' "$root/restore.log"
 cmp "$before/secrets/data_key" "$after/secrets/data_key"
 ./install.sh --state-dir "$after"
 if scripts/restore.sh "$after" "$root/backup.gpg" "$root/passphrase" >/dev/null 2>&1; then
@@ -207,7 +211,7 @@ server_bundle="dlpsimple-server-linux-v$next_version.tar.gz"
 tar --exclude='server/bin' --exclude='server/obj' --exclude='scripts/**/__pycache__' \
     -czf "$root/update-assets/$server_bundle" \
     -C "$root/update-version" VERSION \
-    -C "$repo_root" install.sh deploy scripts server DEPLOYMENT.md LICENSE .dockerignore
+    -C "$repo_root" install.sh deploy scripts server DEPLOYMENT.md docs/FILE-STORAGE.md LICENSE .dockerignore
 printf '{"version":"%s","image":"ghcr.io/calleograph/dlpsimple-server@%s","schema":%s,"minimumServer":"%s"}\n' \
     "$next_version" "$test_digest" "$schema" "$base_version" >"$root/update-assets/server-release.json"
 for key in release other-release; do

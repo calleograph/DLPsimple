@@ -113,8 +113,13 @@ internal static partial class Devices
         await using var db = await store.Open(http.RequestAborted);
         var result = await Store.Json(db, $$"""
             WITH matched AS NOT MATERIALIZED (
-                SELECT e.id,e.occurred_at FROM events e JOIN devices d ON d.id=e.device_id
+                SELECT e.id,e.occurred_at,coalesce(e.subject_device_id,e.device_id) machine_id
+                FROM events e JOIN devices d ON d.id=e.device_id
                 {{TimelineWhere}}
+            ), machines AS (
+                SELECT d.id,d.hostname,max(m.occurred_at) AS "lastSeenAt",count(*) events
+                FROM matched m JOIN devices d ON d.id=m.machine_id
+                WHERE d.source_kind='windows' GROUP BY d.id,d.hostname ORDER BY max(m.occurred_at) DESC,d.id LIMIT 50
             ), cases_found AS (
                 SELECT c.id,c.title,c.status,c.starts_at AS "startsAt",c.ends_at AS "endsAt",
                     max(e.occurred_at) latest,count(DISTINCT e.id) events,
@@ -129,7 +134,8 @@ internal static partial class Devices
                 FROM incidents i JOIN matched e ON e.id=i.event_id
                 ORDER BY e.occurred_at DESC,i.id LIMIT 30
             )
-            SELECT jsonb_build_object('cases',coalesce((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.latest DESC,c.id) FROM cases_found c),'[]'),
+            SELECT jsonb_build_object('devices',coalesce((SELECT jsonb_agg(to_jsonb(m) ORDER BY m."lastSeenAt" DESC,m.id) FROM machines m),'[]'),
+                'cases',coalesce((SELECT jsonb_agg(to_jsonb(c) ORDER BY c.latest DESC,c.id) FROM cases_found c),'[]'),
                 'incidents',coalesce((SELECT jsonb_agg(to_jsonb(i) ORDER BY i."occurredAt" DESC,i.id) FROM hits i),'[]'))::text
             """, [.. filters, Accounts.UserId(http)]);
         await Store.Audit(db, Accounts.Actor(http), "view_related_investigations", "timeline");
