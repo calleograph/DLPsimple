@@ -9,6 +9,20 @@ function choices(profiles) {
   return { '': defaultStore, ...Object.fromEntries(profiles.map(profile => [profile.id, profile.name])) };
 }
 
+function profileSummary(profile) {
+  const { originalCount, originalBytes, previousCount, pendingCleanup } = profile;
+  const name = h('strong', {}, profile.name);
+  if (!Number.isFinite(originalCount) || !Number.isFinite(originalBytes)) return name;
+  const unit = ['Б', 'КиБ', 'МиБ', 'ГиБ', 'ТиБ'];
+  let size = originalBytes, index = 0;
+  while (size >= 1024 && index < unit.length - 1) { size /= 1024; index++; }
+  return h('div', { class: 'cell-stack' }, name,
+    h('small', { title: `${originalBytes.toLocaleString('ru-RU')} байт` },
+      `Оригиналов: ${originalCount.toLocaleString('ru-RU')} · ${size.toLocaleString('ru-RU', { maximumFractionDigits: 2 })}\u00a0${unit[index]}`),
+    previousCount > 0 && h('small', {}, `Прежних копий:\u00a0${previousCount}`),
+    pendingCleanup > 0 && h('small', {}, `В очереди очистки:\u00a0${pendingCleanup}`));
+}
+
 function credentials(profile) {
   return [
     field('Учётная запись SMB', 'username', { required: true, maxlength: 256, value: profile?.username, autocomplete: 'off' }),
@@ -21,7 +35,6 @@ function credentials(profile) {
 export async function fileStores(main, { refresh }) {
   const catalog = await api('/file-stores');
   const profiles = list(catalog.profiles);
-  const feedback = h('div', { role: 'status' });
   const kind = field('Тип хранилища', 'kind', { choices: kinds, value: 'local' });
   const address = h('div');
   const login = h('div', { class: 'stack' });
@@ -46,6 +59,7 @@ export async function fileStores(main, { refresh }) {
   }));
   const rows = profiles.map(profile => {
     const endpoint = `/file-stores/${id(profile.id)}`;
+    const feedback = h('div', { role: 'status' });
     const checkState = h('div', { class: 'cell-stack', role: 'status' });
     function showCheck(status, checkedAt, message) {
       const state = status === 'ok' ? pill('Доступно', 'good') : status === 'error'
@@ -89,22 +103,32 @@ export async function fileStores(main, { refresh }) {
         control.disabled = false;
       }
     } });
-    return [h('strong', {}, profile.name), kinds[profile.kind] || profile.kind, mono(profile.address), checkState,
-      h('div', { class: 'cell-stack' }, h('div', { class: 'actions' }, check, remove), edit)];
+    return [profileSummary(profile), kinds[profile.kind] || profile.kind, mono(profile.address), checkState,
+      h('div', { class: 'cell-stack' }, h('div', { class: 'actions' }, check, remove), feedback, edit)];
   });
   const assignments = new Map(list(catalog.assignments).map(entry => [entry.format, entry.storageId]));
-  const assignmentForms = Object.entries(formats).map(([format, label]) => form([
-    field(label, 'storageId', { choices: choices(profiles), value: assignments.get(format) }),
-  ], `Сохранить ${format.toUpperCase()}`, async (values, message) => {
-    await api('/file-store-assignments', { method: 'PUT', body: { format, storageId: values.get('storageId') || null } });
-    message.replaceChildren(h('p', { class: 'notice success' }, 'Назначение сохранено.'));
-  }, { compact: true }));
+  const assignmentForms = Object.entries(formats).map(([format, label]) => {
+    const destination = field(label, 'storageId', { choices: choices(profiles), value: assignments.get(format) });
+    const select = destination.querySelector('select');
+    const editor = form([destination], `Сохранить ${format.toUpperCase()}`, async (values, message) => {
+      select.disabled = true;
+      try {
+        await api('/file-store-assignments', { method: 'PUT', body: { format, storageId: values.get('storageId') || null } });
+        message.replaceChildren(h('p', { class: 'notice success' }, 'Назначение сохранено.'));
+      } finally {
+        select.disabled = false;
+      }
+    }, { compact: true });
+    select.addEventListener('change', () => editor.querySelector('.form-message').replaceChildren());
+    return editor;
+  });
   main.replaceChildren(title('Файловые хранилища', 'Подключения и назначения для материалов, загружаемых в дела.'),
-    panel('Подключения', [h('div', { class: 'panel-body stack' }, create, feedback),
+    panel('Подключения', [h('div', { class: 'panel-body stack' }, create),
       table('Файловые хранилища', ['Название', 'Тип', 'Адрес', 'Состояние', 'Действия'], rows,
         'Хранилища пока не подключены.', { stacked: true })]),
     panel('Хранение новых файлов', h('div', { class: 'panel-body stack' },
-      h('p', {}, 'Назначение действует для новых файлов. Уже загруженные материалы можно перенести из дела.'), assignmentForms)));
+      h('p', {}, 'Назначение действует для новых файлов. Уже загруженные материалы можно перенести из дела.'),
+      h('div', { class: 'filter-grid' }, assignmentForms))));
 }
 
 export function caseFileMove(endpoint, files, onChanged) {
@@ -189,8 +213,8 @@ export function caseFileMove(endpoint, files, onChanged) {
       }
       function showResults(target, items, summary) {
         const failed = items.filter(file => file.status === 'failed');
-        target.replaceChildren(h('p', { class: `notice ${failed.length ? 'error' : 'success'}` }, `${summary} Ошибок: ${failed.length}.`),
-          failed.length && h('ul', {}, failed.map(file => h('li', {},
+        target.replaceChildren(h('p', { class: `notice ${failed.length ? 'error' : 'success'}` }, `${summary} Ошибок: ${failed.length}.`));
+        if (failed.length) target.append(h('ul', {}, failed.map(file => h('li', {},
             eligible.find(item => item.id === file.id)?.name || file.id, ' — ', file.error || 'Операция не выполнена.'))));
       }
       sourceSelect.addEventListener('change', filterMaterials);

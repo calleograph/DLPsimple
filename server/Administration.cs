@@ -7,7 +7,6 @@ using Npgsql;
 
 internal static class Administration
 {
-    internal static readonly DateTimeOffset Started = DateTimeOffset.UtcNow;
     internal static string Version => typeof(Administration).Assembly.GetName().Version?.ToString(3) ?? "0.2.0";
     internal static string Commit => Store.Setting("DLP_COMMIT") is { Length: > 0 } hash ? hash : "development";
     private const string PolicyJson = """
@@ -274,7 +273,7 @@ internal static class Administration
                 (limits.MaxDatabaseBytes == 0 || counts.GetProperty("databaseBytes").GetInt64() < limits.MaxDatabaseBytes)
                 ? "ok" : "warning",
             version = Version, commit = Commit, database = "ok", storage = drive.IsReady ? "ok" : "unavailable",
-            utc = DateTimeOffset.UtcNow, uptimeSeconds = (int)(DateTimeOffset.UtcNow - Started).TotalSeconds,
+            utc = DateTimeOffset.UtcNow, uptimeSeconds = (long)(DateTime.UtcNow - process.StartTime.ToUniversalTime()).TotalSeconds,
             freeBytes = free, totalBytes = drive.TotalSize, workingSetBytes = process.WorkingSet64,
             cpuSeconds = process.TotalProcessorTime.TotalSeconds, devices = counts.GetProperty("devices"),
             online = counts.GetProperty("online"), events = counts.GetProperty("events"),

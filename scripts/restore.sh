@@ -37,4 +37,6 @@ install -m 0444 -- "$stage/data_key" "$DLP_STATE_DIR/secrets/data_key.restoring"
 # Once the original key is in place, keep the restored state even if starting the application fails.
 mv -f -- "$DLP_STATE_DIR/secrets/data_key.restoring" "$DLP_STATE_DIR/secrets/data_key"
 restore_started=false
-printf 'База, файлы и ключ восстановлены. Запустите ./install.sh --state-dir %q\n' "$DLP_STATE_DIR"
+printf '%s\n' 'Восстановлены база, том приложения и ключ. Проверьте отдельные снимки SMB и внешних томов.' >&2
+printf '%s\n' 'До первого запуска изолируйте тестовый экземпляр от рабочих хранилищ. При запуске выполняется фоновая очистка.' >&2
+printf 'Запустите ./install.sh --state-dir %q\n' "$DLP_STATE_DIR"

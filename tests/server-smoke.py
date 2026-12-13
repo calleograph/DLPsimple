@@ -658,6 +658,12 @@ def smoke(config):
             call("POST", "/login", actor=actor, data=dict(username=user["username"], password=password,
                                                          code=code(user["totpSecret"])))
 
+        call("GET", "/diagnostics", actor="analyst", status=403)
+        call("GET", "/file-stores", actor="admin", status=403)
+        diagnostic = json.loads(call("GET", "/diagnostics?download=true", actor="admin", binary=True))
+        expect(diagnostic["uptimeSeconds"] >= 0 and diagnostic["databaseBytes"] > 0, "server diagnostics")
+        log = call("GET", "/audit?action=export_diagnostics&limit=1", actor="owner")
+        expect(log[0]["actor"] == admin["username"] and log[0]["target"] == "aggregate", "diagnostic audit")
         old_policy = call("GET", "/policies", actor="owner")[0]
         call("POST", "/policies", actor="owner", status=400,
              data=dict(enabled=True, categories=["application"], applications=["synthetic.exe"],
@@ -824,6 +830,8 @@ def smoke(config):
             manifest = json.loads(bundle.read("manifest.json"))
             for entry in manifest["entries"]:
                 expect(hashlib.sha256(bundle.read(entry["path"])).hexdigest() == entry["sha256"], "manifest integrity")
+        for _ in range(3):
+            call("GET", other_path + "/report?format=pdf", actor="analyst", status=404)
         pdf = call("GET", report + "pdf", actor="analyst", binary=True)
         expect(pdf.startswith(b"%PDF-"), "PDF structure")
         generated = pathlib.Path(directory) / "report.pdf"
@@ -944,6 +952,41 @@ def smoke(config):
         call("POST", "/devices/" + inventory_device["deviceId"] + "/revoke", actor="admin", status=204)
         call("POST", hardware_endpoint, key=inventory_key, data=hardware, status=401)
         verify_fleet_hierarchy(call, enrollment)
+        terminal_group = "Terminal Scope"
+        call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["application"],
+             group=terminal_group, applications=["synthetic.exe"], description="Synthetic terminal profiles"))
+        terminal_devices = {}
+        for hostname in ("terminal-a", "terminal-b"):
+            token = call("POST", "/enrollment-tokens", actor="admin", data={"group": terminal_group})["token"]
+            registered = call("POST", "/enroll", data=dict(enrollment, token=token, hostname=hostname))
+            terminal_event = dict(item, id=str(uuid.uuid4()), account="terminal-user",
+                                  context={"application": "synthetic.exe", "seconds": "1"})
+            expect(call("POST", "/device/events", key=registered["deviceToken"],
+                        data={"events": [terminal_event]})["accepted"] == 1, "terminal profile event accepted")
+            terminal_devices[hostname] = (registered["deviceId"], terminal_event["id"])
+        related_accounts = call("GET", params("/events/related", account="terminal-user"), actor="analyst")
+        expect({row["hostname"] for row in related_accounts["devices"]} == set(terminal_devices) and
+               {row["events"] for row in related_accounts["devices"]} == {1},
+               "account search lists every terminal machine with its event count")
+        selected_device, selected_event = terminal_devices["terminal-a"]
+        scoped = call("GET", params("/events", account="terminal-user", subjectDeviceId=selected_device), actor="analyst")
+        expect([row["id"] for row in scoped] == [selected_event], "account and machine select one terminal timeline")
+
+        smb = dict(name="Synthetic SMB", kind="smb", username="demo",
+                   address="smb://nas.example.org/share", password=" sample")
+        call("POST", "/file-stores", actor="owner", status=400, data=smb)
+        # Percent encoding expands the persisted URI beyond the raw input limit.
+        smb.update(address="smb://storage.invalid/share/" + "/".join(["я" * 180] * 2),
+                   password="synthetic-storage-example")
+        profile_id = call("POST", "/file-stores", actor="owner", status=201, data=smb)["id"]
+        profile_path = "/file-stores/" + profile_id
+        call("PATCH", profile_path, actor="owner", status=400, data={"password": "sample "})
+        check = call("POST", profile_path + "/check", actor="owner")
+        expect(check["status"] == "error" and "списке разрешённых узлов" in check["message"],
+               "long stored SMB address parses before the host policy check")
+        catalog = call("GET", "/file-stores", actor="owner")
+        expect(smb["password"] not in json.dumps(catalog), "SMB credentials stay private")
+        call("DELETE", profile_path, actor="owner", status=204)
         store = call("POST", "/file-stores", actor="owner", status=201,
                      data=dict(name="Synthetic case files", kind="local", address="case-files"))
         store_id = store["id"]
@@ -951,7 +994,16 @@ def smoke(config):
                "local file storage supports a write/read/delete probe")
         call("GET", "/file-stores", actor="analyst", status=403)
         call("PUT", "/file-store-assignments", actor="owner", status=204, data=dict(format="txt", storageId=store_id))
+        def check_usage(originals, previous, pending):
+            profiles = call("GET", "/file-stores", actor="owner")["profiles"]
+            profile = next(p for p in profiles if p["id"] == store_id)
+            expect((profile["originalCount"], profile["originalBytes"], profile["previousCount"],
+                    profile["pendingCleanup"]) == (originals, originals * len(text), previous, pending),
+                   "profile usage separates originals, previous copies and queued deletions")
+
+        check_usage(0, 0, 0)
         external = call("POST", path + "/materials", actor="owner", status=201, upload=(document, ""))["id"]
+        check_usage(1, 0, 0)
         call("PUT", "/file-store-assignments", actor="owner", status=204, data=dict(format="txt", storageId=None))
         files = {item["id"]: item for item in call("GET", path, actor="owner")["materials"]}
         expect(files[external]["storageId"] == store_id and files[unlinked["id"]]["storageId"] is None,
@@ -962,6 +1014,7 @@ def smoke(config):
         expect(moved["items"][0]["status"] == "moved", "material moves from local store to PostgreSQL")
         files = {item["id"]: item for item in call("GET", path, actor="owner")["materials"]}
         expect(files[external]["previousCopies"] == 1 and files[external]["storageId"] is None, "source is retained")
+        check_usage(0, 1, 0)
         call("DELETE", f"/file-stores/{store_id}", actor="owner", status=409)
         call("GET", path + "/materials/" + external, actor="analyst", status=404)
         expect(call("GET", path + "/materials/" + external, actor="owner", binary=True) == text,
@@ -969,6 +1022,7 @@ def smoke(config):
         cleaned = call("POST", path + "/materials/clean-sources", actor="owner", data=dict(materialIds=[external]))
         expect(cleaned["items"][0]["status"] == "cleaned", "explicitly confirm cleanup of the previous location")
 
+        check_usage(0, 0, 1)
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 
 

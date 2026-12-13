@@ -18,7 +18,25 @@ internal static class Reports
         HttpContext http, Store store, Secrets secrets)
     {
         var type = Store.EnumValue(format ?? "html", "Формат", "html", "csv", "xlsx", "pdf", "zip");
-        await using var db = await store.Open();
+        // Wait outside the database pool and case locks, before decrypting the case.
+        if (type != "pdf")
+            return await Generate(id, type, from, to, http, store, secrets);
+        if (!await PdfSlots.WaitAsync(TimeSpan.FromSeconds(2), http.RequestAborted))
+            throw new RequestError("Очередь отчётов занята. Повторите запрос позже.", 503);
+        try
+        {
+            return await Generate(id, type, from, to, http, store, secrets);
+        }
+        finally
+        {
+            PdfSlots.Release();
+        }
+    }
+
+    private static async Task<IResult> Generate(Guid id, string type, DateTimeOffset? from, DateTimeOffset? to,
+        HttpContext http, Store store, Secrets secrets)
+    {
+        await using var db = await store.Open(http.RequestAborted);
         await using var tx = await db.BeginTransactionAsync();
         var detail = await Investigations.Detail(db, secrets, id, Accounts.UserId(http));
         var selection = ReportSelection.Read(http.Request, type, from, to);
@@ -41,8 +59,6 @@ internal static class Reports
                 break;
             case "pdf":
             {
-                if (!await PdfSlots.WaitAsync(TimeSpan.FromSeconds(2), http.RequestAborted))
-                    throw new RequestError("Очередь отчётов занята. Повторите запрос позже.", 503);
                 try
                 {
                     var previews = await Previews(db, secrets, report, http.RequestAborted);
@@ -54,10 +70,6 @@ internal static class Reports
                 catch (LocalToolError)
                 {
                     throw new RequestError("Не удалось сформировать PDF. Проверьте локальный модуль печати отчётов.", 503);
-                }
-                finally
-                {
-                    PdfSlots.Release();
                 }
                 break;
             }
