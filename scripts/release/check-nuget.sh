@@ -20,13 +20,12 @@ for project in "$@"; do
                 exit "$status"
             fi
         fi
-        status=$?
         printf 'NuGet audit attempt %d failed for %s:\n' "$attempt" "$project" >&2
         head -c 1000 "$report" >&2 || true
         printf '\n' >&2
         rm -f -- "$report"
         if (( attempt == 3 )); then
-            exit "${status:-1}"
+            exit 1
         fi
         sleep $(( attempt * 5 ))
     done
