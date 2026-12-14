@@ -161,6 +161,12 @@ else
     key_pub=$(openssl pkey -in "$staged/secrets/tls.key" -passin pass: -pubout)
     [[ "$cert_pub" == "$key_pub" ]] || fail "Сертификат и ключ не составляют пару."
 
+    if [[ -n "$ca" ]]; then
+        openssl verify -purpose sslserver -trusted "$staged/tls-ca.pem" \
+            -untrusted "$staged/secrets/tls.crt" "$staged/secrets/tls.crt" >/dev/null ||
+            fail "Не удалось проверить цепочку доверия TLS. Проверьте --ca и промежуточные сертификаты в --cert."
+    fi
+
     openssl rand -hex 32 >"$staged/secrets/bootstrap_token"
     openssl rand -hex 32 >"$staged/secrets/db_password"
     openssl rand -base64 32 >"$staged/secrets/data_key"
