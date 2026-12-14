@@ -1,7 +1,8 @@
+import { summary } from './summary.js';
 import { api, button, errorMessage, field, form, h, icon, mfaKey, roleNames, root } from './ui.js';
 import { overview, events, policies, diagnostics, audits, users, settings, operations } from './pages.js';
 import { cases } from './cases.js';
-import { devices, releases, software } from './fleet.js';
+import { devices, releases, remoteInstalls, software } from './fleet.js';
 import { subjectSearch } from './subject-search.js';
 import { incidents, integrations, rules, sources } from './governance.js';
 import { fileStores } from './file-stores.js';
@@ -11,6 +12,7 @@ const routes = [
     ['overview', 'Обзор', overview], ['devices', 'Устройства', devices],
     ['events', 'Хронология', events, 'события мониторинг приложения браузеры'],
     ['cases', 'Расследования', cases, 'инциденты материалы отчёты'],
+    ['summary', 'Центр отчётов', summary, 'сводка показатели динамика операторы группы'],
     ['incidents', 'Инциденты', incidents, 'срабатывания правила безопасность'],
   ]],
   ['Управление', [
@@ -23,6 +25,7 @@ const routes = [
     ['users', 'Учётные записи', users, 'пользователи роли администраторы'],
     ['settings', 'Настройки системы', settings, 'организация время хранение адрес импорт экспорт конфигурация'],
     ['releases', 'Пакеты Windows', releases, 'загрузки клиенты версии'],
+    ['remote-install', 'Удалённая установка', remoteInstalls, 'удаленная установка агенты пакет домен'],
   ]],
   ['Эксплуатация', [
     ['operations', 'Обслуживание', operations, 'обновления резервные копии откат'],
@@ -31,7 +34,7 @@ const routes = [
   ]],
 ];
 
-const adminOnly = ['devices', 'policies', 'software', 'settings', 'releases', 'diagnostics', 'operations', 'rules', 'sources', 'integrations'];
+const adminOnly = ['devices', 'policies', 'software', 'settings', 'releases', 'remote-install', 'diagnostics', 'operations', 'rules', 'sources', 'integrations'];
 const ownerOnly = ['users', 'audit', 'file-stores'];
 const analystOnly = ['events', 'cases', 'incidents'];
 const canManage = (role) => role === 'admin' || role === 'owner';
@@ -47,26 +50,32 @@ function available(key) {
 
 const nav = () => routes.map(([group, entries]) => [group, entries.filter(([key]) => available(key))]);
 
-const themeNames = { glass: 'Стекло', light: 'Светлая', dark: 'Тёмная', system: 'Как в системе' };
 const systemTheme = matchMedia('(prefers-color-scheme: dark)');
 let theme = 'glass';
 try {
-  const savedTheme = localStorage.getItem('dlp-theme');
-  if (Object.hasOwn(themeNames, savedTheme)) theme = savedTheme;
+  const saved = localStorage.getItem('dlp-theme');
+  if (saved === 'dark' || saved === 'system') theme = saved;
 } catch { /* Use the default theme if storage is unavailable. */ }
 
-function renderTheme() {
-  document.documentElement.dataset.theme = theme === 'system' ? (systemTheme.matches ? 'dark' : 'light') : theme;
+function renderTheme(control = document.querySelector('.theme-control')) {
+  const dark = theme === 'dark' || (theme === 'system' && systemTheme.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'glass';
+  if (!control) return;
+  control.title = dark ? 'Включить светлую тему' : 'Включить тёмную тему';
+  control.setAttribute('aria-label', control.title);
+  control.replaceChildren(icon(dark ? 'sun' : 'moon', 21));
 }
 renderTheme();
-systemTheme.addEventListener('change', renderTheme);
+systemTheme.addEventListener('change', () => renderTheme());
 
 function themeControl() {
-  return h('select', { class: 'theme-control', 'aria-label': 'Тема оформления', onchange: event => {
-    theme = event.currentTarget.value;
-    renderTheme();
+  const control = h('button', { type: 'button', class: 'theme-control', onclick: () => {
+    theme = document.documentElement.dataset.theme === 'dark' ? 'glass' : 'dark';
+    renderTheme(control);
     try { localStorage.setItem('dlp-theme', theme); } catch { /* Keep the choice for the current page. */ }
-  } }, Object.entries(themeNames).map(([key, name]) => h('option', { value: key, selected: key === theme }, name)));
+  } });
+  renderTheme(control);
+  return control;
 }
 
 function brand() {

@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Security;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using DLPsimple.AuditProtocol;
 using Npgsql;
@@ -19,8 +21,10 @@ internal static class Administration
     internal static void Map(RouteGroupBuilder api)
     {
         api.MapGet("/overview", Overview).RequireAuthorization();
+        api.MapPost("/admin-reports/{section}", RecordReport).RequireAuthorization("manage");
         api.MapGet("/settings", Settings).RequireAuthorization("manage");
         api.MapPatch("/settings", UpdateSettings).RequireAuthorization("manage");
+        api.MapPost("/settings/origin-check", CheckOrigin).RequireAuthorization("manage");
         api.MapGet("/policies", Policies).RequireAuthorization("manage");
         api.MapGet("/policies/effective", ReadFleetPolicy).RequireAuthorization("manage");
         api.MapPost("/policies", WritePolicy).RequireAuthorization("manage");
@@ -29,6 +33,19 @@ internal static class Administration
         api.MapGet("/diagnostics", Diagnostics).RequireAuthorization("manage");
         api.MapGet("/client-releases", Releases).RequireAuthorization("manage");
         api.MapGet("/client-releases/{filename}", Download).RequireAuthorization("manage");
+    }
+
+    private static async Task<IResult> RecordReport(string section, HttpContext http, Store store)
+    {
+        if (section is "audit" or "users" or "stores")
+        {
+            if (!http.User.IsInRole("owner")) return Results.Forbid();
+        }
+        else if (section is not ("inventory" or "stations" or "integrations" or "operations" or "overview" or "diagnostics" or "settings"))
+            throw new RequestError("Неизвестный раздел отчёта.");
+        await using var db = await store.Open(http.RequestAborted);
+        await Store.Audit(db, Accounts.Actor(http), "request_admin_report", section);
+        return Results.NoContent();
     }
 
     private static async Task<IResult> Overview(HttpContext http, Store store)
@@ -42,9 +59,123 @@ internal static class Administration
                 'online',(SELECT count(*) FROM devices WHERE NOT revoked AND (source_kind='windows' OR last_seen>registered_at) AND last_seen > now()-interval '3 minutes'),
                 'events',CASE WHEN $2 THEN (SELECT count(*) FROM events WHERE received_at>now()-interval '24 hours') ELSE NULL END,
                 'cases',CASE WHEN $2 THEN (SELECT count(*) FROM case_members WHERE user_id=$1) ELSE NULL END,
+                'setup',CASE WHEN $5 THEN jsonb_build_object(
+                    'address', (SELECT public_origin<>'' FROM settings WHERE singleton),
+                    'directory', (SELECT jsonb_build_object('total',count(*),'ok',count(*) FILTER(WHERE status='ok'),
+                        'errors',count(*) FILTER(WHERE status='error')) FROM integration_settings WHERE kind='ldaps'),
+                    'stations', (SELECT jsonb_build_object('total',count(*),
+                        'online',count(*) FILTER(WHERE last_seen>=now()-interval '3 minutes'),
+                        'pending',count(*) FILTER(WHERE last_seen IS NULL))
+                        FROM devices WHERE source_kind='windows' AND NOT revoked),
+                    'accounts',CASE WHEN $6 THEN (SELECT count(*) FROM users WHERE active AND role<>'owner') END,
+                    'stores',CASE WHEN $6 THEN (SELECT count(*) FROM file_stores WHERE check_status='ok') END
+                ) END,
                 'version',$3::text,'commit',$4::text)::text
-            """, user, investigate, Version, Commit);
+            """, user, investigate, Version, Commit,
+            http.User.IsInRole("admin") || http.User.IsInRole("owner"), http.User.IsInRole("owner"));
         return Results.Ok(values);
+    }
+
+    private static readonly SemaphoreSlim OriginSlots = new(8);
+    private sealed record OriginCertificate(string Name, string Issuer, DateTime ValidFrom,
+        DateTime ValidTo, string Sha256, bool Trusted);
+
+    private static async Task<IResult> CheckOrigin(OriginCheckInput input, HttpContext http, Store store)
+    {
+        var token = http.RequestAborted;
+        string? savedOrigin;
+        await using (var connection = await store.Open(token))
+            savedOrigin = await Store.SettingOrigin(connection);
+        var raw = string.IsNullOrWhiteSpace(input.PublicOrigin) ? savedOrigin : input.PublicOrigin;
+        var origin = Store.Origin(Store.Require(raw, "Основной адрес сервера", 512));
+        var configured = Store.Setting("DLP_PUBLIC_ORIGIN");
+        var instanceOrigin = configured.Length > 0 ? Store.Origin(configured) : null;
+
+        // A fresh handshake ties the displayed certificate to this exact probe, including after renewal.
+        OriginCertificate? certificate = null;
+        using var probe = new HttpClient(new HttpClientHandler
+        {
+            UseProxy = false,
+            UseCookies = false,
+            MaxResponseHeadersLength = 16,
+            AllowAutoRedirect = false,
+            ServerCertificateCustomValidationCallback = (_, leaf, _, errors) =>
+            {
+                if (leaf is null) return false;
+                var trusted = errors == SslPolicyErrors.None;
+                certificate = new(leaf.GetNameInfo(X509NameType.SimpleName, false),
+                    leaf.GetNameInfo(X509NameType.SimpleName, true), leaf.NotBefore.ToUniversalTime(),
+                    leaf.NotAfter.ToUniversalTime(), leaf.GetCertHashString(HashAlgorithmName.SHA256), trusted);
+                return trusted;
+            }
+        }) { Timeout = TimeSpan.FromSeconds(10), MaxResponseContentBufferSize = 4096 };
+
+        if (!await OriginSlots.WaitAsync(0, token))
+            throw new RequestError("Проверки адресов заняты. Повторите попытку позже.", 429);
+        var timer = Stopwatch.StartNew();
+        (string Code, string Message) result;
+        try
+        {
+            result = await ProbeHealth(probe, origin, token);
+        }
+        finally
+        {
+            OriginSlots.Release();
+        }
+        var elapsedMs = timer.ElapsedMilliseconds;
+        // A DNS snapshot from the server may differ from the browser's split DNS view.
+        string[] addresses = [];
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(token);
+        limit.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            var host = new Uri(origin).IdnHost;
+            addresses = (await Dns.GetHostAddressesAsync(host, limit.Token))
+                .Select(ip => ip.ToString()).Distinct().Take(8).ToArray();
+        }
+        catch (System.Net.Sockets.SocketException) { }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+        await using var db = await store.Open(token);
+        await Store.Audit(db, Accounts.Actor(http), "check_origin", $"{origin} [{result.Code}]");
+        return Results.Ok(new { status = result.Code == "ok" ? "ok" : "error", origin, savedOrigin, instanceOrigin, certificate, addresses,
+            code = result.Code, message = result.Message, elapsedMs, checkedAt = DateTimeOffset.UtcNow });
+    }
+
+    private static async Task<(string Code, string Message)> ProbeHealth(HttpClient probe, string origin, CancellationToken token)
+    {
+        try
+        {
+            using var response = await probe.GetAsync(origin + "/healthz", token);
+            var status = (int)response.StatusCode;
+            if (status is >= 300 and < 400)
+                return ("redirect", "Прокси перенаправляет запрос. Проверьте маршрут /healthz.");
+            if (status != 200)
+                return ("http", $"Сервер вернул HTTP {status} вместо 200.");
+            var bytes = await response.Content.ReadAsByteArrayAsync(token);
+            if (bytes.Length == 0)
+                return ("response", "HTTP 200 с пустым ответом. Проверьте имя сайта (Host) на прокси и маршрут /healthz.");
+            using var body = JsonDocument.Parse(bytes);
+            if (body.RootElement.ValueKind == JsonValueKind.Object &&
+                body.RootElement.TryGetProperty("status", out var state) &&
+                state.ValueKind == JsonValueKind.String && state.ValueEquals("ok"))
+                return ("ok", "HTTPS и ответ /healthz проверены с сервера.");
+        }
+        catch (JsonException) { }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested)
+        {
+            return ("timeout", "За 10 секунд ответ не получен.");
+        }
+        catch (HttpRequestException ex)
+        {
+            return ex.HttpRequestError switch
+            {
+                HttpRequestError.NameResolutionError => ("dns", "Сервер не смог определить IP по имени. Проверьте DNS."),
+                HttpRequestError.SecureConnectionError => ("tls", "Ошибка TLS. Проверьте имя, срок и цепочку сертификата."),
+                HttpRequestError.ConfigurationLimitExceeded => ("size", "Ответ /healthz превышает допустимый размер."),
+                _ => ("connection", "Соединение не установлено. Проверьте адрес, порт и прокси.")
+            };
+        }
+        return ("response", "Неверный ответ /healthz. Проверьте маршрут прокси и страницу входа.");
     }
 
     private static async Task<IResult> Settings(Store store)
@@ -236,22 +367,30 @@ internal static class Administration
         return Results.Ok(await Policy(db, group ?? ""));
     }
 
-    private static async Task<IResult> AuditLog(string? q, string? action, long? before, int? limit, HttpContext http, Store store)
+    private static async Task<IResult> AuditLog(string? q, string? action, long? before, int? limit,
+        string? actor, DateTimeOffset? from, DateTimeOffset? to, HttpContext http, Store store)
     {
         var term = Store.Require(q, "Исполнитель или объект", 160, 0);
         var verb = Store.Require(action, "Действие", 80, 0);
+        var executor = Store.Require(actor, "Исполнитель", 160, 0);
+        if (from >= to)
+            throw new RequestError("Конец периода должен быть позже начала.");
         var take = limit ?? 300;
         if (before is < 1 || take is < 1 or > 300)
             throw new RequestError("Укажите допустимую границу и размер журнала от 1 до 300.");
         await using var db = await store.Open();
-        if (before is null) await Store.Audit(db, Accounts.Actor(http), "view_audit", "audit");
+        await Store.Audit(db, Accounts.Actor(http), "view_audit", "audit");
         return Results.Ok(await Store.Json(db, """
             SELECT coalesce(jsonb_agg(x ORDER BY id DESC),'[]')::text FROM (
               SELECT id,jsonb_build_object('id',id,'occurredAt',occurred_at,'actor',actor,'action',action,'target',target) x
               FROM audit WHERE ($1='' OR strpos(lower(actor),lower($1))>0 OR strpos(lower(target),lower($1))>0)
-                AND ($2='' OR action=$2) AND ($3::bigint IS NULL OR id<$3) ORDER BY id DESC LIMIT $4
+                AND ($2='' OR action=$2) AND ($3::bigint IS NULL OR id<$3)
+                AND ($5='' OR lower(actor)=lower($5))
+                AND ($6::timestamptz IS NULL OR occurred_at >= $6)
+                AND ($7::timestamptz IS NULL OR occurred_at < $7)
+              ORDER BY id DESC LIMIT $4
             ) a
-            """, term, verb, before, take));
+            """, term, verb, before, take, executor, from?.UtcDateTime, to?.UtcDateTime));
     }
 
     private static async Task<IResult> Diagnostics(HttpContext http, Store store, StorageLimits limits, bool? download)
@@ -348,6 +487,7 @@ internal static class Administration
     }
 
     internal sealed record SettingInput(string? Organization, string? Timezone, int RetentionDays, string? PublicOrigin);
+    internal sealed record OriginCheckInput(string? PublicOrigin);
     internal sealed record PolicyInput(bool Enabled, string[]? Categories, string[]? Applications, string? Contact,
         string? Description, string? Group, string[]? ContentFields, string[]? WindowTitles = null,
         string[]? FileScopes = null, string[]? Printers = null);

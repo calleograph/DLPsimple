@@ -81,6 +81,9 @@ internal static class Investigations
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         await RequireAccess(db, id, Accounts.UserId(http), write: true);
+        if (input.Revision is not null &&
+            input.Revision != await Store.Scalar<string>(db, "SELECT xmin::text FROM cases WHERE id=$1", id))
+            throw new RequestError("Дело изменено другим участником. Сравните актуальные выводы со своим текстом.", 409);
         var findings = input.Findings is null ? null :
             Seal(secrets, Store.Paragraph(input.Findings, "Выводы", 24000), id, "findings");
         var limitations = input.Limitations is null ? null :
@@ -348,14 +351,16 @@ internal static class Investigations
     {
         await RequireAccess(db, id, member);
         CaseSummary summary;
+        string revision;
         await using (var command = Store.Command(db, """
-            SELECT title,description,basis,severity,status,starts_at,ends_at,created_at,findings,limitations
+            SELECT title,description,basis,severity,status,starts_at,ends_at,created_at,findings,limitations,xmin::text
             FROM cases WHERE id=$1
             """, id))
         await using (var row = await command.ExecuteReaderAsync())
         {
             if (!await row.ReadAsync())
                 throw new RequestError("Расследование не найдено.", 404);
+            revision = row.GetString(10);
             summary = new CaseSummary(id, row.GetString(0), Open(secrets, row.GetFieldValue<byte[]>(1), id, "description"),
                 Open(secrets, row.GetFieldValue<byte[]>(2), id, "basis"), row.GetString(3), row.GetString(4),
                 row.GetDateTime(5), row.GetDateTime(6), row.GetDateTime(7),
@@ -407,7 +412,7 @@ internal static class Investigations
         }
         return new CaseDetail(summary.Id, summary.Title, summary.Description, summary.Basis, summary.Severity,
             summary.Status, summary.From, summary.To, summary.CreatedAt, summary.Findings, summary.Limitations,
-            members, events, comments, materials);
+            members, events, comments, materials, revision);
     }
 
     private static byte[] Seal(Secrets secrets, string value, Guid id, string field) =>
@@ -417,7 +422,7 @@ internal static class Investigations
 
     internal sealed record CreateCase(string? Title, string? Description, string? Basis, string? Severity,
         DateTimeOffset? From, DateTimeOffset? To);
-    internal sealed record UpdateCase(string? Status, string? Findings, string? Limitations);
+    internal sealed record UpdateCase(string? Status, string? Findings, string? Limitations, string? Revision);
     internal sealed record EventLink(Guid EventId);
     internal sealed record MemberInput(string? Username);
     internal sealed record CommentInput(string? Text, string? Kind);
@@ -429,5 +434,5 @@ internal static class Investigations
         Guid? StorageId, string? StorageName, bool CanMove, int PreviousCopies);
     internal sealed record CaseDetail(Guid Id, string Title, string Description, string Basis, string Severity,
         string Status, DateTime From, DateTime To, DateTime CreatedAt, string Findings, string Limitations, System.Text.Json.JsonElement Members,
-        IReadOnlyList<Devices.AuditEvent> Events, IReadOnlyList<CaseComment> Comments, IReadOnlyList<CaseMaterial> Materials);
+        IReadOnlyList<Devices.AuditEvent> Events, IReadOnlyList<CaseComment> Comments, IReadOnlyList<CaseMaterial> Materials, string Revision);
 }

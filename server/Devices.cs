@@ -58,7 +58,7 @@ internal static partial class Devices
     private static Task<IResult> ListSources(Store store) => Inventory(store, true);
 
     private static async Task<IResult> Fleet(string? q, string? group, string? status, string? version, int? page,
-        int? size, bool? includeDescendants, Store store)
+        int? size, bool? includeDescendants, string? sort, string? direction, Store store)
     {
         var term = Store.Require(q, "Имя устройства", 128, 0);
         var groupName = Store.Require(group, "Группа", 80, 0);
@@ -69,8 +69,23 @@ internal static partial class Devices
         if (currentPage is < 1 or > 100_000 || pageSize is < 1 or > 100)
             throw new RequestError("Укажите допустимую страницу и размер выборки от 1 до 100.");
 
+        // Only fixed SQL fragments enter ORDER BY. Versions can include legacy non-numeric labels.
+        var sortKey = sort switch
+        {
+            null or "hostname" => "lower(hostname)",
+            "group" => "lower(group_name)",
+            "status" => "state",
+            "version" => "CASE WHEN version ~ '^[0-9]+([.][0-9]+)*$' THEN string_to_array(version,'.')::numeric[] END",
+            "lastSeen" => "last_seen",
+            "policyVersion" => "policy_version",
+            "queueDepth" => "queue_depth",
+            _ => throw new RequestError("Неизвестный столбец сортировки устройств.")
+        };
+        var order = Store.EnumValue(direction ?? "asc", "Порядок сортировки", "asc", "desc") == "desc" ? "DESC" : "ASC";
+        var tie = sort == "version" ? $"lower(version) {order}, " : "";
+        var ordering = $"sort_key {order} NULLS LAST, {tie}lower(hostname), id";
         await using var db = await store.Open();
-        return Results.Ok(await Store.Json(db, """
+        return Results.Ok(await Store.Json(db, $"""
             WITH RECURSIVE selected_groups(name) AS (
                 SELECT $3::text WHERE $9 AND $3<>''
                 UNION SELECT f.name FROM fleet_groups f JOIN selected_groups g ON f.parent_name=g.name
@@ -83,11 +98,11 @@ internal static partial class Devices
                     AND ($2 OR group_name=$3 OR group_name IN (SELECT name FROM selected_groups))
                     AND ($4='' OR state=$4 OR ($4='active' AND NOT revoked)) AND ($5='' OR version=$5)
             ), directory AS (
-                SELECT lower(hostname) sort, id, jsonb_build_object('id',id,'hostname',hostname,'os',os,'version',version,
+                SELECT {sortKey} AS sort_key, hostname, version, id, jsonb_build_object('id',id,'hostname',hostname,'os',os,'version',version,
                     'registeredAt',registered_at,'lastSeen',last_seen,'policyVersion',policy_version,'queueDepth',queue_depth,
                     'error',error,'sourceStatus',source_status,'status',state,'revoked',revoked,'group',group_name,
                     'updateKeyIssued',EXISTS(SELECT 1 FROM windows_deployment_keys k WHERE k.device_id=filtered.id)) entry
-                FROM filtered ORDER BY lower(hostname),id OFFSET $6 LIMIT $7
+                FROM filtered ORDER BY {ordering} OFFSET $6 LIMIT $7
             )
             SELECT jsonb_build_object('total',(SELECT count(*) FROM filtered), 'page',$8,'size',$7,
                 'groups', coalesce((SELECT jsonb_agg(name ORDER BY name) FROM (
@@ -95,7 +110,7 @@ internal static partial class Devices
                     UNION SELECT name FROM fleet_groups
                 ) g),'[]'::jsonb),
                 'versions', coalesce((SELECT jsonb_agg(version ORDER BY version) FROM (SELECT DISTINCT version FROM stations) v),'[]'::jsonb),
-                'items', coalesce((SELECT jsonb_agg(entry ORDER BY sort,id) FROM directory),'[]'::jsonb))::text
+                'items', coalesce((SELECT jsonb_agg(entry ORDER BY {ordering}) FROM directory),'[]'::jsonb))::text
             """, term, group is null, groupName, state, clientVersion, (currentPage - 1) * pageSize, pageSize, currentPage,
             includeDescendants == true));
     }

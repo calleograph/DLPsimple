@@ -94,6 +94,13 @@ Windows CI запускает установленный EXE с защищённ
 - Nextcloud 32.0.15. Проверена цепочка WebDAV `PUT`, событие Activity, приём в DLPsimple, привязка к делу, снимок видимой строки в Chromium, SHA-256 исходного PNG, OCR и PDF.
 - Nextcloud 32.0.15 и Talk 22.0.20. В PDF сверены разрешённая фраза Talk, префикс WebDAV-поиска, количество результатов и идентификатор запроса. Для второго сообщения сохранён только факт публикации. [Результаты испытаний источников v0.6.0](SOURCE-EVIDENCE-060.md)
 
+## Результаты для v0.10.0
+
+- 14 декабря 2026 года. Ubuntu, Docker, PostgreSQL 17, образ `dlpsimple-server:ci` из рабочей копии (`.NET 10`, Release без предупреждений). `scripts/release/test-server.sh` установил изолированный HTTPS-экземпляр, полный `tests/server-smoke.py` прошёл: вход всех трёх ролей с TOTP, регистрация, политика, права дел, MFA, PNG/OCR/TXT, выгрузки, отчёты, аудит, разграничение отчётов, отзыв членства перед экспортом, конфликт `revision` с ответом 409, сортировка версий между страницами, отказ входа `login_failed`, `verify_origin_check`, отказ `400` для `import_client_package` и `install_windows` по всем заявленным случаям, формат ответа проверки адреса. Проверка завершилась сообщением «setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed».
+- Тот же проход: `dotnet run --project client/tests/DLPsimple.Client.Tests.csproj`, `node client/browser/test.mjs`, `tests/test-nextcloud-activity.py`, `tests/test-nextcloud-operations.py`, `tests/test-postfix-delivery.py` — без ошибок. Журнал вне репозитория: `/tmp/opencode/ci-server-v0100.log`.
+- `scripts/test-deployment.sh` на изолированном проекте проверил установку, восстановление зашифрованной копии, подписанное обновление 0.10.0 → 0.10.1 и откат; вход, сессия, данные и TOTP сверены после восстановления. Журнал: `/tmp/opencode/test-deployment-v0100.log`.
+- Не проверено в этом проходе: Windows-сборка и установка EXE, реальный AD по LDAPS, корпоративное доверие к УЦ, объём отчётов на крупных выборках, старые внешние клиенты без маркера `revision`, удалённая установка на реальном Windows-хосте.
+
 ## Результаты для v0.9.3
 
 Устранён дефект версии 0.9.2: файлы проектов сервера и клиента и Inno-установщик обновлены до 0.9.3 вместе с `VERSION`. Windows job CI собирает установщик с версией 0.9.3; переход живого стенда 0.9.1→0.9.2 заданием из веб-консоли прошёл все шесть этапов с второй резервной копией и сохранением данных.

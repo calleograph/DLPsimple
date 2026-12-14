@@ -69,6 +69,22 @@ internal static class Accounts
     private static async Task<IResult> Login(LoginInput input, HttpContext http, Store store, Secrets secrets,
         PasswordHasher<string> hashes)
     {
+        try
+        {
+            return await Authenticate(input, http, store, secrets, hashes);
+        }
+        catch (RequestError error) when (error.Status == 401)
+        {
+            // Unverified login fields may themselves contain credentials.
+            await using var db = await store.Open();
+            await Store.Audit(db, "anonymous", "login_failed", http.TraceIdentifier);
+            throw;
+        }
+    }
+
+    private static async Task<IResult> Authenticate(LoginInput input, HttpContext http, Store store, Secrets secrets,
+        PasswordHasher<string> hashes)
+    {
         var username = Store.Username(input.Username);
         if (input.Password is not { Length: > 0 and <= 256 } || input.Code is not { Length: 6 } ||
             input.Code.Any(ch => ch is < '0' or > '9'))

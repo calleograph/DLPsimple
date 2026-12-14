@@ -1,6 +1,7 @@
 export const root = document.querySelector('#app');
 
 const icons = {
+  summary: 'M3 3v18h18M8 16v-5M13 16V5M18 16V8',
   overview: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   devices: 'M3 4h18v13H3z M8 21h8 M12 17v4',
   events: 'M3 5h4 M3 12h4 M3 19h4 M11 5h10 M11 12h10 M11 19h10',
@@ -126,13 +127,88 @@ export function panel(heading, content, action) {
   return h('section', { class: 'panel' }, h('header', { class: 'panel-header' }, h('h2', {}, heading), action), content);
 }
 
-export function table(caption, heads, rows, emptyMessage, { stacked = false } = {}) {
+const orderText = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' });
+
+function cellText(value) {
+  if (value instanceof Element) {
+    if (value.matches('input,button,form,details,select,textarea,svg,[hidden],[aria-hidden=true]')) return '';
+    return Array.from(value.childNodes, cellText).filter(Boolean).join(' ');
+  }
+  return value instanceof Node ? value.textContent.trim() : String(value ?? '');
+}
+
+function sortKey(text) {
+  const match = /^(\d\d)\.(\d\d)\.(\d{4}),? (\d\d:\d\d:\d\d)$/.exec(text);
+  if (match) return [match[3], match[2], match[1], match[4]].join('-');
+  return /^\d[\d\s]*$/.test(text) ? text.replace(/\s/g, '') : text;
+}
+
+export function reportControl(section, caption, labels, snapshot, exportUrl, note) {
+  const feedback = h('small', { role: 'status' });
+  const download = button('Отчёт HTML', { symbol: 'document', onclick: async () => {
+    download.disabled = true;
+    feedback.textContent = '';
+    try {
+      const rows = exportUrl ? snapshot(await api(exportUrl, { method: 'POST' })) : snapshot();
+      if (!exportUrl) await api('/admin-reports/' + section, { method: 'POST' });
+      const now = new Date();
+      const doc = document.implementation.createHTMLDocument(caption);
+      doc.documentElement.lang = 'ru';
+      doc.head.prepend(h('meta', { charset: 'utf-8' }), h('meta', { name: 'viewport', content: 'width=device-width, initial-scale=1' }),
+        h('meta', { 'http-equiv': 'Content-Security-Policy', content: "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'" }));
+      doc.head.append(h('style', {}, `
+        :root{color-scheme:light dark;--bg:#edf4ff;--ink:#13284a;--card:#ffffffdb;--line:#c8d8ec;--accent:#2458ac}
+        @media(prefers-color-scheme:dark){:root{--bg:#101c32;--ink:#edf5ff;--card:#192c49ed;--line:#415875;--accent:#9dcaff}}
+        body{margin:0;padding:4vw;background:linear-gradient(125deg,#5689ff18,transparent 65%),var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+        main{max-width:1280px;margin:auto}strong{color:var(--accent)}h1{line-height:1.2;margin:.4em 0}
+        section{overflow:auto;border:1px solid var(--line);border-radius:18px;background:var(--card);box-shadow:0 12px 40px #1839650f}
+        table{width:100%;border-collapse:collapse;text-align:left}td,th{padding:12px;min-width:8rem;overflow-wrap:anywhere;vertical-align:top}
+        th{background:#658fee16}td{border-top:1px solid var(--line)}tr{break-inside:avoid}
+        @media print{body{padding:0;background:white;color:black}section{overflow:visible;box-shadow:none;background:white}td,th{min-width:0;padding:5px;font-size:9pt}table{table-layout:fixed}}
+      `));
+      doc.body.append(h('main', {}, h('strong', {}, 'DLPsimple · Отчёты'), h('h1', {}, caption),
+        h('p', {}, date(now), ' · ', Intl.DateTimeFormat().resolvedOptions().timeZone, ' · Строк: ', rows.length),
+        note && h('p', {}, note),
+        h('section', {}, h('table', {}, h('thead', {}, h('tr', {}, labels.map(label => h('th', {}, label)))),
+          h('tbody', {}, rows.map(row => h('tr', {}, row.map(text => h('td', {}, text))))))),
+        h('p', {}, 'Текущая выборка · Для внутреннего использования')));
+      const url = URL.createObjectURL(new Blob(['<!doctype html>', doc.documentElement.outerHTML], { type: 'text/html;charset=utf-8' }));
+      h('a', { href: url, download: 'DLPsimple-' + section + '-' + now.toISOString().slice(0,10) + '.html' }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch (error) { feedback.textContent = error.message; }
+    finally { download.disabled = false; }
+  } });
+  return h('div', { class: 'actions' }, download, feedback);
+}
+
+export function table(caption, heads, rows, emptyMessage, { stacked = false, report, columns = [], sortable = true, serverSort, exportUrl, exportRows, reportNote } = {}) {
   if (!rows.length) return h('p', { class: 'empty' }, emptyMessage);
-  return h('div', { class: `table-scroll${stacked ? ' table-responsive' : ''}`, role: 'region', 'aria-label': caption, tabindex: '0' }, h('table', { role: 'table' },
-    h('caption', { class: 'sr-only' }, caption),
-    h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' }, heads.map((label) => h('th', { scope: 'col', role: 'columnheader' }, label)))),
-    h('tbody', { role: 'rowgroup' }, rows.map((row) => h('tr', { role: 'row' }, row.map((cell, index) => h('td', { role: 'cell' },
-      stacked ? [h('span', { class: 'table-cell-label', 'aria-hidden': 'true' }, heads[index]), h('div', { class: 'table-cell-value' }, cell)] : cell)))))));
+  const headers = heads.map(label => h('th', { scope: 'col', role: 'columnheader' }, label));
+  const body = h('tbody', { role: 'rowgroup' }, rows.map(row => h('tr', { role: 'row' }, row.map((cell, index) =>
+    h('td', { role: 'cell' }, stacked ? [h('span', { class: 'table-cell-label', 'aria-hidden': 'true' }, heads[index]),
+      h('div', { class: 'table-cell-value' }, cell)] : cell)))));
+  const scroll = h('div', { class: 'table-scroll' + (stacked ? ' table-responsive' : ''), role: 'region',
+    'aria-label': caption, tabindex: '0' }, h('table', { role: 'table' }, h('caption', { class: 'sr-only' }, caption),
+    h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' }, headers)), body));
+  if (!report) return scroll;
+  if (sortable) for (const index of columns) {
+    const th = headers[index];
+    if (serverSort?.index === index) th.setAttribute('aria-sort', serverSort.descending ? 'descending' : 'ascending');
+    const control = h('button', { type: 'button', class: 'column-sort', onclick: () => {
+      const ascending = th.getAttribute('aria-sort') !== 'ascending';
+      if (serverSort) return serverSort.change(index, !ascending);
+      for (const header of headers) header.removeAttribute('aria-sort');
+      th.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+      const pairs = Array.from(body.rows, row => [row, sortKey(cellText(row.cells[index]))]);
+      pairs.sort(([,a], [,b]) => (ascending ? 1 : -1) * orderText.compare(a,b));
+      body.append(...pairs.map(([row]) => row));
+    } }, heads[index]);
+    th.replaceChildren(control);
+  }
+  const exportButton = reportControl(report, caption, columns.map(i => heads[i]),
+    exportRows || (() => Array.from(body.rows, row => columns.map(i => cellText(row.cells[i])))), exportUrl, reportNote);
+  return h('div', {}, h('div', { class: 'actions report-tools' }, exportButton,
+    h('small', { class: 'subtle' }, exportUrl ? 'Полная выборка на момент выгрузки' : serverSort ? 'Сортировка всей выборки · Отчёт по текущей странице' : sortable ? 'Сортировка и отчёт по текущей странице' : 'По текущей странице')), scroll);
 }
 
 export function field(label, name, options = {}) {
@@ -226,13 +302,13 @@ export function mfaKey(details, onDone) {
       button('Ключ сохранён', { tone: 'primary', onclick: onDone })), response);
 }
 
-export async function confirmAction(question, description, actionLabel) {
+export async function confirmAction(question, description, actionLabel, tone = 'danger') {
   return new Promise((resolve) => {
     const headingId = 'confirm-heading';
     const dialog = h('dialog', { class: 'dialog', 'aria-labelledby': headingId },
       h('form', { method: 'dialog' }, h('h2', { id: headingId }, question), h('p', {}, description),
         h('div', { class: 'actions' }, h('button', { class: 'button', value: 'cancel', autofocus: true }, 'Отмена'),
-          h('button', { class: 'button danger', value: 'confirm' }, actionLabel))));
+          h('button', { class: 'button ' + tone, value: 'confirm' }, actionLabel))));
     dialog.addEventListener('close', () => {
       const confirmed = dialog.returnValue === 'confirm';
       dialog.remove();

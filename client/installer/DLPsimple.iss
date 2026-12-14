@@ -5,7 +5,7 @@
   #define InstallerDir "..\artifacts\installer"
 #endif
 #ifndef AppBuildVersion
-  #define AppBuildVersion "0.9.3"
+  #define AppBuildVersion "0.10.0"
 #endif
 
 [Setup]

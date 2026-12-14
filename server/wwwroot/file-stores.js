@@ -125,7 +125,7 @@ export async function fileStores(main, { refresh }) {
   main.replaceChildren(title('Файловые хранилища', 'Подключения и назначения для материалов, загружаемых в дела.'),
     panel('Подключения', [h('div', { class: 'panel-body stack' }, create),
       table('Файловые хранилища', ['Название', 'Тип', 'Адрес', 'Состояние', 'Действия'], rows,
-        'Хранилища пока не подключены.', { stacked: true })]),
+        'Хранилища пока не подключены.', { stacked: true, report: 'stores', columns: [0,1,2,3] })]),
     panel('Хранение новых файлов', h('div', { class: 'panel-body stack' },
       h('p', {}, 'Назначение действует для новых файлов. Уже загруженные материалы можно перенести из дела.'),
       h('div', { class: 'filter-grid' }, assignmentForms))));

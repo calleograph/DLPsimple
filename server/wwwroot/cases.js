@@ -68,11 +68,24 @@ async function caseDetail(main, key, refresh, session) {
   const notes = h('div', { class: 'text-sections' }, [['Описание', item.description], ['Основание', item.basis],
     ['Выводы', item.findings], ['Ограничения источников', item.limitations]]
     .map(([label, text]) => h('section', {}, h('h3', {}, label), h('p', { class: 'text-block' }, val(text)))));
+  let revision = item.revision;
   const statusForm = form([field('Статус', 'status', { choices: statusNames, value: item.status }),
     field('Выводы', 'findings', { type: 'textarea', rows: 4, value: item.findings || '' }),
     field('Ограничения источников и пробелы', 'limitations', { type: 'textarea', rows: 3, value: item.limitations || '' })],
-  'Сохранить', async (data) => {
-    await api(endpoint, { method: 'PATCH', body: Object.fromEntries(data) });
+  'Сохранить', async (data, message) => {
+    try {
+      await api(endpoint, { method: 'PATCH', body: { ...Object.fromEntries(data), revision } });
+    } catch (error) {
+      if (error.status !== 409) throw error;
+      const latest = await api(endpoint);
+      message.replaceChildren(errorMessage(error), h('p', {}, 'Ваш текст сохранён в форме. На сервере сейчас действуют следующие значения.'),
+        listDetails([['Статус', statusNames[latest.status]], ['Выводы', latest.findings], ['Ограничения', latest.limitations]]),
+        button('Сравнение завершено', { onclick: () => {
+          revision = latest.revision;
+          message.replaceChildren(h('p', {}, 'Проверьте все три поля. При сохранении они заменят показанную версию.'));
+        } }));
+      return;
+    }
     await refresh();
   });
   const eventForm = form([field('Идентификатор события', 'eventId', { required: true,

@@ -22,6 +22,9 @@ ipc() {
 # Pass only pending bounded files to the host parser.
 # shellcheck disable=SC2016
 job=$(ipc '
+    # A queue mount alone does not establish that the timer is alive.
+    marker=$(mktemp /reports/.tick.XXXXXX)
+    mv -fT -- "$marker" /reports/worker.tick
     for path in /requests/*.json; do
         [ -f "$path" ] && [ ! -L "$path" ] || continue
         name=${path##*/}
@@ -113,6 +116,12 @@ fi
 if [[ "$operation" == backup ]]; then
     record_stage backup
     action=("$repo_root/scripts/backup.sh" "$DLP_STATE_DIR" "$archive" "$passphrase")
+elif [[ "$operation" == import_client_package ]]; then
+    record_stage verifying
+    action=("$repo_root/scripts/download-client-release.sh" "$DLP_STATE_DIR" "$release_id" "$verification_key")
+elif [[ "$operation" == install_windows ]]; then
+    record_stage installing
+    action=("$repo_root/scripts/remote-install.sh" "$DLP_STATE_DIR" "$release_id" "$id")
 else
     if [[ "$operation" == update ]]; then
         record_stage verifying
@@ -146,7 +155,7 @@ fi
 
 if DLP_RECORD_OPERATION_STAGES=1 "${action[@]}" 2>&1 | while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
-        DLP_STAGE:backup|DLP_STAGE:restoring|DLP_STAGE:starting|DLP_STAGE:publishing|DLP_STAGE:rollback)
+        DLP_STAGE:backup|DLP_STAGE:restoring|DLP_STAGE:starting|DLP_STAGE:publishing|DLP_STAGE:rollback|DLP_STAGE:importing|DLP_STAGE:installing)
             record_stage "${line#DLP_STAGE:}"
             report running || printf '%s\n' 'Не удалось сохранить промежуточный статус.' >&2 ;;
         *) printf '%s\n' "$line" >>"$logs/$id.log" ;;

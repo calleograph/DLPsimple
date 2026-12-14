@@ -609,6 +609,137 @@ runpy.run_path(sys.argv.pop(1), run_name='__main__')
            "transport projection preserves correlation and strips mail content and identity claims")
 
 
+def verify_operations_validation(call):
+    operations = "/operations"
+    for data in (
+        {"operation": "import_client_package"},
+        {"operation": "import_client_package", "releaseId": "1.2.3"},
+        {"operation": "import_client_package", "releaseId": "v1.2.3-x"},
+    ):
+        call("POST", operations, actor="admin", status=400, data=data)
+    install = dict(operation="install_windows", releaseId="DLPsimple-Setup-v0.0.1-win-x64.exe",
+                   targets=["PC-01"], username="DOMAIN\\user", password="Synthetic install password",
+                   group="", tokenMinutes=90)
+    call("POST", operations, actor="admin", status=400, data=install)
+    releases = call("GET", "/client-releases", actor="admin")
+    version = call("GET", "/overview", actor="admin")["version"]
+
+    def compatible(item):
+        try:
+            return tuple(map(int, item["compatibleServer"].split("."))) <= tuple(map(int, version.split(".")))
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    package = next((item["name"] for item in releases if compatible(item)),
+                   "DLPsimple-Setup-v0.0.1-win-x64.exe")
+    base = dict(install, releaseId=package)
+    invalid = (
+        dict(base, targets=["bad/host"]),
+        dict(base, targets=["bad host"]),
+        dict(base, targets=[]),
+        dict(base, targets=["PC-01", "pc-01"]),
+        dict(base, username="bad user"),
+        dict(base, password=""),
+        dict(base, tokenMinutes=5),
+    )
+    for data in invalid:
+        call("POST", operations, actor="admin", status=400, data=data)
+
+def verify_multiuser(call, analyst):
+    now = dt.datetime.now(dt.timezone.utc)
+    today = now.date().isoformat()
+    query = "?" + urllib.parse.urlencode({"from": today, "to": today})
+    endpoint = "/management-summary"
+    call("GET", endpoint + query, status=401)
+    call("GET", endpoint + "?from=2025-01-01&to=2026-02-01", actor="admin", status=400)
+    call("GET", endpoint + "?from=2026-01-02&to=2026-01-01", actor="owner", status=400)
+    def summary(role):
+        return call("GET", endpoint + query, actor=role)
+    baseline = summary("analyst")["workload"]["daily"][0]["cases"]
+    created = call("POST", "/cases", actor="owner", status=201,
+                   data={"title": "Concurrency fixture", "basis": "Synthetic", "severity": "critical",
+                         "from": (now - dt.timedelta(hours=1)).isoformat(), "to": now.isoformat()})
+    case = "/cases/" + created["id"]
+    expect(summary("analyst")["workload"]["daily"][0]["cases"] == baseline, "private case excluded")
+    call("POST", case + "/members", actor="owner", status=204, data={"username": analyst})
+    initial = call("GET", case, actor="analyst")["revision"]
+    call("PATCH", case, actor="owner", status=204, data=dict(status="review", revision=initial, findings="first"))
+    call("PATCH", case, actor="analyst", status=409, data=dict(status="closed", revision=initial, findings="stale"))
+    fresh = call("GET", case, actor="analyst")
+    expect(fresh["findings"] == "first" and fresh["revision"] != initial, "stale writes rejected")
+    call("PATCH", case, actor="analyst", status=204, data=dict(status="review", revision=fresh["revision"], findings="merged"))
+    view = summary("analyst")
+    expect(view["operators"] is None and view["fleet"] is None and
+           view["workload"]["daily"][0]["cases"] == baseline + 1, "membership and role scope")
+    admin = summary("admin")
+    expect(admin["operators"] is None and admin["workload"] is None and admin["fleet"] is not None, "admin scope")
+    expect(any(op["name"] == analyst for op in summary("owner")["operators"]), "owner sees operators")
+    call("DELETE", case + "/members/" + analyst, actor="owner", status=204)
+    exported = call("POST", endpoint + "/export" + query, actor="analyst")
+    expect(exported["workload"]["daily"][0]["cases"] == baseline, "export rechecks membership")
+    for path in ("/fleet/software", "/fleet/devices"):
+        call("GET", path + "?sort=unsupported", actor="admin", status=400)
+        call("GET", path + "?direction=invalid", actor="admin", status=400)
+    for version in ("1.10", "1.2"):
+        token = call("POST", "/enrollment-tokens", actor="admin", data={"minutes": 5})["token"]
+        call("POST", "/enroll", data=dict(token=token, hostname="sort-trial-"+version, os="Synthetic", version=version))
+    for page, version in enumerate(("1.10", "1.2"), 1):
+        path = params("/fleet/devices", sort="version", direction="desc", q="sort-trial-", size=1, page=page)
+        expect(call("GET", path, actor="admin")["items"][0]["version"] == version, "version order across pages")
+
+
+def verify_admin_reports(call):
+    for role in ("owner", "admin", "analyst"):
+        setup = call("GET", "/overview", actor=role)["setup"]
+        if role == "analyst":
+            expect(setup is None, "no administrative details for analyst")
+        else:
+            expect(setup["stations"]["total"] >= setup["stations"]["online"], "fleet readiness")
+            expect((setup["accounts"] is not None) == (role == "owner"), "owner-only setup counters")
+    for section in ("inventory", "stations", "integrations", "operations", "overview", "diagnostics", "settings"):
+        call("POST", "/admin-reports/" + section, actor="admin", status=204)
+    for section in ("users", "stores", "audit"):
+        call("POST", "/admin-reports/" + section, actor="admin", status=403)
+        call("POST", "/admin-reports/" + section, actor="owner", status=204)
+    call("POST", "/admin-reports/overview", actor="analyst", status=403)
+    call("POST", "/admin-reports/unknown", actor="owner", status=400)
+    row = call("GET", "/audit?action=request_admin_report&limit=1", actor="owner")[0]
+    expect(row["target"] == "audit", "report request recorded without table contents")
+
+
+def verify_admin_audit(call):
+    for role in ("admin", "analyst"):
+        call("GET", "/audit", actor=role, status=403)
+    failed = call("GET", "/audit?action=login_failed&limit=1", actor="owner")[0]
+    expect(failed["actor"] == "anonymous" and failed["target"], "denied login records only a trace ID")
+    stamp = failed["occurredAt"]
+    def page(**filters):
+        return call("GET", params("/audit", action="login_failed", **filters), actor="owner")
+    expect(page(actor="ANONYMOUS", **{"from": stamp})[0]["id"] == failed["id"], "inclusive audit start")
+    expect(not page(actor="anon"), "no partial actor matches")
+    expect(all(row["id"] != failed["id"] for row in page(to=stamp)), "exclusive audit end")
+    call("GET", params("/audit", **{"from": stamp, "to": stamp}), actor="owner", status=400)
+
+
+def verify_origin_check(call):
+    path = "/settings/origin-check"
+    call("POST", path, actor="analyst", status=403, data={})
+    for invalid in ("http://example.test", "https://example.test/path", "https://example.test/?q=test"):
+        call("POST", path, actor="admin", status=400, data={"publicOrigin": invalid})
+    stored = call("GET", "/settings", actor="admin")["publicOrigin"]
+    result = call("POST", path, actor="admin", data={})
+    expect(result["origin"] == stored and result["status"] in {"ok", "error"}
+           and (result["code"] == "ok") == (result["status"] == "ok")
+           and result["elapsedMs"] >= 0 and result["checkedAt"], "saved address and diagnostic result")
+    draft = "https://127.0.0.1:1"
+    result = call("POST", path, actor="owner", data={"publicOrigin": draft})
+    expect(result["origin"] == draft and result["status"] == "error", "unavailable draft")
+    expect(result["addresses"] == ["127.0.0.1"], "server-side origin address")
+    expect(call("GET", "/settings", actor="admin")["publicOrigin"] == stored, "probe does not save draft")
+    audit = call("GET", "/audit?action=check_origin&limit=1", actor="owner")
+    expect(audit[0]["target"] == draft + " [" + result["code"] + "]", "probe audit")
+
+
 def verify_fleet_hierarchy(call, enrollment):
     put = "/fleet/groups"
     call("PUT", put, actor="analyst", status=403, data={"name": "Пилот"})
@@ -671,6 +802,10 @@ def smoke(config):
         expect(diagnostic["uptimeSeconds"] >= 0 and diagnostic["databaseBytes"] > 0, "server diagnostics")
         log = call("GET", "/audit?action=export_diagnostics&limit=1", actor="owner")
         expect(log[0]["actor"] == admin["username"] and log[0]["target"] == "aggregate", "diagnostic audit")
+        verify_admin_reports(call)
+        verify_admin_audit(call)
+        verify_origin_check(call)
+        verify_operations_validation(call)
         old_policy = call("GET", "/policies", actor="owner")[0]
         call("POST", "/policies", actor="owner", status=400,
              data=dict(enabled=True, categories=["application"], applications=["synthetic.exe"],
@@ -918,6 +1053,7 @@ def smoke(config):
         inventory_key = inventory_device["deviceToken"]
         snapshot = dict(snapshotId=str(uuid.uuid4()), collectedAt=dt.datetime.now(dt.timezone.utc).isoformat(),
                         items=[dict(name="Synthetic Editor", publisher="Synthetic Publisher", version="1.2.3")])
+        snapshot["items"].extend(dict(name="Synthetic Reader", publisher="Demo", version=v) for v in ("1.10", "1.2"))
         call("POST", "/device/software-inventory", key=inventory_key, data=snapshot, status=403)
         call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["software-inventory"],
              group=group, applications=[], description="Explicit synthetic inventory policy"))
@@ -926,6 +1062,10 @@ def smoke(config):
         call("GET", "/fleet/software", actor="analyst", status=403)
         inventory = call("GET", "/fleet/software?q=editor&group=Inventory%20Trial", actor="admin")
         expect(inventory["total"] == 1 and inventory["items"][0]["devices"] == 1, "software inventory filters")
+
+        for page, version in enumerate(("1.10", "1.2"), 1):
+            query = params("/fleet/software", sort="version", direction="desc", q="Reader", group=group, size=1, page=page)
+            expect(call("GET", query, actor="admin")["items"][0]["version"] == version, "app versions across pages")
 
         hardware_endpoint = "/device/hardware-inventory"
         hardware_card = "/fleet/devices/" + inventory_device["deviceId"] + "/hardware"
@@ -1030,6 +1170,7 @@ def smoke(config):
         expect(cleaned["items"][0]["status"] == "cleaned", "explicitly confirm cleanup of the previous location")
 
         check_usage(0, 0, 1)
+        verify_multiuser(call, analyst["username"])
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 
 

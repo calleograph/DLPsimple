@@ -1,5 +1,5 @@
 import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, icon, inputTime,
-  id, link, list, listDetails, metadata, mfaKey, mono, panel, pill, roleNames, safeDownload, severityNames, table, title, val } from './ui.js';
+  id, link, list, listDetails, metadata, mfaKey, mono, panel, pill, reportControl, roleNames, safeDownload, severityNames, table, title, val } from './ui.js';
 import { calendarView, dayBounds, monthStart, timelineView } from './chronology.js';
 import { subjectSearch, timelineHref } from './subject-search.js';
 
@@ -101,8 +101,33 @@ export function eventsTable(items, options) {
   ]), 'События ещё не поступили или отсутствуют в выбранном диапазоне.', { stacked: true });
 }
 
-export async function overview(main, { canInvestigate, canManage, refresh }) {
-  const [data, recent] = await Promise.all([api('/overview'), canInvestigate ? api('/events?limit=7').then(list) : []]);
+function setupChecklist(setup) {
+  const { directory, stations } = setup;
+  const rows = [
+    ['Адрес и сертификат', setup.address ? 'Адрес задан' : 'Адрес не задан',
+      'Проверьте HTTPS и срок действия сертификата.', link('Настройки', '#settings', { tone: 'quiet' })],
+    ['Active Directory', directory.errors ? pill('Ошибка LDAPS', 'bad') :
+      directory.ok ? pill('Подключено', 'good') : 'Нет успешной проверки',
+      directory.total ? `Успешных проверок: ${directory.ok} из ${directory.total}. Ошибок: ${directory.errors}.` :
+        'Для подключения домена укажите служебную запись с правом чтения каталога.',
+      link('Настроить LDAPS', '#integrations?kind=ldaps', { tone: 'quiet' })],
+    ...(setup.accounts != null ? [['Доступ к консоли', `Активных записей кроме владельца: ${setup.accounts}`,
+      'Назначьте роли администраторов и аналитиков.', link('Учётные записи', '#users', { tone: 'quiet' })]] : []),
+    ...(setup.stores != null ? [['Материалы дел', `Проверенных хранилищ: ${setup.stores}`,
+      'Внешнее хранилище необязательно. По умолчанию используется PostgreSQL.', link('Хранилища', '#file-stores', { tone: 'quiet' })]] : []),
+    ['Рабочие станции', pill(`На связи: ${stations.online} из ${stations.total}`, stations.online ? 'good' : 'neutral'),
+      `Без первого сигнала: ${stations.pending}. Вне сети: ${stations.total - stations.online - stations.pending}. Интервал связи — 3 минуты.`,
+      h('div', { class: 'actions' }, link('Все', '#devices', { tone: 'quiet' }),
+        stations.online > 0 && link('На связи', '#devices?status=online', { tone: 'quiet' }),
+        stations.total > stations.online + stations.pending && link('Вне сети', '#devices?status=offline', { tone: 'quiet' }),
+        stations.pending > 0 && link('Без сигнала', '#devices?status=pending', { tone: 'quiet' }))]
+  ];
+  return panel('Первичная настройка', table('Готовность системы', ['Шаг', 'Состояние', 'Что проверить', 'Раздел'],
+    rows, '', { stacked: true, report: 'overview', columns: [0,1,2], sortable: false }));
+}
+
+export async function overview(main, { session, canInvestigate, canManage, refresh }) {
+  const [data, recent] = await Promise.all([api('/overview'), canInvestigate ? api('/events?limit=7').then(list).catch(() => null) : []]);
   const statistics = [
     ['Устройства и источники', data.devices, 'devices', 'Активные регистрации'],
     ['На связи', data.online, 'diagnostics', 'По последнему сигналу'],
@@ -114,24 +139,60 @@ export async function overview(main, { canInvestigate, canManage, refresh }) {
   const links = canManage ? [
     ['Устройства', '#devices', 'Состояние и регистрация клиентов', 'devices'],
     ['Пакеты Windows', '#releases', 'Версии и контрольные суммы', 'releases'],
+    ['Обслуживание', '#operations', 'Обновления, копии и журнал', 'operations'],
     ['Диагностика', '#diagnostics', 'Состояние сервера и хранилища', 'diagnostics'],
   ] : [
     ['Хронология', '#events', 'Просмотр и поиск событий', 'events'],
     ['Расследования', '#cases', 'События, материалы и отчёты по делам', 'cases'],
   ];
+  links.push(['Центр отчётов', '#summary', 'Сводки и динамика за период', 'summary']);
   const shortcuts = h('div', { class: 'quick-links' }, links.map(([name, href, detail, symbol]) =>
     h('a', { href }, h('span', { class: 'quick-icon' }, icon(symbol, 18)), h('span', {}, h('strong', {}, name), h('small', {}, detail)), icon('arrow', 16))));
-  const recentStream = recent.length ? h('ul', { class: 'recent-events' }, recent.map((item) => h('li', {},
+  const recentStream = recent === null ? h('p', { class: 'notice' }, 'Последние события не загрузились. Повторите запрос.') : recent.length ? h('ul', { class: 'recent-events' }, recent.map((item) => h('li', {},
     h('time', { datetime: item.occurredAt }, date(item.occurredAt)), h('div', {},
       h('strong', {}, val(item.action)), h('small', {}, [categoryName(item.category), item.hostname, item.account].filter(Boolean).join(' · '))),
     eventDescription(item)))) : h('p', { class: 'empty' }, 'Ожидаются первые события от зарегистрированных источников.');
   const details = listDetails([['Версия', mono(data.version)], ['Коммит', mono(data.commit)]]);
-  main.replaceChildren(title('Обзор системы', 'Состояние рабочих станций, событий и расследований.',
-    button('Обновить', { symbol: 'refresh', onclick: refresh })), metrics,
-  h('div', { class: 'dashboard-grid' },
-    canInvestigate ? panel('Последние события', recentStream, link('Открыть хронологию', '#events', { tone: 'quiet', symbol: 'arrow' }))
-      : panel('Версия сервера', h('div', { class: 'panel-body' }, details)),
-    h('div', { class: 'stack' }, panel('Быстрый доступ', shortcuts), canInvestigate && panel('Версия сервера', h('div', { class: 'panel-body' }, details)))));
+  const eventsPanel = canInvestigate && panel('Последние события', recentStream,
+    link('Открыть хронологию', '#events', { tone: 'quiet', symbol: 'arrow' }));
+  const version = panel('Версия сервера', h('div', { class: 'panel-body' }, details));
+  const quick = panel('Быстрый доступ', shortcuts);
+  const heading = title('Обзор системы', 'Версия ' + data.version + ' · ' + location.host,
+    button('Обновить', { symbol: 'refresh', onclick: refresh }));
+  if (!canManage) {
+    main.replaceChildren(heading, metrics, h('div', { class: 'dashboard-grid' }, eventsPanel, h('div', { class: 'stack' }, quick, version)));
+    return;
+  }
+  const address = h('small', {}, 'Сверяем адрес входа…');
+  const directory = h('small', {}, 'Проверяем состояние подключения…');
+  const checks = [
+    ['Адрес и сертификат', '#settings', address],
+    ['Active Directory · LDAPS', '#integrations?kind=ldaps', directory],
+    ...(session.role === 'owner' ? [
+      ['Доступ операторов', '#users', 'Проверить роли и учётные записи'],
+      ['Файловые хранилища', '#file-stores', 'Проверить размещение материалов']
+    ] : []),
+    ['Рабочие станции', '#devices', data.setup ? 'На связи: ' + data.setup.stations.online + ' из ' + data.setup.stations.total : 'Проверить регистрацию и состояние связи'],
+  ];
+  const checklist = panel('Чек-лист администратора', h('div', { class: 'quick-links' },
+    checks.map(([label, href, note], i) => h('a', { href },
+      h('strong', { class: 'quick-icon' }, i + 1), h('span', {}, h('strong', {}, label),
+        typeof note === 'string' ? h('small', {}, note) : note), icon('arrow', 16)))));
+  main.replaceChildren(heading, h('div', { class: 'actions' }, links.map(([name, href,,symbol]) =>
+    link(name, href, { symbol, tone: 'quiet' }))), metrics, h('div', { class: 'dashboard-grid' }, checklist,
+      h('div', { class: 'stack' }, panel('Состояние системы', h('div', { class: 'quick-links' },
+        [['На связи', '#devices?status=online', 'Рабочие станции с активной связью'],
+         ['Вне сети', '#devices?status=offline', 'Проверить время последней связи'],
+         ['Без первого сигнала', '#devices?status=pending', 'Проверить новые регистрации']].map(([label, href, note]) =>
+          h('a', { href }, icon('devices', 18), h('span', {}, h('strong', {}, label), h('small', {}, note)), icon('arrow', 16))))),
+        version)), ...(data.setup ? [disclosure('Подробная проверка и отчёт', setupChecklist(data.setup))] : []), ...[eventsPanel].filter(Boolean));
+  void api('/settings').then(settings => {
+    address.textContent = !settings.publicOrigin ? 'Адрес не задан' : settings.publicOrigin === location.origin
+      ? 'Адрес входа совпадает с сохранённым' : 'Адрес входа отличается от сохранённого';
+  }).catch(() => { address.textContent = 'Не удалось прочитать настройки'; });
+  const domains = data.setup?.directory;
+  directory.textContent = !domains ? 'Состояние недоступно' : !domains.total ? 'Подключение не настроено' :
+    domains.errors ? 'Ошибка последней проверки' : 'Подтверждено подключений: ' + domains.ok + ' из ' + domains.total;
 }
 
 export async function events(main, { key, session }) {
@@ -616,7 +677,9 @@ export async function diagnostics(main, { refresh }) {
   const meter = free !== null && h('div', { class: 'capacity' }, h('label', { for: 'disk-capacity' }, `Свободное пространство ${free}%`),
     h('meter', { id: 'disk-capacity', min: 0, max: 100, low: 10, optimum: 100, value: free }, `${free}%`));
   main.replaceChildren(title('Диагностика', 'Доступность компонентов, версия сервера и использование ресурсов.',
-    h('div', { class: 'actions' }, link('Скачать отчёт', apiPath('/diagnostics?download=true'),
+    h('div', { class: 'actions' }, reportControl('diagnostics', 'Диагностика сервера', ['Показатель', 'Значение'],
+      () => [...details, ...storage].map(([key, value]) => [key, String(value?.textContent ?? value)])),
+      link('Скачать JSON', apiPath('/diagnostics?download=true'),
       { symbol: 'releases', download: true }), button('Обновить', { symbol: 'refresh', onclick: refresh }))), h('div', { class: 'equal-grid' },
     panel('Компоненты', h('div', { class: 'panel-body' }, listDetails(details))),
     panel('Ресурсы', h('div', { class: 'panel-body' }, meter, listDetails(storage)))));
@@ -625,9 +688,11 @@ export async function diagnostics(main, { refresh }) {
 export async function audits(main, { refresh }) {
   const query = new URLSearchParams(location.hash.split('?')[1] || '');
   const pageSize = 50;
-  query.set('limit', pageSize);
-  const items = list(await api(`/audit?${query}`));
+  query.set('limit', pageSize + 1);
+  const rows = list(await api(`/audit?${query}`));
+  const items = rows.slice(0, pageSize);
   const names = {
+    view_summary: 'Просмотр сводки', request_summary: 'Запрос сводного отчёта', request_admin_report: 'Запрос HTML-отчёта', login_failed: 'Отказ во входе', login_directory: 'Вход через каталог', export_diagnostics: 'Экспорт диагностики',
     setup: 'Первичная настройка', login: 'Вход', logout: 'Выход', create_user: 'Создание учётной записи',
     disable_user: 'Отключение учётной записи', update_user: 'Изменение полномочий', create_case: 'Создание расследования', view_case: 'Просмотр расследования',
     update_case: 'Изменение расследования', export_case: 'Экспорт расследования', add_case_member: 'Выдача доступа к делу',
@@ -637,7 +702,7 @@ export async function audits(main, { refresh }) {
     issue_enrollment: 'Выпуск ключа регистрации', assign_device_group: 'Изменение группы устройства',
     create_content_rule: 'Создание правила', disable_content_rule: 'Отключение правила',
     view_timeline: 'Просмотр хронологии', view_activity: 'Просмотр активности', view_audit: 'Просмотр аудита',
-    view_incidents: 'Просмотр инцидентов', update_incident: 'Изменение инцидента', update_settings: 'Изменение настроек',
+    view_incidents: 'Просмотр инцидентов', update_incident: 'Изменение инцидента', update_settings: 'Изменение настроек', check_origin: 'Проверка адреса сервера',
     write_policy: 'Публикация политики', rollback_policy: 'Возврат политики', retention_delete_events: 'Удаление событий по сроку хранения',
     queue_backup: 'Запуск резервного копирования', queue_update: 'Запуск обновления', queue_rollback: 'Запуск отката',
     cancel_scheduled_update: 'Отмена обновления', schedule_update: 'Обновление по расписанию',
@@ -654,22 +719,38 @@ export async function audits(main, { refresh }) {
     clean_case_material_sources: 'Очистка исходных копий материалов',
     export_configuration: 'Экспорт конфигурации', import_configuration: 'Импорт конфигурации',
   };
-  const filters = form([h('div', { class: 'field-row' },
-    field('Исполнитель или объект', 'q', { type: 'search', maxlength: 160, value: query.get('q') }),
-    field('Действие', 'action', { choices: { '': 'Все действия', ...names }, value: query.get('action') }))],
-  'Найти записи', async values => change(new URLSearchParams([...values].filter(([, value]) => value.trim()))), { compact: true });
+  const selected = query.get('action');
+  const choices = { '': 'Все действия', ...names };
+  if (selected && !Object.hasOwn(choices, selected)) choices[selected] = selected;
+  const filters = form([h('div', { class: 'filter-grid' },
+    field('Точное имя исполнителя', 'actor', { maxlength: 160, value: query.get('actor'), placeholder: 'Имя учётной записи' }),
+    field('Действие', 'action', { choices, value: selected }),
+    field('Исполнитель или объект', 'q', { type: 'search', maxlength: 160, value: query.get('q'), placeholder: 'Часть строки' }),
+    ...['from', 'to'].map(key => field(key === 'from' ? 'С' : 'До (не включая)', key,
+      { type: 'datetime-local', value: query.has(key) ? inputTime(query.get(key)) : '' }))),
+    h('small', {}, 'Время браузера · ' + Intl.DateTimeFormat().resolvedOptions().timeZone)],
+  'Найти записи', async values => {
+    const params = new URLSearchParams([...values].filter(([, value]) => value.trim()));
+    for (const key of ['from', 'to']) {
+      if (params.has(key)) params.set(key, new Date(params.get(key)).toISOString());
+    }
+    if (params.has('from') && params.has('to') && params.get('from') >= params.get('to'))
+      throw new Error('Конец периода должен быть позже начала.');
+    change(params);
+  }, { compact: true });
   filters.querySelector('.form-actions').append(link('Сбросить', '#audit', { tone: 'quiet' }));
   const pager = h('div', { class: 'fleet-pages' }, query.has('before') && button('К новым записям', { onclick: () => {
     query.delete('before');
     change(query);
-  } }), items.length === pageSize && button('Ранние записи', { symbol: 'arrow', onclick: () => {
+  } }), rows.length > pageSize && button('Ранние записи', { symbol: 'arrow', onclick: () => {
     query.set('before', items.at(-1).id);
     change(query);
   } }));
   main.replaceChildren(title('Аудит действий', 'Кто входил в консоль, менял настройки, открывал дела и выносил материалы.', button('Обновить', { symbol: 'refresh', onclick: refresh })),
     panel('Журнал', [h('div', { class: 'panel-body' }, filters), table('Журнал аудита', ['Время', 'Исполнитель', 'Действие', 'Объект'], items.map((item) => [date(item.occurredAt),
-      val(item.actor), h('span', { title: item.action }, names[item.action] || val(item.action)), h('span', { class: 'break-word' }, val(item.target))]),
-    'Записей по этим условиям нет.'), pager.children.length && pager]));
+      h('span', { class: 'break-word' }, val(item.actor)), h('span', { title: item.action },
+        Object.hasOwn(names, item.action) ? names[item.action] : val(item.action)), h('span', { class: 'break-word' }, val(item.target))]),
+    'Записей по этим условиям нет.', { stacked: true, report: 'audit', columns: [0,1,2,3] }), pager.children.length > 0 && pager]));
 
   function change(params) {
     params.delete('limit');
@@ -730,7 +811,7 @@ export async function users(main, { refresh }) {
       h('strong', {}, item.username), item.directory ? 'Каталог и TOTP' : 'Локальный пароль и TOTP',
       item.directory ? 'По группе каталога' : roleNames[item.role] || val(item.role),
       pill(item.active ? 'Активна' : 'Отключена', item.active ? 'good' : 'warn'), accountControls(item),
-    ]), 'На сервере нет учётных записей.')));
+    ]), 'На сервере нет учётных записей.', { report: 'users', columns: [0,1,2,3] })));
 
   function renderDirectory(profiles) {
     if (!profiles.length) {
@@ -773,24 +854,112 @@ export async function users(main, { refresh }) {
 
 export async function settings(main, { session, refresh }) {
   const data = await api('/settings');
+  const originField = field('Основной адрес сервера', 'publicOrigin', { type: 'url', required: true,
+    value: data.publicOrigin || '', placeholder: 'https://dlp.example.org',
+    hint: 'Укажите HTTPS-адрес, включая порт при необходимости. Проверка выполняется с сервера и не меняет DNS или настройки прокси.' });
+  const input = originField.querySelector('input');
+  const savedAddress = h('span', {}, data.publicOrigin || 'Не задан');
+  const useBrowser = location.protocol === 'https:' && button('Подставить адрес браузера', { tone: 'quiet', onclick: () => {
+    input.value = location.origin;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+  } });
+  const originResult = h('div', { role: 'status', class: 'stack text-block' });
+  const repeat = h('input', { type: 'checkbox' });
+  const checkOrigin = button('Проверить адрес', { symbol: 'check', onclick: () => probe() });
+  let timer, revision = 0;
+  function resetProbe() {
+    revision++;
+    clearTimeout(timer);
+    repeat.checked = false;
+    originResult.replaceChildren();
+  }
+  input.addEventListener('input', resetProbe);
+  repeat.addEventListener('change', () => {
+    clearTimeout(timer);
+    if (repeat.checked) probe();
+  });
+  function schedule() {
+    clearTimeout(timer);
+    if (repeat.checked && input.isConnected) timer = setTimeout(() => {
+      if (!input.isConnected) return;
+      if (document.hidden) schedule();
+      else probe();
+    }, 60000);
+  }
+  async function probe(browser = false) {
+    if (checkOrigin.disabled) return;
+    if (!browser && !input.reportValidity()) { resetProbe(); return; }
+    clearTimeout(timer);
+    const current = revision;
+    checkOrigin.disabled = true;
+    originResult.textContent = 'Проверяем адрес…';
+    try {
+      const result = await api('/settings/origin-check', { method: 'POST', body: { publicOrigin: browser ? location.origin : input.value.trim() } });
+      if (current !== revision) return;
+      const timing = result.checkedAt ? ' · ' + date(result.checkedAt) + ' · ' + result.elapsedMs + ' мс' : '';
+      const cert = result.certificate;
+      originResult.replaceChildren(h('div', { class: 'notice ' + (result.status === 'ok' ? 'success' : 'error') },
+        result.message, h('div', { class: 'break-word' }, result.origin + timing)),
+        listDetails([['Адрес экземпляра', result.instanceOrigin || 'Не задан'],
+          ['DNS с сервера', list(result.addresses).join(', ') || 'Нет данных']]));
+      if (browser && result.origin !== result.savedOrigin && result.status === 'ok')
+        originResult.append(h('p', { class: 'notice' }, 'Адрес входа отличается от сохранённого. Проверьте принадлежность адреса этому серверу перед сохранением.'));
+      const reportRows = [
+        ['Адрес браузера', location.origin], ['Сохранено на момент проверки', result.savedOrigin || 'Не задан'],
+        ['Адрес экземпляра', result.instanceOrigin || 'Не задан'], ['Проверенный адрес', result.origin], ['DNS с сервера', list(result.addresses).join(', ') || 'Нет данных'],
+        ['Время проверки', date(result.checkedAt)], ['Ответ', result.message], ['Длительность', result.elapsedMs + ' мс']
+      ];
+      if (cert) {
+        const trust = cert.trusted ? 'Сертификат проверен' : 'Сертификат не прошёл проверку';
+        const certificateRows = [
+          ['Имя сертификата', cert.name], ['Издатель', cert.issuer],
+          ['Действует с', date(cert.validFrom)], ['Действует до', date(cert.validTo)], ['SHA-256', cert.sha256]
+        ];
+        originResult.append(pill(trust, cert.trusted ? 'good' : 'bad'), listDetails(certificateRows));
+        reportRows.push(['Доверие', trust], ...certificateRows);
+        const days = Math.ceil((Date.parse(cert.validTo) - Date.parse(result.checkedAt)) / 86400000);
+        if (cert.trusted && days <= 30)
+          originResult.append(pill('До окончания срока осталось дней: ' + days, 'warn'));
+      }
+      originResult.append(reportControl('settings', 'Проверка HTTPS и сертификата',
+        ['Параметр', 'Результат'], () => reportRows));
+    } catch (error) {
+      if (current === revision) {
+        repeat.checked = false;
+        originResult.replaceChildren(errorMessage(error));
+      }
+    } finally {
+      checkOrigin.disabled = false;
+      schedule();
+    }
+  }
+  originField.append(listDetails([['Адрес браузера', location.origin], ['Сохранено', savedAddress]]),
+    h('div', { class: 'actions' }, checkOrigin, useBrowser,
+    h('label', { class: 'checkbox' }, repeat, 'Каждую минуту, пока открыта вкладка')), originResult);
   const general = form([
     field('Организация', 'organization', { required: true, value: data.organization || '', maxlength: 120 }),
     field('Часовой пояс сервера', 'timezone', { required: true, value: data.timezone || '', placeholder: 'Europe/Moscow', maxlength: 100 }),
     field('Срок хранения, дней', 'retentionDays', { type: 'number', required: true, min: 1, max: 3650, value: data.retentionDays }),
-    field('Основной адрес сервера', 'publicOrigin', { type: 'url', value: data.publicOrigin || '', placeholder: 'https://dlp.example.org' }),
+    originField,
   ], 'Сохранить настройки', async (values, message) => {
     const body = Object.fromEntries(values);
     body.retentionDays = Number(body.retentionDays);
-    await api('/settings', { method: 'PATCH', body });
+    const updated = await api('/settings', { method: 'PATCH', body });
+    savedAddress.textContent = updated.publicOrigin;
     message.replaceChildren(h('p', { class: 'notice success' }, 'Настройки сохранены.'));
+  });
+  general.addEventListener('input', event => {
+    if (event.target !== repeat) general.querySelector('.form-message').replaceChildren();
   });
   const storage = session.role === 'owner' ? [link('Файловые хранилища', '#file-stores', { tone: 'quiet' })] : [];
   main.replaceChildren(title('Настройки системы', 'Идентификация организации, адрес сервера и сроки хранения.', ...storage),
     panel('Общие настройки', h('div', { class: 'panel-body limited' }, general)),
-    session.role === 'owner' && configuration(general, refresh));
+    session.role === 'owner' && configuration(general, refresh, savedAddress));
+  if (location.protocol === 'https:') void probe(true);
 }
 
-function configuration(general, refresh) {
+function configuration(general, refresh, savedAddress) {
   const phrase = (hint) => field('Парольная фраза', 'passphrase', { type: 'password', required: true,
     minlength: 16, maxlength: 256, autocomplete: 'new-password', hint });
   const exportForm = form([phrase('От 16 символов. Сохраните фразу отдельно от архива.')], 'Скачать архив', async (values, message) => {
@@ -823,8 +992,10 @@ function configuration(general, refresh) {
     try {
       const current = await api('/settings');
       for (const key of ['organization', 'timezone', 'retentionDays', 'publicOrigin']) general.elements.namedItem(key).value = current[key] ?? '';
+      savedAddress.textContent = current.publicOrigin || 'Не задан';
+      general.elements.namedItem('publicOrigin').dispatchEvent(new Event('input', { bubbles: true }));
     } catch (error) {
-      general.querySelector('button').disabled = true;
+      general.querySelector('.form-actions button').disabled = true;
       message.append(errorMessage(error), button('Обновить настройки', { symbol: 'refresh', onclick: refresh }));
     }
   });
@@ -843,7 +1014,6 @@ export async function operations(main) {
   const stages = { verifying: 'Проверка комплекта', backup: 'Резервное копирование', restoring: 'Восстановление тестовой копии',
     starting: 'Запуск и проверка версии', publishing: 'Переключение сервера', rollback: 'Откат сервера', recovering: 'Восстановление после сбоя',
     validation: 'Проверка задания', completed: 'Завершено', cancelled: 'Отменено' };
-  const active = ['scheduled', 'queued', 'running', 'cancellationRequested'];
   const feedback = h('div', { role: 'status' });
   const connection = h('div', { role: 'status' });
   const history = h('div');
@@ -857,39 +1027,53 @@ export async function operations(main) {
     if (dateTime && (!Number.isFinite(dateTime.valueOf()) || dateTime <= new Date())) throw new Error('Выберите будущие дату и время.');
     await submit('update', values.get('releaseId').trim(), dateTime?.toISOString());
   });
-  const updatePanel = disclosure('Обновить сервер', [h('p', { class: 'text-block' },
+  const updatePanel = disclosure('По расписанию или по тегу', [h('p', { class: 'text-block' },
     'Для запуска по расписанию оператор Linux заранее проверяет и размещает подписанный комплект выбранного тега. Перед началом сервер повторяет проверку.'), updateForm]);
   const available = h('div', { class: 'stack', 'aria-live': 'polite' });
-  const catalog = button('Проверить версии на GitHub', { symbol: 'external', onclick: async event => {
-    const control = event.currentTarget;
-    control.disabled = true;
+  const status = h('div', { class: 'stack', role: 'status' });
+  const busy = () => list(snapshot.items).find(item => ['queued', 'running'].includes(item.status));
+  const catalog = button('Проверить обновления', { symbol: 'refresh', onclick: loadCatalog });
+  async function loadCatalog() {
+    if (catalog.disabled) return;
+    catalog.disabled = true;
     available.replaceChildren(h('p', { class: 'subtle' }, 'Проверяем каталог выпусков…'));
     try {
       const current = await api('/server-releases');
-      const rows = list(current.releases).map(release => [mono(release.tag),
-        release.prerelease ? 'Тестовый' : 'Основной', date(release.publishedAt),
-        disclosure('Изменения', h('p', { class: 'text-block' }, release.notes || 'Описание отсутствует.')),
-        snapshot.enabled && release.upgrade ? button('Выбрать выпуск', { onclick: () => {
-          updatePanel.open = true;
-          const input = updateForm.elements.releaseId;
-          input.value = release.tag;
-          input.focus();
-        } }) : '—']);
-      available.replaceChildren(listDetails([['Установлено', mono(current.installed)], ['Проверено', date(current.checkedAt)]]),
-        table('Выпуски на GitHub', ['Тег', 'Канал', 'Выпущен', 'Примечания', 'Действие'], rows, 'Подписанные выпуски в каталоге не найдены.'));
+      const releases = list(current.releases);
+      const next = releases.find(r => r.upgrade && !r.prerelease) || releases.find(r => r.upgrade);
+      const install = release => button('Обновить до ' + release.tag, { tone: 'primary', onclick: async event => {
+        const control = event.currentTarget;
+        control.disabled = true;
+        try {
+          if (busy()) throw new Error('Дождитесь завершения текущей операции.');
+          await submit('update', release.tag, null, release);
+        } catch (error) { feedback.replaceChildren(errorMessage(error)); }
+        finally { control.disabled = false; }
+      } });
+      available.replaceChildren(h('div', { class: 'stack' }, h('div', { class: 'actions' },
+        pill(next ? (next.prerelease ? 'Есть тестовый выпуск' : 'Есть обновление') :
+          releases.length ? 'Новых версий нет' : 'Каталог пуст', next ? 'info' : releases.length ? 'good' : 'warn'),
+        next && snapshot.enabled && install(next), h('small', {}, 'Проверено ' + date(current.checkedAt))),
+        next && disclosure('Изменения в ' + next.tag, h('p', { class: 'text-block' }, next.notes || 'Описание отсутствует.')),
+        releases.length > 0 && disclosure('Все выпуски', table('Выпуски на GitHub', ['Тег', 'Канал', 'Выпущен', 'Примечания', 'Действие'],
+          releases.map(r => [mono(r.tag), r.prerelease ? 'Тестовый' : 'Основной', date(r.publishedAt),
+            disclosure('Изменения', h('p', { class: 'text-block' }, r.notes || 'Описание отсутствует.')),
+            snapshot.enabled && r.upgrade ? install(r) : '—']), 'Выпусков нет.'))));
     } catch (error) { available.replaceChildren(errorMessage(error)); }
-    finally { control.disabled = false; }
-  } });
+    finally { catalog.disabled = false; }
+  }
   const controls = panel('Управление сервером', h('div', { class: 'panel-body stack' }, h('div', { class: 'actions' },
     runButton('Создать резервную копию', 'backup', { symbol: 'document' }),
     runButton('Откатить версию', 'rollback', { tone: 'danger-text' })), updatePanel));
   main.replaceChildren(title('Обслуживание', 'Запланируйте обновление, следите за этапами и проверяйте результат.',
     button('Обновить состояние', { symbol: 'refresh', onclick: reload })), feedback, connection,
+    panel('Обновление сервера', h('div', { class: 'panel-body stack' }, status, available, h('div', { class: 'actions' }, catalog))),
     snapshot.enabled ? controls : h('p', { class: 'notice' }, 'Помощник обслуживания отключён на сервере.'),
-    panel('Выпуски сервера', h('div', { class: 'panel-body stack' }, h('div', { class: 'actions' }, catalog), available)),
+
     panel('Операции', [lastError, history]));
   draw();
-  if (main.isConnected && snapshot.enabled) setTimeout(tick, 6_000);
+  void loadCatalog();
+  if (main.isConnected && snapshot.enabled) setTimeout(tick, 2_000);
 
   function runButton(label, kind, props) {
     return button(label, { ...props, onclick: async (event) => {
@@ -900,16 +1084,31 @@ export async function operations(main) {
       finally { control.disabled = false; }
     } });
   }
-  async function submit(operation, releaseId, scheduledAt) {
-    if (operation !== 'backup' && !await confirmAction(operationNames[operation], scheduledAt
+  async function submit(operation, releaseId, scheduledAt, release) {
+    if (operation !== 'backup' && !await confirmAction(operation === 'update' ? 'Обновление сервера' : operationNames[operation], scheduledAt
       ? `Релиз ${releaseId}. Запуск после ${date(scheduledAt)}. Сервер может быть временно недоступен.`
-      : 'Сервер может быть временно недоступен. Продолжить запуск операции?', scheduledAt ? 'Запланировать' : 'Запустить')) return;
+      : operation === 'update' ? [
+          h('strong', {}, 'v' + snapshot.installed + ' → ' + releaseId),
+          h('br'), release?.prerelease && 'Тестовый выпуск. ',
+          'Помощник проверит подпись, создаст резервную копию и проверит запуск. Во время переключения связь может прерваться.',
+          !snapshot.workerRecent && ' Свежего сигнала помощника нет. Задание может остаться в очереди.']
+        : 'Сервер может быть временно недоступен. Продолжить запуск операции?',
+      scheduledAt ? 'Запланировать' : operation === 'update' ? 'Обновить' : 'Запустить', operation === 'update' ? 'primary' : 'danger')) return;
     const result = await api('/operations', { method: 'POST', body: { operation, releaseId, scheduledAt } });
     feedback.replaceChildren(h('p', { class: 'notice success' }, result.scheduledAt
       ? `Обновление запланировано на ${date(result.scheduledAt)}.` : 'Операция поставлена в очередь.'));
     await reload();
   }
   function draw() {
+    const job = busy();
+    status.replaceChildren(h('div', { class: 'stack' }, h('div', { class: 'actions' }, h('strong', {}, 'Установлена версия ' + snapshot.installed),
+      snapshot.enabled && pill(snapshot.workerRecent ? 'Помощник на связи' : job?.status === 'running' ? 'Выполняется задание' :
+        snapshot.workerCheckedAt ? 'Нет связи с помощником' : 'Нет сигнала помощника', snapshot.workerRecent ? 'good' : 'warn')),
+      snapshot.workerCheckedAt && h('small', {}, 'Последняя проверка очереди ' + date(snapshot.workerCheckedAt)),
+      job && h('div', { class: 'stack' }, h('strong', {}, operationNames[job.operation] || 'Обслуживание',
+        job.releaseId && ' · ' + job.releaseId, ' · ', stages[job.stage] || states[job.status][0]),
+        h('progress', { 'aria-label': 'Ход обслуживания' }),
+        h('small', {}, 'Окно можно закрыть. Результат сохранится в журнале операций.'))));
     const open = new Set([...history.querySelectorAll('details[open]')].map(element => element.dataset.operation));
     const rows = list(snapshot.items).map(item => {
       const journal = list(item.log).map(entry => h('li', {}, h('time', { datetime: entry.at, class: 'tabular' }, date(entry.at)),
@@ -931,7 +1130,7 @@ export async function operations(main) {
     lastError.replaceChildren(snapshot.lastError ? h('div', { class: 'panel-body' }, h('p', { class: 'notice error' },
       h('strong', {}, 'Последняя ошибка'), h('span', {}, `${date(snapshot.lastError.finishedAt || snapshot.lastError.createdAt)} · ${snapshot.lastError.error}`))) : '');
     history.replaceChildren(table('Операции обслуживания', ['Операция', 'Статус и этап', 'Запланировано', 'Начало', 'Окончание', 'Подробнее'],
-      rows, 'Операции ещё не выполнялись.'));
+      rows, 'Операции ещё не выполнялись.', { report: 'operations', columns: [0,1,2,3,4] }));
   }
   async function reload() {
     if (loading) return;
@@ -940,7 +1139,9 @@ export async function operations(main) {
       const next = await api('/operations');
       if (!main.isConnected) return;
       const changed = JSON.stringify(next) !== JSON.stringify(snapshot);
+      const upgraded = next.installed !== snapshot.installed;
       snapshot = next;
+      if (upgraded) void loadCatalog();
       connection.replaceChildren();
       if (changed) draw();
     } catch (error) {
@@ -951,7 +1152,7 @@ export async function operations(main) {
   }
   async function tick() {
     if (!main.isConnected) return;
-    if (!document.hidden && snapshot.items.some(item => active.includes(item.status))) await reload();
-    if (main.isConnected) setTimeout(tick, 6_000);
+    if (!document.hidden) await reload();
+    if (main.isConnected) setTimeout(tick, busy() ? 2_000 : 10_000);
   }
 }

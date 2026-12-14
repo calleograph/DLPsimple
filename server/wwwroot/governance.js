@@ -194,7 +194,7 @@ export async function integrations(main, { refresh, session }) {
     const needAuth = ['ldaps', 's3'].includes(kind);
     parameters.replaceChildren(field(kind === 'ldaps' ? 'Адрес контроллера домена' : 'Адрес службы', 'endpoint', { type: 'url', required: true, maxlength: 800,
       placeholder: kind === 'ldaps' ? 'ldaps://dc01.example.org:636' : `${scheme}://server.example.org`,
-      hint: kind === 'ldaps' ? 'DNS-имя должно совпадать с именем в сертификате контроллера домена.' : `Схема подключения ${scheme}://.` }), ...(identity ? [h('div', { class: 'field-row' },
+      hint: kind === 'ldaps' ? 'Используйте служебную запись с правом чтения. DNS-имя должно совпадать с именем в сертификате контроллера домена.' : `Схема подключения ${scheme}://.` }), ...(identity ? [h('div', { class: 'field-row' },
       field(kind === 'ldaps' ? 'Служебное имя (Bind DN или UPN)' : kind === 's3' ? 'Ключ доступа' : 'Учётная запись',
         'username', { required: needAuth, maxlength: 512, autocomplete: 'off' }),
       field(kind === 's3' ? 'Секретный ключ' : 'Пароль или секрет', 'password', { type: 'password', required: needAuth, maxlength: 512, autocomplete: 'new-password' }))] : []),
@@ -247,10 +247,16 @@ export async function integrations(main, { refresh, session }) {
       h('div', { class: 'actions' }, check, remove)];
   });
   const directories = items.filter(item => item.kind === 'ldaps');
+  const newProfile = disclosure('Новая интеграция', create);
+  if (new URLSearchParams(location.hash.split('?')[1]).get('kind') === 'ldaps') {
+    kindControl.querySelector('select').value = 'ldaps';
+    renderParameters();
+    newProfile.open = directories.length === 0;
+  }
   main.replaceChildren(...[title('Интеграции', 'Подключения к внешним службам и результаты обмена.'), liveFeedback,
-    disclosure('Новая интеграция', create), panel('Подключения', table('Интеграции',
+    newProfile, panel('Подключения', table('Интеграции',
       ['Название', 'Тип', 'Адрес', 'Подключение', 'Проверено', 'Последний обмен', 'Управление'], rows,
-      'Интеграции ещё не настроены.')),
+      'Интеграции ещё не настроены.', { report: 'integrations', columns: [0,1,2,3,4,5] })),
     directories.length > 0 && panel('Каталоги LDAPS', h('div', { class: 'panel-body stack' },
       h('p', {}, 'Здесь доступны профильные УЦ и чтение каталога. Если у каталога есть связанные пользователи консоли, доверие меняет владелец.'),
       directories.map(item => directoryProfile(item, refresh, session.role === 'owner'))))].filter(Boolean));

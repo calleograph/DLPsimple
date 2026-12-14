@@ -68,7 +68,8 @@ internal static class SoftwareInventory
         return Results.Ok(new { accepted = true, duplicate = false, receivedAt });
     }
 
-    private static async Task<IResult> List(string? q, string? group, int? page, int? size, HttpContext http, Store store)
+    private static async Task<IResult> List(string? q, string? group, int? page, int? size,
+        string? sort, string? direction, HttpContext http, Store store)
     {
         var term = Store.Require(q, "Название приложения", 180, 0);
         var groupName = Store.Require(group, "Группа", 80, 0);
@@ -77,6 +78,17 @@ internal static class SoftwareInventory
         if (currentPage is < 1 or > 100_000 || pageSize is < 1 or > 100)
             throw new RequestError("Укажите допустимую страницу и размер выборки от 1 до 100.");
 
+        // Only fixed SQL fragments enter both ordering clauses. Tie-breakers keep page boundaries stable.
+        var dir = Store.EnumValue(direction ?? "asc", "Порядок", "asc", "desc") == "desc" ? "DESC" : "ASC";
+        var order = (sort ?? "name") switch
+        {
+            "name" => $"name {dir},publisher,version",
+            "publisher" => $"publisher {dir},name,version",
+            "version" => $"CASE WHEN version ~ '^[0-9]+([.][0-9]+)*$' THEN string_to_array(version,'.')::numeric[] END {dir} NULLS LAST,version {dir},name,publisher",
+            "devices" => $"devices {dir},name,publisher,version",
+            "lastReportedAt" => $"\"lastReportedAt\" {dir},name,publisher,version",
+            _ => throw new RequestError("Неизвестный столбец сортировки приложений.")
+        };
         await using var db = await store.Open(http.RequestAborted);
         var result = await Store.Json(db, $"""
             WITH eligible AS ({Eligible}), apps AS (
@@ -88,14 +100,14 @@ internal static class SoftwareInventory
                     AND ($4='' OR strpos(lower(a.name),lower($4))>0)
                 GROUP BY lower(a.name),lower(a.publisher),lower(a.version)
             ), entries AS (
-                SELECT * FROM apps ORDER BY name,publisher,version OFFSET $5 LIMIT $6
+                SELECT * FROM apps ORDER BY {order} OFFSET $5 LIMIT $6
             )
             SELECT jsonb_build_object('total',(SELECT count(*) FROM apps),'page',$7,'size',$6,
                 'groups',coalesce((SELECT jsonb_agg(name ORDER BY name) FROM (
                     SELECT group_name name FROM devices WHERE source_kind='windows' AND NOT revoked
                     UNION SELECT group_name FROM policies
                 ) g),'[]'::jsonb),'items',
-                coalesce((SELECT jsonb_agg(entries ORDER BY name,publisher,version) FROM entries),'[]'::jsonb))::text
+                coalesce((SELECT jsonb_agg(entries ORDER BY {order}) FROM entries),'[]'::jsonb))::text
             """, Category, group is null, groupName, term, (currentPage - 1) * pageSize, pageSize, currentPage);
         await Store.Audit(db, Accounts.Actor(http), "view_software_inventory", "fleet");
         return Results.Ok(result);

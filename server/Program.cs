@@ -164,6 +164,7 @@ SoftwareInventory.Map(api);
 Investigations.Map(api);
 FileStores.Map(api);
 Administration.Map(api);
+ManagementSummary.Map(api);
 ContentRules.Map(api);
 Operations.Map(api);
 Integrations.Map(api);

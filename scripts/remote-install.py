@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+"""Install the Windows client on remote computers over SMB and Task Scheduler."""
+
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import socket
+import sys
+import time
+import urllib.parse
+
+try:
+    from impacket.nmb import NetBIOSError
+    from impacket.smbconnection import SMBConnection, SessionError
+    from impacket.dcerpc.v5 import transport, tsch
+    from impacket.dcerpc.v5.dtypes import NULL
+    from impacket.dcerpc.v5.rpcrt import RPC_C_AUTHN_LEVEL_PKT_PRIVACY
+except ImportError:
+    print("Установите пакет python3-impacket на хост.", file=sys.stderr, flush=True)
+    sys.exit(1)
+
+SMB_TIMEOUT = 20
+RESULT_TIMEOUT = 600
+RESULT_INTERVAL = 5
+STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034
+STATUS_OBJECT_PATH_NOT_FOUND = 0xC000003A
+STATUS_OBJECT_NAME_COLLISION = 0xC0000035
+STATUS_SHARING_VIOLATION = 0xC0000043
+AUTH_ERROR_CODES = {
+    0xC0000022,  # STATUS_ACCESS_DENIED
+    0xC000006D,  # STATUS_LOGON_FAILURE
+    0xC0000064,  # STATUS_NO_SUCH_USER
+    0xC000006A,  # STATUS_WRONG_PASSWORD
+    0xC0000071,  # STATUS_PASSWORD_EXPIRED
+    0xC0000072,  # STATUS_ACCOUNT_DISABLED
+    0xC0000234,  # STATUS_ACCOUNT_LOCKED_OUT
+}
+REASON_UNREACHABLE = "недоступен SMB"
+REASON_AUTH = "отказ авторизации — проверьте учётную запись и права администратора"
+REASON_TIMEOUT = "таймаут ожидания результата"
+SUCCESS_MESSAGE = "агент установлен, код регистрации выдан"
+
+
+class TargetError(Exception):
+    pass
+
+
+def fail(message):
+    print(message, file=sys.stderr, flush=True)
+    return 1
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def load_payload(path):
+    try:
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+    except (OSError, ValueError):
+        raise SystemExit(fail("Не удалось прочитать файл параметров установки."))
+    if not isinstance(data, dict):
+        raise SystemExit(fail("Некорректный файл параметров установки."))
+    package = data.get("packageName")
+    targets = data.get("targets")
+    username = data.get("username")
+    password = data.get("password")
+    origin = data.get("serverOrigin")
+    tokens = data.get("tokens")
+    if (not isinstance(package, str) or not package or
+            not isinstance(targets, list) or not targets or
+            not all(isinstance(item, str) and item for item in targets) or
+            not isinstance(username, str) or not username or
+            not isinstance(password, str) or not password or
+            not isinstance(origin, str) or not origin or
+            not isinstance(tokens, list) or not all(isinstance(item, str) for item in tokens)):
+        raise SystemExit(fail("Некорректный файл параметров установки."))
+    mapping = {}
+    for item in tokens:
+        host, separator, value = item.partition("=")
+        if not separator or not host or not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise SystemExit(fail("Некорректный код регистрации в параметрах установки."))
+        mapping[host.lower()] = value
+    if len(set(target.lower() for target in targets)) != len(targets):
+        raise SystemExit(fail("Целевые компьютеры в задании повторяются."))
+    for target in targets:
+        if target.lower() not in mapping:
+            raise SystemExit(fail("Не выдан код регистрации для компьютера " + target + "."))
+    if "\\" in username:
+        domain, user = username.split("\\", 1)
+    else:
+        domain, user = "", username
+    if not user:
+        raise SystemExit(fail("Некорректная учётная запись установки."))
+    origin = origin.rstrip("/")
+    parsed = urllib.parse.urlsplit(origin)
+    if (parsed.scheme != "https" or not parsed.netloc or parsed.username is not None or
+            parsed.password is not None or parsed.path not in ("", "/") or
+            parsed.query or parsed.fragment or any(ch.isspace() for ch in origin)):
+        raise SystemExit(fail("Некорректный основной адрес сервера в параметрах установки."))
+    return {
+        "package": package,
+        "targets": targets,
+        "username": user,
+        "domain": domain,
+        "password": password,
+        "origin": origin + "/",
+        "tokens": mapping,
+    }
+
+
+def verify_package(package_path, catalog_path, package_name):
+    try:
+        with open(catalog_path, encoding="utf-8") as stream:
+            catalog = json.load(stream)
+    except (OSError, ValueError):
+        raise SystemExit(fail("Локальный каталог пакетов Windows недоступен."))
+    if not isinstance(catalog, list):
+        raise SystemExit(fail("Локальный каталог пакетов Windows повреждён."))
+    entry = next((item for item in catalog
+                  if isinstance(item, dict) and item.get("name") == package_name), None)
+    if entry is None:
+        raise SystemExit(fail("Выбранный пакет отсутствует в локальном каталоге."))
+    expected = entry.get("sha256")
+    if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+        raise SystemExit(fail("В каталоге отсутствует корректная контрольная сумма пакета."))
+    try:
+        actual = sha256_file(package_path)
+    except OSError:
+        raise SystemExit(fail("Не удалось прочитать файл пакета установки."))
+    if not secrets.compare_digest(actual, expected.lower()):
+        raise SystemExit(fail("Контрольная сумма пакета не совпадает с локальным каталогом."))
+
+
+def powershell_script(job_prefix):
+    template = r"""
+$ErrorActionPreference = 'Stop'
+$work = 'C:\Windows\Temp\dlp-@@ID@@'
+$result = Join-Path $work 'result.txt'
+$installer = Join-Path $work 'DLPsimple-Setup-win-x64.exe'
+$clientSource = Join-Path $work 'client.json'
+$tokenSource = Join-Path $work 'enroll.token'
+$programData = Join-Path $env:ProgramData 'DLPsimple'
+$clientConfig = Join-Path $programData 'client.json'
+$tokenFile = Join-Path $programData 'enroll.token'
+function Write-Result([string]$text) {
+    Set-Content -LiteralPath $result -Value $text -Encoding UTF8 -Force
+}
+try {
+    $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
+    $code = $process.ExitCode
+    if ($code -ne 0) {
+        Write-Result ('INSTALLER_EXIT:' + $code)
+        exit 1
+    }
+    if (!(Test-Path -LiteralPath $programData -PathType Container)) {
+        New-Item -ItemType Directory -Path $programData -Force | Out-Null
+    }
+    $clientText = [IO.File]::ReadAllText($clientSource, [Text.Encoding]::UTF8)
+    Set-Content -LiteralPath $clientConfig -Value $clientText -Encoding UTF8 -NoNewline -Force
+    $tokenText = [IO.File]::ReadAllText($tokenSource, [Text.Encoding]::ASCII).Trim()
+    if (Test-Path -LiteralPath $tokenFile) {
+        Remove-Item -LiteralPath $tokenFile -Force
+    }
+    Set-Content -LiteralPath $tokenFile -Value $tokenText -Encoding Ascii -NoNewline -Force
+    & icacls.exe $tokenFile /reset | Out-Null
+    & icacls.exe $tokenFile /inheritance:r /grant:r '*S-1-5-18:F' /grant:r '*S-1-5-32-544:F' | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Result ('ERROR:icacls ' + $LASTEXITCODE)
+        exit 1
+    }
+    Write-Result 'OK'
+}
+catch {
+    $message = $_.Exception.Message
+    if ($message) { $message = ($message -replace '[\r\n]+', ' ') }
+    try { Write-Result ('ERROR:' + $message) } catch {}
+    exit 1
+}
+finally {
+    foreach ($file in @($installer, $clientSource, $tokenSource)) {
+        try { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue } catch {}
+    }
+}
+"""
+    return template.replace("@@ID@@", job_prefix)
+
+
+def task_xml(encoded):
+    template = """<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>2015-07-15T20:35:13.2757294</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay>
+        <DaysInterval>1</DaysInterval>
+      </ScheduleByDay>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="LocalSystem">
+      <UserId>S-1-5-18</UserId>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <AllowHardTerminate>true</AllowHardTerminate>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings>
+      <StopOnIdleEnd>true</StopOnIdleEnd>
+      <RestartOnIdle>false</RestartOnIdle>
+    </IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>true</Hidden>
+    <RunOnlyIfIdle>false</RunOnlyIfIdle>
+    <WakeToRun>false</WakeToRun>
+    <ExecutionTimeLimit>PT30M</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="LocalSystem">
+    <Exec>
+      <Command>powershell.exe</Command>
+      <Arguments>-NoProfile -ExecutionPolicy Bypass -EncodedCommand @@ENCODED@@</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"""
+    return template.replace("@@ENCODED@@", encoded)
+
+
+def put_bytes(smb, remote_path, data):
+    smb.putFile("ADMIN$", remote_path, io.BytesIO(data).read)
+
+
+def put_file(smb, remote_path, local_path):
+    with open(local_path, "rb") as stream:
+        smb.putFile("ADMIN$", remote_path, stream.read)
+
+
+def run_task(smb, target, encoded):
+    task_path = "\\DLPsimpleInstall-" + target["id8"] + "-" + secrets.token_hex(4)
+    xml = task_xml(encoded)
+    dce = None
+    registered = False
+    try:
+        rpctransport = transport.DCERPCTransportFactory(r"ncacn_np:%s[\pipe\atsvc]" % target["host"])
+        rpctransport.set_smb_connection(smb)
+        dce = rpctransport.get_dce_rpc()
+        dce.set_credentials(*rpctransport.get_credentials())
+        dce.connect()
+        dce.set_auth_level(RPC_C_AUTHN_LEVEL_PKT_PRIVACY)
+        dce.bind(tsch.MSRPC_UUID_TSCHS)
+        tsch.hSchRpcRegisterTask(dce, task_path, xml, tsch.TASK_CREATE, NULL, tsch.TASK_LOGON_NONE)
+        registered = True
+        tsch.hSchRpcRun(dce, task_path)
+        deadline = time.monotonic() + 20
+        started = False
+        while time.monotonic() < deadline:
+            try:
+                response = tsch.hSchRpcGetLastRunInfo(dce, task_path)
+                if response["pLastRuntime"]["wYear"] != 0:
+                    started = True
+                    break
+            except Exception:
+                pass
+            time.sleep(1)
+        if not started:
+            raise TargetError("планировщик заданий не запустил установку")
+    except TargetError:
+        raise
+    except SessionError as error:
+        if error.getErrorCode() in AUTH_ERROR_CODES:
+            raise TargetError(REASON_AUTH)
+        raise TargetError("не удалось запустить установку через планировщик")
+    except (socket.timeout, TimeoutError, OSError, NetBIOSError):
+        raise TargetError(REASON_UNREACHABLE)
+    except Exception:
+        raise TargetError("не удалось запустить установку через планировщик")
+    finally:
+        if registered and dce is not None:
+            try:
+                tsch.hSchRpcDelete(dce, task_path)
+            except Exception:
+                pass
+        if dce is not None:
+            try:
+                dce.disconnect()
+            except Exception:
+                pass
+
+
+def wait_result(smb, result_path):
+    deadline = time.monotonic() + RESULT_TIMEOUT
+    while time.monotonic() < deadline:
+        try:
+            chunks = []
+            smb.getFile("ADMIN$", result_path, chunks.append)
+            text = b"".join(chunks).decode("utf-8-sig", errors="replace").strip()
+            first = text.splitlines()[0].strip() if text else ""
+            if first == "OK" or first.startswith("INSTALLER_EXIT:") or first.startswith("ERROR:"):
+                if first.startswith("INSTALLER_EXIT:") and not re.fullmatch(r"INSTALLER_EXIT:-?\d+", first):
+                    pass
+                else:
+                    return first
+        except SessionError as error:
+            code = error.getErrorCode()
+            if code not in (STATUS_OBJECT_NAME_NOT_FOUND, STATUS_OBJECT_PATH_NOT_FOUND,
+                            STATUS_SHARING_VIOLATION):
+                raise TargetError(REASON_UNREACHABLE)
+        except (socket.timeout, TimeoutError, OSError, NetBIOSError):
+            raise TargetError(REASON_UNREACHABLE)
+        except Exception:
+            raise TargetError(REASON_UNREACHABLE)
+        time.sleep(RESULT_INTERVAL)
+    raise TargetError(REASON_TIMEOUT)
+
+
+def parse_result(first):
+    if first == "OK":
+        return True, SUCCESS_MESSAGE
+    if first.startswith("INSTALLER_EXIT:"):
+        code = first.split(":", 1)[1].strip()
+        return False, "код установщика " + code
+    if first.startswith("ERROR:"):
+        detail = re.sub(r"[\x00-\x1f]+", " ", first[6:]).strip()[:200]
+        if detail.startswith("icacls"):
+            return False, "не удалось задать права на файл регистрации"
+        if detail:
+            return False, "ошибка на целевом компьютере: " + detail
+        return False, "ошибка на целевом компьютере"
+    return False, "неизвестный ответ установки"
+
+
+def cleanup_remote(smb, work_rel):
+    try:
+        entries = smb.listPath("ADMIN$", work_rel)
+    except Exception:
+        entries = []
+    for entry in entries:
+        try:
+            name = entry.get_longname()
+            if name in (".", ".."):
+                continue
+            if entry.is_directory():
+                continue
+            smb.deleteFile("ADMIN$", work_rel + "\\" + name)
+        except Exception:
+            pass
+    try:
+        smb.deleteDirectory("ADMIN$", work_rel)
+    except Exception:
+        pass
+
+
+def install_one(host, token, context, encoded):
+    smb = None
+    work_rel = "Temp\\dlp-" + context["id8"]
+    work_abs = work_rel + "\\"
+    try:
+        try:
+            smb = SMBConnection(host, host, sess_port=445, timeout=SMB_TIMEOUT)
+            smb.login(context["username"], context["password"], context["domain"])
+            smb.connectTree("ADMIN$")
+        except SessionError as error:
+            if error.getErrorCode() in AUTH_ERROR_CODES:
+                return False, REASON_AUTH
+            return False, REASON_UNREACHABLE
+        except (socket.timeout, TimeoutError, OSError, NetBIOSError):
+            return False, REASON_UNREACHABLE
+        except Exception:
+            return False, REASON_UNREACHABLE
+
+        try:
+            smb.createDirectory("ADMIN$", work_rel)
+        except SessionError as error:
+            if error.getErrorCode() != STATUS_OBJECT_NAME_COLLISION:
+                if error.getErrorCode() in AUTH_ERROR_CODES:
+                    return False, REASON_AUTH
+                return False, "не удалось подготовить каталог установки на целевом компьютере"
+        except Exception:
+            return False, "не удалось подготовить каталог установки на целевом компьютере"
+
+        try:
+            smb.deleteFile("ADMIN$", work_abs + "result.txt")
+        except Exception:
+            pass
+        try:
+            put_file(smb, work_abs + "DLPsimple-Setup-win-x64.exe", context["package_path"])
+            put_bytes(smb, work_abs + "client.json", context["client_json"])
+            put_bytes(smb, work_abs + "enroll.token", token.encode("ascii"))
+        except SessionError as error:
+            if error.getErrorCode() in AUTH_ERROR_CODES:
+                return False, REASON_AUTH
+            return False, "не удалось скопировать файлы установки"
+        except Exception:
+            return False, "не удалось скопировать файлы установки"
+
+        task_context = {"id8": context["id8"], "host": host}
+        run_task(smb, task_context, encoded)
+
+        first = wait_result(smb, work_abs + "result.txt")
+        return parse_result(first)
+    except TargetError as error:
+        return False, str(error)
+    finally:
+        if smb is not None:
+            try:
+                cleanup_remote(smb, work_rel)
+            except Exception:
+                pass
+            try:
+                smb.close()
+            except Exception:
+                pass
+
+
+def main():
+    if len(sys.argv) != 4:
+        return fail("Использование: remote-install.py ФАЙЛ_ПАРАМЕТРОВ ПАКЕТ КАТАЛОГ")
+    payload_path, package_path, catalog_path = sys.argv[1:]
+    print("DLP_STAGE:installing", flush=True)
+    try:
+        payload = load_payload(payload_path)
+    except SystemExit as error:
+        return int(error.code) if isinstance(error.code, int) else 1
+    try:
+        verify_package(package_path, catalog_path, payload["package"])
+    except SystemExit as error:
+        return int(error.code) if isinstance(error.code, int) else 1
+    # remote-install.sh names the temporary payload after the job UUID.
+    basename = os.path.basename(payload_path)
+    match = re.fullmatch(r"([0-9a-f]{8})(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|([0-9a-f]{8})", basename)
+    id8 = (match.group(1) or match.group(2)) if match else secrets.token_hex(4)
+    context = {
+        "id8": id8,
+        "username": payload["username"],
+        "domain": payload["domain"],
+        "password": payload["password"],
+        "package_path": package_path,
+        "client_json": json.dumps({
+            "serverUrl": payload["origin"],
+            "managedUi": True,
+            "hidden": False,
+        }, ensure_ascii=False).encode("utf-8"),
+    }
+    script = powershell_script(id8)
+    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
+    installed = 0
+    for target in payload["targets"]:
+        token = payload["tokens"][target.lower()]
+        try:
+            ok, message = install_one(target, token, context, encoded)
+        except Exception:
+            ok, message = False, "внутренняя ошибка обработчика"
+        if ok:
+            installed += 1
+            print(f"TARGET {target}: {SUCCESS_MESSAGE}", flush=True)
+        else:
+            print(f"TARGET {target}: ошибка — {message}", flush=True)
+    total = len(payload["targets"])
+    print(f"Компьютеров обработано: {total}, установлено: {installed}", flush=True)
+    return 0 if installed == total else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

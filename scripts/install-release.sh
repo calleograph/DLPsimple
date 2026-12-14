@@ -11,11 +11,13 @@ if [[ ${1:-} == --help ]]; then
     cat <<'HELP'
 Использование:
   install-release.sh vX.Y.Z --verify-key ПУБЛИЧНЫЙ_PEM [--install-dir DIR]
-    [--assets-dir DIR] [--stage-only] -- ПАРАМЕТРЫ_INSTALL.SH
+    [--assets-dir DIR] [--stage-only] [--no-maintenance] -- ПАРАМЕТРЫ_INSTALL.SH
 
 Каталог комплектов по умолчанию /opt/dlpsimple. --assets-dir использует
 локальные файлы релиза и уже загруженные образы PostgreSQL и Caddy.
 --stage-only сохраняет комплект и выводит проверенный идентификатор образа.
+При первой установке от root в стандартные каталоги помощник обслуживания
+сервера включается автоматически через systemd. --no-maintenance пропускает этот шаг.
 HELP
     exit 0
 fi
@@ -28,6 +30,7 @@ verify_key=''
 assets_dir=''
 install_dir=/opt/dlpsimple
 stage_only=false
+maintenance=true
 while (( $# )); do
     case "$1" in
         --verify-key|--install-dir|--assets-dir)
@@ -39,6 +42,7 @@ while (( $# )); do
             esac
             shift 2 ;;
         --stage-only) stage_only=true; shift ;;
+        --no-maintenance) maintenance=false; shift ;;
         --) shift; break ;;
         *) fail "Неизвестный параметр: $1. Параметры install.sh передавайте после --." ;;
     esac
@@ -69,6 +73,10 @@ exec 8>"$install_dir/.install.lock"
 flock -n 8 || fail "В этот каталог уже устанавливается релиз."
 stage=$(mktemp -d -- "$install_dir/.download.XXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
+
+# Use one snapshot for both signature checks and subsequent server updates.
+openssl pkey -pubin -in "$verify_key" -pubout -out "$stage/release.pem"
+verify_key="$stage/release.pem"
 
 get_asset() {
     local name=$1 maximum=$2
@@ -232,5 +240,19 @@ printf 'Проверенный комплект Linux-релиза сохран�
 if "$stage_only"; then
     printf '%s\n' "$verified_image"
 else
+    state=/var/lib/dlpsimple
+    if [[ $EUID != 0 || "$install_dir" != /opt/dlpsimple || -e "$state" || -L "$state" ||
+          ! -f "$destination/scripts/ensure-maintenance.sh" ]]; then
+        maintenance=false
+    fi
+    for arg in "$@"; do
+        case "$arg" in --help|--prepare-only) maintenance=false ;; esac
+    done
     bash "$destination/install.sh" "$@" --server-image "$verified_image"
+    if "$maintenance" && [[ -f "$state/instance.env" ]] &&
+        grep -Fxq 'DLP_PROJECT=dlpsimple' "$state/instance.env" &&
+        grep -Fxq "DLP_INSTALL_IMAGE=$verified_image" "$state/instance.env"; then
+        bash "$destination/scripts/ensure-maintenance.sh" "$verify_key" ||
+            fail "Сервер установлен. Не удалось настроить помощник обслуживания. Проверьте сообщения выше."
+    fi
 fi

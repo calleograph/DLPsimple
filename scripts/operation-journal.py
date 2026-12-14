@@ -5,6 +5,7 @@ import base64
 import binascii
 import datetime as dt
 import json
+import os
 import pathlib
 import re
 import sys
@@ -18,12 +19,15 @@ STAGES = {
     "publishing": ("Запуск HTTPS для новой версии.", "Проверка HTTPS для новой версии не прошла."),
     "rollback": ("Возврат к предыдущему образу и томам.", "Обновление прервалось до публикации."),
     "recovering": ("Проверка сохранённой конфигурации после прерывания.", "Предыдущее выполнение было прервано."),
+    "importing": ("Загрузка и проверка пакета Windows из GitHub.", "Не удалось загрузить или проверить пакет Windows."),
+    "installing": ("Распространение пакета на целевые компьютеры.", "Удалённая установка не завершилась на всех компьютерах."),
     "completed": ("Операция завершена.", ""),
     "cancelled": ("Запланированное обновление отменено.", ""),
     "validation": ("Проверка формата задания.", "Linux-обработчик отклонил некорректное задание."),
 }
 ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 RELEASE = re.compile(r"v?[0-9]{1,9}(?:\.[0-9]{1,9}){2}")
+PACKAGE = re.compile(r"DLPsimple-Setup-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-win-x64\.exe")
 
 
 def timestamp(value):
@@ -41,6 +45,7 @@ def decode(encoded):
 
 
 def select():
+    server_only = os.environ.get("DLP_SERVER_MAINTENANCE_ONLY") == "1"
     now = dt.datetime.now(dt.timezone.utc)
     selected = None
     for line in sys.stdin:
@@ -54,7 +59,10 @@ def select():
             if not isinstance(data, dict) or set(data) - {"id", "operation", "createdAt", "releaseId", "scheduledAt"}:
                 raise ValueError("Unexpected job fields")
             operation = data["operation"]
-            if data["id"] != job_id or operation not in {"backup", "update", "rollback"}:
+            if server_only and operation not in ("backup", "update", "rollback"):
+                continue
+            if data["id"] != job_id or operation not in {"backup", "update", "rollback",
+                    "import_client_package", "install_windows"}:
                 raise ValueError("Unexpected job")
             created = timestamp(data["createdAt"])
             release = data.get("releaseId")
@@ -62,6 +70,12 @@ def select():
             if operation == "update":
                 if not isinstance(release, str) or not RELEASE.fullmatch(release):
                     raise ValueError("Unexpected release tag")
+            elif operation == "import_client_package":
+                if not isinstance(release, str) or not RELEASE.fullmatch("v" + release) or scheduled is not None:
+                    raise ValueError("Unexpected release tag")
+            elif operation == "install_windows":
+                if not isinstance(release, str) or not PACKAGE.fullmatch(release) or scheduled is not None:
+                    raise ValueError("Unexpected package name")
             elif release is not None or scheduled is not None:
                 raise ValueError("Unexpected schedule or release tag")
             due = timestamp(scheduled) if scheduled is not None else created

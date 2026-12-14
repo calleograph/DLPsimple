@@ -34,6 +34,7 @@ export async function devices(main, { refresh, canInvestigate }) {
     field('Версия агента', 'version', { choices: { '': 'Все версии', ...Object.fromEntries(data.versions.map(v => [v, v])) },
       value: query.get('version') }))], 'Применить фильтры', async values => {
     const next = new URLSearchParams();
+    for (const key of ['sort', 'direction', 'size']) if (query.has(key)) next.set(key, query.get(key));
     for (const key of ['q', 'status', 'version']) if (values.get(key)?.trim()) next.set(key, values.get(key).trim());
     if (values.get('group')) {
       next.set('group', values.get('group').slice('group:'.length));
@@ -97,15 +98,28 @@ export async function devices(main, { refresh, canInvestigate }) {
       ? h('a', { class: 'table-link', href: timelineHref({ subjectDeviceId: item.id }) }, val(item.hostname))
       : h('strong', {}, val(item.hostname)), h('small', {}, val(item.os))),
       item.group ? groupPath(item.group) : 'Без группы', pill(...(deviceStates[item.status] || [val(item.status), 'neutral'])), mono(item.version),
-      date(item.lastSeen), listDetails([['Политика', item.policyVersion], ['В очереди', item.queueDepth]]),
+      date(item.lastSeen), val(item.policyVersion), val(item.queueDepth),
       disclosure('Сведения', [listDetails([['Идентификатор', mono(item.id)], ['Зарегистрировано', date(item.registeredAt)],
         ['Источник', item.sourceStatus && metadata(item.sourceStatus)], ['Ошибка', item.error]]),
       !item.revoked && hardwareDetails(item.id),
       !item.revoked && deviceGroupForm(item, refresh), !item.revoked && item.group && deploymentKey(item), revoke])];
   });
+  const sortFields = [null, 'hostname', 'group', 'status', 'version', 'lastSeen', 'policyVersion', 'queueDepth'];
+  const serverSort = {
+    index: sortFields.indexOf(query.get('sort') ?? 'hostname'),
+    descending: query.get('direction') === 'desc',
+    change(index, descending) {
+      const next = new URLSearchParams(query);
+      next.set('sort', sortFields[index]);
+      next.set('direction', descending ? 'desc' : 'asc');
+      next.delete('page');
+      changePage(next);
+    },
+  };
   const directory = table('Рабочие станции', [selectPage, 'Устройство', 'Группа', 'Статус', 'Версия', 'Последний сигнал',
-    'Политика и очередь', 'Управление'], rows, query.size ? 'Подходящих рабочих станций нет.' :
-    'Устройства ещё не зарегистрированы. Для подключения установите пакет Windows и выпустите ключ регистрации.');
+    'Политика', 'В очереди', 'Управление'], rows, query.size ? 'Подходящих рабочих станций нет.' :
+    'Устройства ещё не зарегистрированы. Для подключения установите пакет Windows и выпустите ключ регистрации.',
+    { report: 'stations', columns: [1,2,3,4,5,6,7], serverSort });
   const pageCount = Math.max(1, Math.ceil(data.total / data.size));
   const pages = h('div', { class: 'fleet-pages' },
     button('Назад', { symbol: 'back', disabled: data.page === 1, onclick: () => goTo(data.page - 1) }),
@@ -187,22 +201,8 @@ export async function releases(main) {
   let loading = false;
 
   const available = h('div', { class: 'stack', 'aria-live': 'polite' });
-  const checkCatalog = button('Проверить выпуски на GitHub', { symbol: 'external', onclick: async event => {
-    const control = event.currentTarget;
-    control.disabled = true;
-    available.replaceChildren(h('p', { class: 'subtle' }, 'Проверяем каталог выпусков…'));
-    try {
-      const catalog = await api('/server-releases');
-      const installed = new Set(versions.map(item => item.version));
-      const rows = catalog.releases.filter(item => item.hasWindowsPackage).map(item => [mono(item.tag),
-        item.prerelease ? 'Тестовый' : 'Основной', date(item.publishedAt), packages.some(p => p.version === item.version) ? 'Подготовлен на сервере' :
-          installed.has(item.version) ? 'Есть у части устройств' : 'Доступен для подготовки',
-        disclosure('Изменения', h('p', { class: 'text-block' }, item.notes || 'Описание отсутствует.'))]);
-      available.replaceChildren(table('Выпуски агента на GitHub', ['Тег', 'Канал', 'Выпущен', 'Применение в парке', 'Описание'], rows,
-        'В доступных выпусках нет EXE с подписанным списком контрольных сумм.'));
-    } catch (error) { available.replaceChildren(errorMessage(error)); }
-    finally { control.disabled = false; }
-  } });
+  const catalogMessage = h('div', { role: 'status' });
+  const refreshCatalog = button('Обновить список', { symbol: 'refresh', onclick: () => loadCatalog() });
   const targets = Object.fromEntries(packages.map(item => [item.name, `DLPsimple ${item.version}`]));
   const rolloutForm = form([field('Группа Windows', 'group', { choices: groups, required: true }),
     field('Подготовленный пакет', 'packageName', { choices: targets, required: true }),
@@ -248,13 +248,14 @@ export async function releases(main) {
     panel('Версии в группах', table('Распределение версий агентов', ['Группа', 'Версия', 'Устройств', 'На связи', 'Без первого сигнала'],
       versions.map(item => [item.group || 'Без группы', mono(item.version), number(item.total), number(item.online), number(item.pending)]),
       'Пока нет действующих устройств Windows.')),
-    panel('Выпуски агента', h('div', { class: 'panel-body stack' }, h('div', { class: 'actions' }, checkCatalog), available)),
+    panel('Получить из GitHub', h('div', { class: 'panel-body stack' }, available, catalogMessage), refreshCatalog),
     panel('Подготовленные пакеты', table('Пакеты Windows', ['Пакет', 'Версия', 'Совместимый сервер', 'Подготовлен', 'Размер', 'SHA-256', 'Скачать'],
       packages.map(item => [h('div', { class: 'cell-stack' }, h('strong', {}, val(item.name)), item.notes && disclosure('Примечания', metadata(item.notes))),
         mono(item.version), mono(item.compatibleServer), date(item.releasedAt), `${(item.size / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`,
         mono(item.sha256), safeDownload(item.downloadUrl) ? link('Скачать', safeDownload(item.downloadUrl), { symbol: 'releases', download: true }) : 'Файл недоступен']),
       'На сервере нет опубликованных установочных пакетов Windows.')));
   draw();
+  loadCatalog();
   if (main.isConnected) setTimeout(tick, 10_000);
 
   function draw() {
@@ -283,6 +284,41 @@ export async function releases(main) {
       await reload();
     }, { compact: true }));
   }
+  async function loadCatalog() {
+    refreshCatalog.disabled = true;
+    catalogMessage.replaceChildren();
+    available.replaceChildren(h('p', { class: 'subtle' }, 'Загружаем выпуски с GitHub…'));
+    try {
+      const catalog = await api('/server-releases');
+      if (!main.isConnected) return;
+      const rows = list(catalog.releases).slice(0, 10).map(item => {
+        const action = item.version === catalog.installed ? h('small', {}, 'Текущая версия')
+          : item.hasWindowsPackage ? button('Сформировать пакет', { onclick: event => importPackage(item, event.currentTarget) })
+          : '—';
+        return [mono(item.version), item.prerelease ? pill('предрелиз', 'warn') : 'Основной',
+          date(item.publishedAt), action];
+      });
+      available.replaceChildren(listDetails([['Установлено', mono(catalog.installed)], ['Проверено', date(catalog.checkedAt)]]),
+        table('Выпуски на GitHub', ['Версия', 'Канал', 'Выпущен', 'Действие'], rows, 'Выпуски на GitHub не найдены.'));
+    } catch (error) {
+      if (main.isConnected) available.replaceChildren(errorMessage(error));
+    } finally {
+      refreshCatalog.disabled = false;
+    }
+  }
+  async function importPackage(item, control) {
+    control.disabled = true;
+    catalogMessage.replaceChildren();
+    try {
+      await api('/operations', { method: 'POST', body: { operation: 'import_client_package', releaseId: item.tag } });
+      if (!main.isConnected) return;
+      catalogMessage.replaceChildren(h('p', { class: 'notice success' }, 'Пакет формируется заданием обслуживания — раздел „Обслуживание“'));
+    } catch (error) {
+      if (main.isConnected) catalogMessage.replaceChildren(errorMessage(error));
+    } finally {
+      control.disabled = false;
+    }
+  }
   async function reload() {
     if (loading) return;
     loading = true;
@@ -306,11 +342,22 @@ export async function releases(main) {
 export async function software(main, { refresh }) {
   const query = new URLSearchParams(location.hash.split('?')[1] || '');
   const data = await api(`/fleet/software?${query}`);
+  const sortFields = ['name', 'publisher', 'version', 'devices', 'lastReportedAt'];
+  const serverSort = {
+    index: sortFields.indexOf(query.get('sort') || 'name'),
+    descending: query.get('direction') === 'desc',
+    change(index, descending) {
+      query.set('sort', sortFields[index]);
+      query.set('direction', descending ? 'desc' : 'asc');
+      goTo(1);
+    },
+  };
   const groups = Object.fromEntries(data.groups.filter(Boolean).map(name => [`group:${name}`, name]));
   const filter = form([h('div', { class: 'field-row' }, field('Название приложения', 'q', { type: 'search', maxlength: 180, value: query.get('q') }),
     field('Группа', 'group', { choices: { '': 'Все группы', 'group:': 'Без группы', ...groups },
       value: query.has('group') ? `group:${query.get('group')}` : '' }))], 'Найти приложения', async values => {
-    const next = new URLSearchParams();
+    const next = new URLSearchParams(query);
+    for (const key of ['page', 'group', 'q']) next.delete(key);
     if (values.get('q').trim()) next.set('q', values.get('q').trim());
     if (values.get('group')) next.set('group', values.get('group').slice('group:'.length));
     change(next);
@@ -327,7 +374,8 @@ export async function software(main, { refresh }) {
       h('p', { class: 'subtle' }, 'Один компьютер может иметь несколько зарегистрированных профилей. Для новых данных включите «Установленные приложения Windows» в политике группы.')),
       table('Установленные приложения', ['Приложение', 'Издатель', 'Версия', 'Профилей Windows', 'Последний снимок'], data.items.map(item => [
         h('strong', {}, item.name), val(item.publisher), mono(item.version), number(item.devices), date(item.lastReportedAt),
-      ]), 'Подходящих снимков инвентаризации нет.'), (pageCount > 1 || data.page > 1) && pages], h('span', { class: 'count' }, `Найдено ${number(data.total)}`)));
+      ]), 'Подходящих снимков инвентаризации нет.', { report: 'inventory', columns: [0,1,2,3,4], serverSort, stacked: true }),
+      (pageCount > 1 || data.page > 1) && pages], h('span', { class: 'count' }, `Найдено ${number(data.total)}`)));
 
   function goTo(page) {
     if (page === 1) query.delete('page');
@@ -336,5 +384,83 @@ export async function software(main, { refresh }) {
   }
   function change(params) {
     location.hash = params.size ? `software?${params}` : 'software';
+  }
+}
+
+export async function remoteInstalls(main, { session, refresh }) {
+  const [packages, initial] = await Promise.all([api('/client-releases'), api('/operations')]);
+  const states = { scheduled: ['Запланировано', 'info'], queued: ['В очереди', 'neutral'], running: ['Выполняется', 'info'],
+    succeeded: ['Готово', 'good'], completed: ['Готово', 'good'], failed: ['Ошибка', 'bad'], cancelled: ['Отменено', 'warn'],
+    cancellationRequested: ['Запрошена отмена', 'warn'] };
+  const stages = { validation: 'Проверка задания', importing: 'Загрузка и проверка пакета',
+    installing: 'Распространение пакета', completed: 'Завершено', cancelled: 'Отменено' };
+  const history = h('div');
+  let snapshot = initial;
+  let loading = false;
+  const packageChoices = packages.length
+    ? Object.fromEntries(packages.map(item => [item.name, `${item.version} · ${item.name}`]))
+    : { '': 'Нет подготовленных пакетов' };
+  const installForm = form([
+    field('Пакет', 'releaseId', { choices: packageChoices, required: true }),
+    field('Компьютеры', 'targets', { type: 'textarea', rows: 4, required: true,
+      hint: 'По одному имени в строке, до 50 имён или адресов.' }),
+    field('Учётная запись', 'username', { required: true, maxlength: 120, placeholder: 'DOMAIN\\admin', autocomplete: 'off' }),
+    field('Пароль', 'password', { type: 'password', required: true, maxlength: 256, autocomplete: 'off' }),
+    field('Группа устройств', 'group', { maxlength: 80, hint: 'Необязательно. Пустое поле оставляет устройство без группы.' }),
+    field('Срок кодов регистрации, минут', 'tokenMinutes', { type: 'number', required: true, min: 15, max: 120, value: 90 }),
+  ], 'Установить на компьютеры', async (values, message) => {
+    const targets = values.get('targets').split(/\r?\n/).map(name => name.trim()).filter(Boolean);
+    await api('/operations', { method: 'POST', body: {
+      operation: 'install_windows',
+      releaseId: values.get('releaseId'),
+      targets,
+      username: values.get('username').trim(),
+      password: values.get('password'),
+      group: values.get('group').trim(),
+      tokenMinutes: Number(values.get('tokenMinutes')),
+    } });
+    installForm.elements.namedItem('password').value = '';
+    message.replaceChildren(h('p', { class: 'notice success' }, 'Задание поставлено в очередь.'));
+    await reload();
+  });
+  const refreshHistory = button('Обновить', { symbol: 'refresh', onclick: () => reload() });
+  main.replaceChildren(
+    title('Удалённая установка', 'Установка агента DLPsimple на компьютеры домена через задание обслуживания.',
+      link('Пакеты Windows', '#releases', { tone: 'quiet', symbol: 'releases' })),
+    panel('Параметры установки', h('div', { class: 'panel-body stack' },
+      !packages.length && h('p', { class: 'notice' }, 'На сервере нет подготовленных пакетов. Сформируйте пакет в разделе «Пакеты Windows».'),
+      installForm)),
+    panel('Задания установки', history, refreshHistory),
+    h('p', { class: 'subtle' }, 'Агент запускается после следующего входа пользователя Windows на компьютере.'));
+  draw();
+
+  function draw() {
+    const jobs = list(snapshot.items).filter(item => item.operation === 'install_windows')
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 10);
+    const rows = jobs.map(item => {
+      const log = list(item.log);
+      return [mono(item.releaseId),
+        h('div', { class: 'cell-stack' }, pill(...(states[item.status] || [val(item.status), 'neutral'])),
+          item.stage && h('small', {}, stages[item.stage] || val(item.stage))),
+        h('div', { class: 'cell-stack' }, h('span', {}, date(item.createdAt)),
+          item.startedAt && h('small', {}, `Начало: ${date(item.startedAt)}`),
+          item.finishedAt && h('small', {}, `Окончание: ${date(item.finishedAt)}`)),
+        log.length ? h('ul', { class: 'operation-log' }, log.map(entry => h('li', {}, entry.message))) : '—',
+        item.error ? h('p', { class: 'notice error' }, item.error) : '—'];
+    });
+    history.replaceChildren(table('Задания удалённой установки',
+      ['Пакет', 'Статус и этап', 'Время', 'Журнал', 'Ошибка'], rows, 'Задания удалённой установки ещё не создавались.'));
+  }
+  async function reload() {
+    if (loading) return;
+    loading = true;
+    try {
+      const next = await api('/operations');
+      if (!main.isConnected) return;
+      snapshot = next;
+      draw();
+    } catch (error) {
+      if (main.isConnected) history.replaceChildren(errorMessage(error));
+    } finally { loading = false; }
   }
 }
