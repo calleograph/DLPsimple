@@ -2,7 +2,7 @@
 
 DLPsimple — локальная система предотвращения утечек данных, аудита рабочих станций Windows и расследования инцидентов информационной безопасности. Сервер размещается в инфраструктуре организации. Администрирование и анализ выполняются в веб-консоли.
 
-[Скачать v0.9.2](https://github.com/calleograph/DLPsimple/releases/tag/v0.9.2) · [Документация](https://github.com/calleograph/DLPsimple/wiki) · [Журнал изменений](CHANGELOG.md)
+[Скачать v0.9.3](https://github.com/calleograph/DLPsimple/releases/tag/v0.9.2) · [Документация](https://github.com/calleograph/DLPsimple/wiki) · [Журнал изменений](CHANGELOG.md)
 
 ## Возможности
 
@@ -15,7 +15,7 @@ DLPsimple — локальная система предотвращения у�
 | Расследования и отчётность | Правила выявления инцидентов, дела с участниками, связанные события и оригиналы материалов. Рабочие хранилища локального каталога, внешнего тома и SMB с проверенным переносом. Отчёты HTML и PDF, выгрузки CSV и XLSX, архив ZIP |
 | Интеграции | LDAPS, Windows Event Forwarding, Nextcloud, Keycloak, журналы доставки Exchange и Postfix, SMTP, Syslog, S3 и локальная Ollama |
 
-![Веб-консоль DLPsimple 0.9.2 со счётчиками и журналом последних событий](wiki/images/console-overview.png)
+![Веб-консоль DLPsimple 0.9.3 со счётчиками и журналом последних событий](wiki/images/console-overview.png)
 
 *Обзор системы. Счётчики рабочих станций, событий и дел, последние записи и версия сервера.*
 
