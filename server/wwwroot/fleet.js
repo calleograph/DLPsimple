@@ -1,5 +1,5 @@
 import { api, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, id,
-  link, listDetails, metadata, mono, panel, pill, safeDownload, table, title, val } from './ui.js';
+  link, list, listDetails, metadata, mono, panel, pill, safeDownload, table, title, val } from './ui.js';
 import { deviceGroupForm } from './pages.js';
 import { timelineHref } from './subject-search.js';
 
