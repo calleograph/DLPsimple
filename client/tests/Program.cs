@@ -32,6 +32,8 @@ if (args is ["--windows-rollout", var installer, var sha256, var signer])
     return;
 }
 
+await ConnectionHealthSmoke.VerifyAsync();
+
 var timestamp = new DateTime(2026, 12, 7, 9, 0, 0, DateTimeKind.Utc);
 ActivityObservationSmoke.Verify();
 var deviceId = Guid.Parse("174ac79e-6b58-462b-b410-1dc85f93c52a");

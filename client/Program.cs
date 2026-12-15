@@ -66,6 +66,7 @@ internal sealed class AgentContext : ApplicationContext
     private ToolStripMenuItem? mode;
     private ToolStripMenuItem? register;
     private ToolStripMenuItem? screenshot;
+    private ToolStripMenuItem? health;
     private readonly System.Windows.Forms.Timer sampleTimer;
     private readonly System.Windows.Forms.Timer screenTimer;
     private readonly System.Windows.Forms.Timer continuousTimer;
@@ -588,17 +589,19 @@ internal sealed class AgentContext : ApplicationContext
             var menu = icon.ContextMenuStrip;
             icon.ContextMenuStrip = null;
             menu?.Dispose();
-            mode = register = screenshot = null;
+            mode = register = screenshot = health = null;
             return;
         }
 
         mode = new ToolStripMenuItem { Enabled = false };
         register = new ToolStripMenuItem("Зарегистрировать профиль", null, async (_, _) => await RegisterAsync());
         screenshot = new ToolStripMenuItem("Тестовый снимок", null, (_, _) => TestScreenshot());
+        health = new ToolStripMenuItem("Проверить доступность консоли", null, (_, _) => CheckHealth());
         var fullMenu = new ContextMenuStrip();
         fullMenu.Items.AddRange([
             mode,
             new ToolStripMenuItem("О мониторинге", null, (_, _) => ShowStatus()),
+            health,
             register,
             screenshot,
             new ToolStripSeparator(),
@@ -609,6 +612,14 @@ internal sealed class AgentContext : ApplicationContext
     }
 
     private void OpenStatus(object? sender, EventArgs args) => ShowStatus();
+
+    private void CheckHealth()
+    {
+        if (minimalUi)
+            return;
+        using var window = new HealthWindow(configuredOrigin?.GetLeftPart(UriPartial.Authority) ?? "");
+        window.ShowDialog();
+    }
 
     private void UpdateTray()
     {
