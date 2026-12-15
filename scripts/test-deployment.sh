@@ -184,6 +184,12 @@ request "$after" "$after_port" -b "$root/cookies" -H 'X-DLP-Request: 1' -X DELET
 check_job "$later_id" cancellationRequested
 scripts/operations.sh "$after" "$root/operation-archives" "$root/passphrase"
 check_job "$later_id" cancelled
+request "$after" "$after_port" -b "$root/cookies" "$origin/api/v1/diagnostics" |
+    python3 -c 'import json, sys
+worker = json.load(sys.stdin)["maintenance"]
+assert worker["recent"] and worker["host"]["archives"] == 1
+assert worker["host"]["archiveBytes"] > 0 and worker["host"]["newestAt"]
+assert ".gpg" not in json.dumps(worker)'
 
 installed=$(
     load_instance "$after"

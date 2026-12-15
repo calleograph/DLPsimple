@@ -400,24 +400,50 @@ internal static class Administration
         using var process = Process.GetCurrentProcess();
         var counts = await Store.Json(db, """
             SELECT jsonb_build_object(
-              'devices',(SELECT count(*) FROM devices WHERE NOT revoked),
-              'online',(SELECT count(*) FROM devices WHERE NOT revoked AND (source_kind='windows' OR last_seen>registered_at) AND last_seen > now()-interval '3 minutes'),
+              'devices',count(*), 'online',count(*) FILTER(WHERE connected),
+              'stations',count(*) FILTER(WHERE source_kind='windows'),
+              'stationsOnline',count(*) FILTER(WHERE source_kind='windows' AND connected),
+              'stationsPending',count(*) FILTER(WHERE source_kind='windows' AND last_seen IS NULL),
               'events',(SELECT count(*) FROM events WHERE received_at>now()-interval '1 hour'),
-              'databaseBytes',pg_database_size(current_database()))::text
+              'databaseBytes',pg_database_size(current_database()),
+              'databaseStats',(SELECT jsonb_build_object('connections',numbackends,'deadlocks',deadlocks,
+                 'tempFiles',temp_files,'resetAt',stats_reset) FROM pg_stat_database WHERE datname=current_database()))::text
+            FROM (SELECT source_kind, last_seen, (source_kind='windows' OR last_seen>registered_at)
+                    AND last_seen >= now()-interval '3 minutes' AS connected
+                  FROM devices WHERE NOT revoked) d
             """);
+        var now = DateTimeOffset.UtcNow;
+        var worker = Operations.Worker(now);
+        var host = worker.Sample;
         var free = drive.AvailableFreeSpace;
+        var dbSize = counts.GetProperty("databaseBytes").GetInt64();
+        var warnings = new List<string>();
+        if (free < limits.ReserveBytes) warnings.Add("diskReserve");
+        if (limits.MaxDatabaseBytes > 0 && dbSize >= limits.MaxDatabaseBytes) warnings.Add("databaseLimit");
+        if (worker.Enabled)
+        {
+            if (!worker.Recent) warnings.Add("workerDelayed");
+            else if (host?.Archives is null) warnings.Add("archiveUnknown");
+            else
+            {
+                if (host.Archives == 0) warnings.Add("archiveMissing");
+                else if (host.NewestAt is null || host.NewestAt > now.AddMinutes(1)) warnings.Add("archiveTime");
+                else if (host.NewestAt < now.AddHours(-24)) warnings.Add("archiveAge");
+                if (host.SameFilesystem == true) warnings.Add("archiveLocal");
+            }
+        }
         var report = new
         {
-            status = free >= limits.ReserveBytes &&
-                (limits.MaxDatabaseBytes == 0 || counts.GetProperty("databaseBytes").GetInt64() < limits.MaxDatabaseBytes)
-                ? "ok" : "warning",
+            status = warnings.Count == 0 ? "ok" : "warning", warnings,
             version = Version, commit = Commit, database = "ok", storage = drive.IsReady ? "ok" : "unavailable",
-            utc = DateTimeOffset.UtcNow, uptimeSeconds = (long)(DateTime.UtcNow - process.StartTime.ToUniversalTime()).TotalSeconds,
+            utc = now, uptimeSeconds = (long)(DateTime.UtcNow - process.StartTime.ToUniversalTime()).TotalSeconds,
             freeBytes = free, totalBytes = drive.TotalSize, workingSetBytes = process.WorkingSet64,
             cpuSeconds = process.TotalProcessorTime.TotalSeconds, devices = counts.GetProperty("devices"),
             online = counts.GetProperty("online"), events = counts.GetProperty("events"),
-            databaseBytes = counts.GetProperty("databaseBytes"), minimumFreeBytes = limits.ReserveBytes,
-            maximumDatabaseBytes = limits.MaxDatabaseBytes
+            databaseBytes = dbSize, minimumFreeBytes = limits.ReserveBytes, maximumDatabaseBytes = limits.MaxDatabaseBytes,
+            databaseStats = counts.GetProperty("databaseStats"), stations = counts.GetProperty("stations"),
+            stationsOnline = counts.GetProperty("stationsOnline"), stationsPending = counts.GetProperty("stationsPending"),
+            maintenance = new { worker.Enabled, worker.CheckedAt, worker.Recent, host }
         };
         if (download != true) return Results.Ok(report);
         await Store.Audit(db, Accounts.Actor(http), "export_diagnostics", "aggregate");

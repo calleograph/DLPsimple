@@ -800,6 +800,12 @@ def smoke(config):
         call("GET", "/file-stores", actor="admin", status=403)
         diagnostic = json.loads(call("GET", "/diagnostics?download=true", actor="admin", binary=True))
         expect(diagnostic["uptimeSeconds"] >= 0 and diagnostic["databaseBytes"] > 0, "server diagnostics")
+        expect(diagnostic["databaseStats"]["connections"] >= 1 and
+               diagnostic["stationsOnline"] + diagnostic["stationsPending"] <= diagnostic["stations"] <= diagnostic["devices"],
+               "diagnostic connection and registration counters")
+        expect(diagnostic["status"] == ("warning" if diagnostic["warnings"] else "ok") and
+               (diagnostic["maintenance"]["recent"] or diagnostic["maintenance"]["host"] is None),
+               "stale diagnostic samples must not be presented as current")
         log = call("GET", "/audit?action=export_diagnostics&limit=1", actor="owner")
         expect(log[0]["actor"] == admin["username"] and log[0]["target"] == "aggregate", "diagnostic audit")
         verify_admin_reports(call)

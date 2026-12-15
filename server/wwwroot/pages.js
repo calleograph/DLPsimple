@@ -660,29 +660,98 @@ export async function policies(main, { refresh }) {
     panel('История изменений', table('Версии политик', ['Версия', 'Группа', 'Сбор', 'Категории', 'Описание', 'Восстановление'], history, 'Политики ещё не опубликованы.')));
 }
 
+const diagnosticWarnings = {
+  diskReserve: 'Свободного места меньше резерва. Проверьте раздел данных приложения.',
+  databaseLimit: 'База достигла настроенного лимита. Проверьте объём данных и срок хранения.',
+  workerDelayed: 'Нет свежей отметки проверки очереди. Проверьте журнал обслуживания и состояние таймера.',
+  archiveUnknown: 'Помощник не передал данные об архивах. Проверьте его версию и доступ к каталогу.',
+  archiveMissing: 'В каталоге помощника нет непустых архивов DLPsimple.',
+  archiveTime: 'Проверьте время последнего архива и синхронизацию часов.',
+  archiveAge: 'Последний архив старше 24 часов. Проверьте расписание резервного копирования.',
+  archiveLocal: 'Архивы и каталог состояния на одной файловой системе. Проверьте наличие внешней копии.',
+};
+
+function capacityText(value) {
+  if (!Number.isFinite(value)) return '—';
+  const unit = Math.min(4, Math.floor(Math.log(Math.max(value, 1)) / Math.log(1024)));
+  return (value / 1024 ** unit).toLocaleString('ru-RU', { maximumFractionDigits: 2 }) + ' ' + ['Б', 'КиБ', 'МиБ', 'ГиБ', 'ТиБ'][unit];
+}
+
+function duration(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return '—';
+  const minutes = Math.floor(seconds / 60);
+  if (!minutes) return 'Менее минуты';
+  if (minutes < 60) return minutes + ' мин';
+  if (minutes < 1440) return Math.floor(minutes / 60) + ' ч ' + minutes % 60 + ' мин';
+  return Math.floor(minutes / 1440) + ' дн. ' + Math.floor(minutes / 60) % 24 + ' ч';
+}
+
 export async function diagnostics(main, { refresh }) {
   const data = await api('/diagnostics');
-  const healthy = ['ok', 'healthy', 'ready'].includes(data.status);
-  const normalized = (value) => ({ ok: 'Доступно', healthy: 'Доступно', ready: 'Готово', error: 'Ошибка',
-    degraded: 'Ограниченная работа', failed: 'Сбой', warning: 'Требует внимания', unavailable: 'Недоступно' })[value] || val(value);
+  const maintenance = data.maintenance || {};
+  const host = maintenance.host || {};
+  const stats = data.databaseStats || {};
+  const warnings = list(data.warnings).map(code => diagnosticWarnings[code] || 'Требуется проверка сервера.');
   const free = data.totalBytes > 0 && data.freeBytes >= 0 ? Math.round((data.freeBytes / data.totalBytes) * 100) : null;
-  const details = [
-    ['Состояние', pill(normalized(data.status), healthy ? 'good' : 'warn')], ['База данных', normalized(data.database)],
-    ['Хранилище', normalized(data.storage)], ['Время сервера', date(data.utc)],
-    ['Время работы', Number.isFinite(data.uptimeSeconds) ? `${number(data.uptimeSeconds)} с` : '—'], ['Версия', mono(data.version)], ['Коммит', mono(data.commit)],
+  const worker = !maintenance.enabled ? 'Не настроен' : maintenance.recent ? 'На связи' : 'Нет свежего сигнала';
+  const archiveAge = duration((Date.parse(data.utc) - Date.parse(host.newestAt)) / 1000);
+  const state = data.status === 'ok' ? 'Проверки пройдены' : 'Требуется внимание';
+  const metrics = [
+    ['Свободно на диске', capacityText(data.freeBytes), 'Из ' + capacityText(data.totalBytes)],
+    ['База данных', capacityText(data.databaseBytes), 'Подключений: ' + number(stats.connections)],
+    ['Помощник', worker, 'Проверка очереди · ' + date(maintenance.checkedAt)],
+    ['Возраст архива', archiveAge, host.archives == null ? 'Нет данных' : 'Файлов: ' + number(host.archives)]
   ];
-  const storage = [['Свободно', bytes(data.freeBytes)], ['Объём', bytes(data.totalBytes)], ['Память процесса', bytes(data.workingSetBytes)],
-    ['Размер базы данных', bytes(data.databaseBytes)], ['Устройства на связи', data.online], ['Всего устройств', data.devices],
-    ['Принято событий за час', data.events]];
-  const meter = free !== null && h('div', { class: 'capacity' }, h('label', { for: 'disk-capacity' }, `Свободное пространство ${free}%`),
-    h('meter', { id: 'disk-capacity', min: 0, max: 100, low: 10, optimum: 100, value: free }, `${free}%`));
-  main.replaceChildren(title('Диагностика', 'Доступность компонентов, версия сервера и использование ресурсов.',
+  const platform = [
+    ['Версия сервера', mono(data.version)], ['Коммит', mono(data.commit)],
+    ['Время работы приложения', duration(data.uptimeSeconds)], ['Память процесса', capacityText(data.workingSetBytes)],
+    ['Ядра CPU', number(host.cpuCount)], ['Средняя нагрузка за минуту', number(host.load1)],
+    ['ОЗУ сервера', capacityText(host.memoryBytes)], ['Доступно ОЗУ', capacityText(host.availableBytes)]
+  ];
+  const storage = [
+    ['Хранилище', data.storage === 'ok' ? 'Доступно' : 'Недоступно'],
+    ['Свободно', capacityText(data.freeBytes)], ['Объём раздела', capacityText(data.totalBytes)],
+    ['Резерв диска', capacityText(data.minimumFreeBytes)],
+    ['Размер базы', capacityText(data.databaseBytes)], ['Лимит базы', data.maximumDatabaseBytes === 0 ? 'Не задан' : capacityText(data.maximumDatabaseBytes)],
+    ['PostgreSQL', data.database === 'ok' ? 'Доступна' : 'Недоступна'], ['Подключения', number(stats.connections)],
+    ['Взаимные блокировки', number(stats.deadlocks)], ['Временные файлы', number(stats.tempFiles)],
+    ['Сброс статистики БД', date(stats.resetAt)]
+  ];
+  const backups = [
+    ['Помощник', worker], ['Проверка очереди', date(maintenance.checkedAt)],
+    ['Последний архив', date(host.newestAt)], ['Возраст архива', archiveAge],
+    ['Количество архивов', number(host.archives)], ['Общий размер', capacityText(host.archiveBytes)],
+    ['Файловая система', host.sameFilesystem == null ? '—' : host.sameFilesystem ? 'Общая с каталогом состояния' : 'Отдельная от каталога состояния']
+  ];
+  const stations = [
+    ['Станции Windows', number(data.stations)], ['На связи', number(data.stationsOnline)],
+    ['Вне сети', number(data.stations - data.stationsOnline - data.stationsPending)],
+    ['Без первого сигнала', number(data.stationsPending)],
+    ['Другие источники', number(data.devices - data.stations)], ['Другие источники на связи', number(data.online - data.stationsOnline)],
+    ['Все регистрации', number(data.devices)], ['Всего на связи', number(data.online)], ['Событий за час', number(data.events)]
+  ];
+  const caveat = 'Учтены непустые архивы в каталоге помощника по времени изменения. Для проверки содержимого требуется тестовое восстановление.';
+  const rows = [['Снимок', date(data.utc)], ['Состояние', state], ...warnings.map(text => ['Предупреждение', text]),
+    ...platform, ...storage, ...backups, ['Архивы', caveat], ...stations];
+  const meter = free !== null && h('div', { class: 'capacity' }, h('label', { for: 'disk-capacity' }, 'Свободно на разделе данных · ' + free + '%'),
+    h('meter', { id: 'disk-capacity', min: 0, max: data.totalBytes, low: data.minimumFreeBytes, optimum: data.totalBytes, value: data.freeBytes }, free + '%'));
+  main.replaceChildren(title('Диагностика', 'Состояние на ' + date(data.utc),
     h('div', { class: 'actions' }, reportControl('diagnostics', 'Диагностика сервера', ['Показатель', 'Значение'],
-      () => [...details, ...storage].map(([key, value]) => [key, String(value?.textContent ?? value)])),
-      link('Скачать JSON', apiPath('/diagnostics?download=true'),
-      { symbol: 'releases', download: true }), button('Обновить', { symbol: 'refresh', onclick: refresh }))), h('div', { class: 'equal-grid' },
-    panel('Компоненты', h('div', { class: 'panel-body' }, listDetails(details))),
-    panel('Ресурсы', h('div', { class: 'panel-body' }, meter, listDetails(storage)))));
+      () => rows.map(([key, value]) => [key, String(value?.textContent ?? value)])),
+      link('Скачать JSON', apiPath('/diagnostics?download=true'), { symbol: 'releases', download: true }),
+      button('Обновить', { symbol: 'refresh', onclick: refresh }))),
+    h('dl', { class: 'metrics' }, metrics.map(([label, amount, hint]) =>
+      h('div', { class: 'metric' }, h('dt', {}, label), h('dd', { class: 'break-word' }, amount, h('small', {}, hint))))),
+    ...(warnings.length ? [h('section', { class: 'notice' }, h('div', { class: 'actions' }, pill(state, 'warn'),
+      link('Обслуживание', '#operations', { tone: 'quiet' })), warnings.map(text => h('div', {}, text)))] : []),
+    h('div', { class: 'equal-grid' },
+      panel('Резервные копии', h('div', { class: 'panel-body stack' }, listDetails(backups), h('small', {}, caveat)),
+        link('Обслуживание', '#operations', { tone: 'quiet' })),
+      panel('Диск и PostgreSQL', h('div', { class: 'panel-body' }, meter, listDetails(storage))),
+      panel('Приложение и сервер', h('div', { class: 'panel-body' }, listDetails(platform))),
+      panel('Станции и источники', h('div', { class: 'panel-body stack' }, listDetails(stations),
+        h('small', {}, 'На связи — за последние три минуты. Отозванные регистрации исключены.')),
+        link('Устройства', '#devices', { tone: 'quiet' }))));
 }
 
 export async function audits(main, { refresh }) {
@@ -1127,8 +1196,19 @@ export async function operations(main) {
           catch (error) { feedback.replaceChildren(errorMessage(error)); }
         } })]];
     });
-    lastError.replaceChildren(snapshot.lastError ? h('div', { class: 'panel-body' }, h('p', { class: 'notice error' },
-      h('strong', {}, 'Последняя ошибка'), h('span', {}, `${date(snapshot.lastError.finishedAt || snapshot.lastError.createdAt)} · ${snapshot.lastError.error}`))) : '');
+    const failed = snapshot.lastError;
+    lastError.replaceChildren();
+    if (failed) {
+      const name = Object.hasOwn(operationNames, failed.operation) ? operationNames[failed.operation] : null;
+      const later = name && list(snapshot.items)
+        .filter(item => item.operation === failed.operation && ['succeeded', 'completed'].includes(item.status)
+          && Date.parse(item.finishedAt) > Date.parse(failed.finishedAt))
+        .sort((a, b) => Date.parse(b.finishedAt) - Date.parse(a.finishedAt))[0];
+      lastError.append(h('div', { class: 'panel-body' }, h('p', { class: 'notice break-word' },
+        h('strong', {}, 'Последняя ошибка в журнале', name && ' · ' + name),
+        h('span', {}, date(failed.finishedAt || failed.createdAt), ' · ', failed.error),
+        later && h('span', {}, date(later.finishedAt), ' · Последняя успешная операция того же типа'))));
+    }
     history.replaceChildren(table('Операции обслуживания', ['Операция', 'Статус и этап', 'Запланировано', 'Начало', 'Окончание', 'Подробнее'],
       rows, 'Операции ещё не выполнялись.', { report: 'operations', columns: [0,1,2,3,4] }));
   }

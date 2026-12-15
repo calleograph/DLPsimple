@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import stat
 import sys
 
 
@@ -28,6 +29,37 @@ STAGES = {
 ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 RELEASE = re.compile(r"v?[0-9]{1,9}(?:\.[0-9]{1,9}){2}")
 PACKAGE = re.compile(r"DLPsimple-Setup-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-win-x64\.exe")
+
+
+def health(state, archives):
+    """Aggregate only host counters. Never open an archive or publish names."""
+    snapshot = {"cpuCount": os.cpu_count(), "load1": os.getloadavg()[0]}
+    try:
+        memory = {}
+        for line in pathlib.Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith(("MemTotal:", "MemAvailable:")):
+                key, value, _ = line.split()
+                memory[key] = int(value) * 1024
+        snapshot.update(memoryBytes=memory["MemTotal:"], availableBytes=memory["MemAvailable:"])
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        count = size = newest = 0
+        with os.scandir(archives) as entries:
+            for entry in entries:
+                if not re.fullmatch(r"dlpsimple-" + ID.pattern + r"\.gpg", entry.name):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and info.st_size > 0:
+                    count += 1
+                    size += info.st_size
+                    newest = max(newest, info.st_mtime)
+        snapshot.update(archives=count, archiveBytes=size,
+                        newestAt=dt.datetime.fromtimestamp(newest, dt.timezone.utc).isoformat() if count else None,
+                        sameFilesystem=os.stat(state).st_dev == os.stat(archives).st_dev)
+    except (OSError, ValueError, OverflowError):
+        pass
+    return snapshot
 
 
 def timestamp(value):
@@ -122,7 +154,9 @@ def report():
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "select":
+    if sys.argv[1] == "health":
+        print(json.dumps(health(sys.argv[2], sys.argv[3]), separators=(",", ":")))
+    elif sys.argv[1] == "select":
         select()
     else:
         report()

@@ -24,10 +24,29 @@ internal static partial class Operations
             Read<OperationRequest>(Path.Combine(directory, "requests", $"{failedId:D}.json")) is { } failed)
             errors = errors.Append(Item(directory, failed, now));
         var lastError = errors.OrderByDescending(item => item.FinishedAt ?? item.CreatedAt).FirstOrDefault();
+        var worker = Worker(now);
+        return Results.Ok(new { enabled = true, installed = Administration.Version, workerCheckedAt = worker.CheckedAt,
+            workerRecent = worker.Recent, items, lastError });
+    }
+
+    internal sealed record HostSample(int? CpuCount, double? Load1, long? MemoryBytes, long? AvailableBytes,
+        int? Archives, long? ArchiveBytes, DateTimeOffset? NewestAt, bool? SameFilesystem);
+
+    internal static (bool Enabled, DateTimeOffset? CheckedAt, bool Recent, HostSample? Sample) Worker(DateTimeOffset now)
+    {
+        if (Directory() is not { } directory) return (false, null, false, null);
         var tick = new FileInfo(Path.Combine(directory, "reports", "worker.tick"));
-        DateTimeOffset? checkedAt = tick.Exists ? tick.LastWriteTimeUtc : null;
-        return Results.Ok(new { enabled = true, installed = Administration.Version, workerCheckedAt = checkedAt,
-            workerRecent = checkedAt >= now.AddMinutes(-3) && checkedAt <= now.AddSeconds(10), items, lastError });
+        if (!tick.Exists || tick.LinkTarget != null) return (true, null, false, null);
+        DateTimeOffset checkedAt = tick.LastWriteTimeUtc;
+        var recent = checkedAt >= now.AddMinutes(-3) && checkedAt <= now.AddSeconds(10);
+        // Older helpers only touch the file. Do not present stale samples as live data.
+        HostSample? sample = null;
+        if (recent && tick.Length > 0)
+        {
+            try { sample = Read<HostSample>(tick.FullName); }
+            catch (UnauthorizedAccessException) { }
+        }
+        return (true, checkedAt, recent, sample);
     }
 
     private static OperationItem Item(string directory, OperationRequest request, DateTimeOffset now)

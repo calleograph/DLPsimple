@@ -77,6 +77,7 @@ jobs:
           python3 tests/test-nextcloud-activity.py
           python3 tests/test-nextcloud-operations.py
           python3 tests/test-postfix-delivery.py
+          python3 tests/test-maintenance-health.py
       - name: Build and verify the Linux image
         run: |
           docker build --file server/Dockerfile --tag dlpsimple-server:ci \
