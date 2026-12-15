@@ -71,7 +71,7 @@ def select():
                 if not isinstance(release, str) or not RELEASE.fullmatch(release):
                     raise ValueError("Unexpected release tag")
             elif operation == "import_client_package":
-                if not isinstance(release, str) or not RELEASE.fullmatch("v" + release) or scheduled is not None:
+                if not isinstance(release, str) or not RELEASE.fullmatch(release) or scheduled is not None:
                     raise ValueError("Unexpected release tag")
             elif operation == "install_windows":
                 if not isinstance(release, str) or not PACKAGE.fullmatch(release) or scheduled is not None:

@@ -292,9 +292,12 @@ export async function releases(main) {
       const catalog = await api('/server-releases');
       if (!main.isConnected) return;
       const rows = list(catalog.releases).slice(0, 10).map(item => {
-        const action = item.version === catalog.installed ? h('small', {}, 'Текущая версия')
-          : item.hasWindowsPackage ? button('Сформировать пакет', { onclick: event => importPackage(item, event.currentTarget) })
-          : '—';
+        const current = item.version === catalog.installed;
+        const action = item.hasWindowsPackage
+          ? h('div', { class: 'cell-stack' },
+              current ? h('small', {}, 'Текущая версия') : null,
+              button('Сформировать пакет', { onclick: event => importPackage(item, event.currentTarget) }))
+          : current ? h('small', {}, 'Текущая версия') : '—';
         return [mono(item.version), item.prerelease ? pill('предрелиз', 'warn') : 'Основной',
           date(item.publishedAt), action];
       });
