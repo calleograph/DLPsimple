@@ -35,7 +35,7 @@ internal static class Program
             if (TargetParser.Expand("192.168.1.0/30").Count != 4 || !TargetParser.Expand("10.0.0.7/32").SequenceEqual(["10.0.0.7"]))
                 return false;
             if (RemoteInstaller.SplitUser("PC-01", @".\admin") != ("admin", "PC-01") ||
-                RemoteInstaller.SplitUser("PC-01", "CORP\admin") != ("admin", "CORP") ||
+                RemoteInstaller.SplitUser("PC-01", @"CORP\admin") != ("admin", "CORP") ||
                 RemoteInstaller.SplitUser("PC-01", "admin@corp.test") != ("admin@corp.test", null) ||
                 RemoteInstaller.SplitUser("PC-01", "admin") != ("admin", "PC-01"))
                 return false;
