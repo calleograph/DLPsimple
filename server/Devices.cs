@@ -392,6 +392,7 @@ internal static partial class Devices
         var categories = policy.GetProperty("categories").EnumerateArray().Select(c => c.GetString()).ToHashSet();
         var apps = policy.GetProperty("applications").EnumerateArray().Select(c => c.GetString())
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var allApps = apps.Contains("*");
         var enabled = policy.GetProperty("enabled").GetBoolean();
         var contentFields = sourceKind == "corporate"
             ? policy.GetProperty("contentFields").EnumerateArray().Select(c => c.GetString()).OfType<string>()
@@ -428,7 +429,7 @@ internal static partial class Devices
             var request = browser && entry.Source == "managed-browser" && entry.Action == "request-completed";
             var fields = ReadContext(entry.Context, contentFields, keyboard, browser, request);
             var app = fields.GetValueOrDefault("application") ?? fields.GetValueOrDefault("processName");
-            if (category is "application" or "process" && (app is null || !apps.Contains(app)))
+            if (category is "application" or "process" && (app is null || (!allApps && !apps.Contains(app))))
             {
                 discarded++;
                 continue;

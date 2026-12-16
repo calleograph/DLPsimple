@@ -60,7 +60,8 @@ function ReleaseDescriptor(Descriptor: Cardinal): Cardinal;
 
 function ApplyDeploymentFiles(): Boolean;
 var
-  SourceDir, ConfigSource, TokenSource, ConfigDest, TokenDir, TokenDest, Data, Params: String;
+  SourceDir, ConfigSource, TokenSource, ConfigDest, TokenDir, TokenDest, Params: String;
+  Data: AnsiString;
   Attributes: Cardinal;
   ResultCode: Integer;
 begin
@@ -76,7 +77,7 @@ begin
       Log('DLPsimple: не удалось прочитать client.json из комплекта.');
       Result := False;
     end
-    else if (Length(Data) <= 2) or (Length(Data) > 65536) or (Copy(Data, 1, 1) <> '{') then
+    else if (Length(Data) <= 2) or (Length(Data) > 65536) or (Ord(Data[1]) <> 123) then
     begin
       Log('DLPsimple: пропущен некорректный client.json из комплекта.');
       Result := False;
@@ -98,7 +99,6 @@ begin
     end
     else
     begin
-      Data := Trim(Data);
       TokenDir := ExpandConstant('{userappdata}\DLPsimple');
       if not ForceDirectories(TokenDir) then
       begin

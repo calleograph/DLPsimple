@@ -17,7 +17,8 @@ public sealed record ClientPolicy(
         Enabled && Categories?.Contains(category, StringComparer.Ordinal) == true;
 
     public bool AllowsApplication(string? application) =>
-        application is not null && Applications?.Contains(application, StringComparer.OrdinalIgnoreCase) == true;
+        application is not null && (Applications?.Contains("*") == true ||
+            Applications?.Contains(application, StringComparer.OrdinalIgnoreCase) == true);
 
     public bool HasWindowTitles(string application) =>
         WindowTitles?.Any(rule => rule.StartsWith(application.ToLowerInvariant() + "|", StringComparison.Ordinal)) == true;

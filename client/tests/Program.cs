@@ -38,6 +38,9 @@ var timestamp = new DateTime(2026, 12, 7, 9, 0, 0, DateTimeKind.Utc);
 ActivityObservationSmoke.Verify();
 var deviceId = Guid.Parse("174ac79e-6b58-462b-b410-1dc85f93c52a");
 var policy = new ClientPolicy(2, true, ["process", "powershell", "administration", "session"], ["notepad.exe"], null, null);
+Require((policy with { Applications = ["*"] }).AllowsApplication("anything.exe") &&
+        policy.AllowsApplication("notepad.exe") && !policy.AllowsApplication("other.exe"),
+    "application wildcard or allowlist check failed");
 var captionPolicy = policy with { WindowTitles = ["notepad.exe|Консоль аудита"] };
 Require(captionPolicy.HasWindowTitles("NOTEPAD.exe") &&
         captionPolicy.ApprovedWindowTitle("NOTEPAD.exe", "Консоль аудита") == "Консоль аудита" &&
