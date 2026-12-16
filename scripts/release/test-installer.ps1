@@ -56,7 +56,7 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw 'Установщик не зарегистрировал задачу автообновления.'
         }
-        if (!(Test-Path -LiteralPath (Join-Path $program 'DLPsimple\AutoUpdateClient.ps1') -PathType Leaf)) {
+        if (!(Test-Path -LiteralPath (Join-Path $program 'AutoUpdateClient.ps1') -PathType Leaf)) {
             throw 'Установщик не установил скрипт автообновления.'
         }
         if ($attempt -eq 1 -and ($managedAcceptance -or $VerifyAudit)) {
