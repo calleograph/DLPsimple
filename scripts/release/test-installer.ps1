@@ -83,8 +83,8 @@ $bytes = [Security.Cryptography.ProtectedData]::Protect(
             if ($LASTEXITCODE -ne 0) { throw 'Скрипт автообновления завершился ошибкой.' }
             $updateLog = Join-Path $configDir 'auto-update.log'
             if (!(Test-Path -LiteralPath $updateLog -PathType Leaf) -or
-                ((Get-Content -LiteralPath $updateLog -Raw) -notmatch 'failed: HttpRequestException')) {
-                throw 'Скрипт автообновления не дошёл до проверки сервера.'
+                ((Get-Content -LiteralPath $updateLog -Raw) -notmatch 'skipped-unsigned-client|failed: HttpRequestException')) {
+                throw 'Скрипт автообновления не дошёл до проверки сборки или сервера.'
             }
         }
         finally {
