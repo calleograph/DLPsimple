@@ -34,6 +34,11 @@ if ! curl --fail --silent --show-error --location --max-redirs 3 \
     --output "$temporary/DLPsimple-Agent-win-x64.msi" "$base/DLPsimple-Agent-win-x64.msi"; then
     rm -f -- "$temporary/DLPsimple-Agent-win-x64.msi"
 fi
+if ! curl --fail --silent --show-error --location --max-redirs 3 \
+    --proto '=https' --proto-redir '=https' --max-time 300 \
+    --output "$temporary/DLPsimple-InstallerTool-win-x64.exe" "$base/DLPsimple-InstallerTool-win-x64.exe"; then
+    rm -f -- "$temporary/DLPsimple-InstallerTool-win-x64.exe"
+fi
 
 printf 'DLP_STAGE:importing\n'
 bash "$repo_root/scripts/import-client-package.sh" "$DLP_STATE_DIR" "$temporary" "$verify_key"

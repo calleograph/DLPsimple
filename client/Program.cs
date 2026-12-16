@@ -1,5 +1,7 @@
 using System.Globalization;
 using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Principal;
@@ -61,6 +63,9 @@ internal sealed class AgentContext : ApplicationContext
     private readonly Storage storage;
     private readonly EnrollmentFile enrollmentFile;
     private readonly string account;
+    private readonly string hostDomain;
+    private readonly string[] ipAddresses;
+    private readonly string activeAccount;
     private readonly NotifyIcon icon;
     private ToolStripMenuItem? mode;
     private ToolStripMenuItem? register;
@@ -104,6 +109,9 @@ internal sealed class AgentContext : ApplicationContext
         this.storage = storage;
         this.enrollmentFile = enrollmentFile;
         this.account = account;
+        hostDomain = ReadHostDomain();
+        ipAddresses = ReadIpAddresses();
+        activeAccount = ReadActiveAccount();
         registeredClient = MachineRegistration.Read();
         if (registeredClient is null)
         {
@@ -314,7 +322,8 @@ internal sealed class AgentContext : ApplicationContext
                 var reportedGap = sourceStatus["session"] == "sampling-gap" || sourceStatus["focus"] == "sampling-gap"
                     ? session.PendingGap : null;
                 await server.HeartbeatAsync(registered.Credentials, Program.Version, cachedPolicy?.Policy.Version ?? 0,
-                    storage.Count + storage.CaptureCount, QueueState, sourceStatus, stop.Token);
+                    storage.Count + storage.CaptureCount, QueueState, sourceStatus, stop.Token,
+                    hostDomain, ipAddresses, activeAccount);
                 session.AcknowledgeGap(reportedGap);
             }
         }
@@ -707,6 +716,34 @@ internal sealed class AgentContext : ApplicationContext
             $"Состояние: {QueueState ?? "—"}\n{channels}\n\n" +
             $"{policy?.Description}\nКонтакт ИБ: {policy?.Contact ?? "обратитесь к администратору"}",
             "DLPsimple", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private static string ReadHostDomain()
+    {
+        try { return IPGlobalProperties.GetIPGlobalProperties().DomainName.Trim(); }
+        catch (NetworkInformationException) { return ""; }
+    }
+
+    private static string[] ReadIpAddresses()
+    {
+        try
+        {
+            return NetworkInterface.GetAllNetworkInterfaces()
+                .Where(item => item.OperationalStatus == OperationalStatus.Up &&
+                    item.NetworkInterfaceType != NetworkInterfaceType.Loopback)
+                .SelectMany(item => item.GetIPProperties().UnicastAddresses)
+                .Select(item => item.Address)
+                .Where(address => address.AddressFamily is AddressFamily.InterNetwork or AddressFamily.InterNetworkV6 &&
+                    !IPAddress.IsLoopback(address) && !address.IsIPv6LinkLocal)
+                .Select(address => address.ToString()).Distinct(StringComparer.Ordinal).Take(8).ToArray();
+        }
+        catch (NetworkInformationException) { return []; }
+    }
+
+    private static string ReadActiveAccount()
+    {
+        try { return WindowsIdentity.GetCurrent().Name; }
+        catch (Exception exception) when (exception is InvalidOperationException or PlatformNotSupportedException) { return ""; }
     }
 
     private static bool NetworkFailure(Exception exception) =>

@@ -21,14 +21,14 @@ STAGES = {
     "rollback": ("Возврат к предыдущему образу и томам.", "Обновление прервалось до публикации."),
     "recovering": ("Проверка сохранённой конфигурации после прерывания.", "Предыдущее выполнение было прервано."),
     "importing": ("Загрузка и проверка пакета Windows из GitHub.", "Не удалось загрузить или проверить пакет Windows."),
-    "installing": ("Распространение пакета на целевые компьютеры.", "Удалённая установка не завершилась на всех компьютерах."),
+    "installing": ("Удалённое действие на целевых компьютерах.", "Удалённая операция не завершилась на всех компьютерах."),
     "completed": ("Операция завершена.", ""),
     "cancelled": ("Запланированное обновление отменено.", ""),
     "validation": ("Проверка формата задания.", "Linux-обработчик отклонил некорректное задание."),
 }
 ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 RELEASE = re.compile(r"v?[0-9]{1,9}(?:\.[0-9]{1,9}){2}")
-PACKAGE = re.compile(r"DLPsimple-Setup-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-win-x64\.exe")
+PACKAGE = re.compile(r"DLPsimple-(?:Setup|Agent)-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-win-x64\.(?:exe|msi)")
 
 
 def health(state, archives):
@@ -94,7 +94,7 @@ def select():
             if server_only and operation not in ("backup", "update", "rollback"):
                 continue
             if data["id"] != job_id or operation not in {"backup", "update", "rollback",
-                    "import_client_package", "install_windows"}:
+                    "import_client_package", "install_windows", "uninstall_windows"}:
                 raise ValueError("Unexpected job")
             created = timestamp(data["createdAt"])
             release = data.get("releaseId")
@@ -108,6 +108,9 @@ def select():
             elif operation == "install_windows":
                 if not isinstance(release, str) or not PACKAGE.fullmatch(release) or scheduled is not None:
                     raise ValueError("Unexpected package name")
+            elif operation == "uninstall_windows":
+                if release is not None or scheduled is not None:
+                    raise ValueError("Unexpected package or schedule")
             elif release is not None or scheduled is not None:
                 raise ValueError("Unexpected schedule or release tag")
             due = timestamp(scheduled) if scheduled is not None else created
@@ -142,7 +145,7 @@ def report():
             at, stage = line.split("\t")
             log.append(dict(at=at, stage=stage, message=STAGES[stage][0]))
     stage = log[-1]["stage"] if log else "validation"
-    if operation == "install_windows" and status != "running":
+    if operation in ("install_windows", "uninstall_windows") and status != "running":
         target_log = events.with_suffix(".log")
         if target_log.is_file():
             lines = [line.strip()[:300] for line in target_log.read_text(errors="replace").splitlines()

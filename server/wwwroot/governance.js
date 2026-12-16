@@ -18,7 +18,8 @@ const supportedFields = {
   messageText: 'Текст корпоративного сообщения', searchQuery: 'Поисковый запрос корпоративного источника',
   commandText: 'Текст команды корпоративного источника',
   documentText: 'Извлечённый текст документа', documentMedia: 'Тип документа', documentBytes: 'Размер документа в байтах',
-  keyboardText: 'Введённый текст', screenshotId: 'Идентификатор снимка экрана',
+  keyboardText: 'Введённый текст', scriptText: 'Команда или сценарий PowerShell',
+  screenshotId: 'Идентификатор снимка экрана',
   pageUrl: 'Адрес страницы', requestUrl: 'Адрес запроса', requestStatus: 'Код или состояние запроса',
   requestType: 'Тип ресурса', requestMethod: 'Метод запроса', requestError: 'Ошибка запроса',
 };
@@ -143,11 +144,12 @@ export async function rules(main, { refresh }) {
       catch (error) { feedback.replaceChildren(errorMessage(error)); }
     } });
     return [h('div', { class: 'cell-stack' }, h('strong', {}, item.label),
+      item.builtin && h('small', {}, 'Встроенное правило'),
       item.effect === 'block' && h('small', {}, 'Останавливает передачу')),
       item.category ? categoryName(item.category) : 'Все категории', severityPill(item.severity),
       pill(item.enabled ? 'Включено' : 'Выключено', item.enabled ? 'good' : 'neutral'), disclosure('Условия', [h('ul', { class: 'condition-list' }, conditions), disable])];
   });
-  main.replaceChildren(title('Правила анализа', 'Инцидент возникает, когда событие соответствует всем условиям правила.'), feedback,
+  main.replaceChildren(title('Правила анализа', 'Инцидент возникает, когда событие соответствует всем условиям правила. Встроенные правила поставляются включёнными и могут быть отключены.'), feedback,
     disclosure('Новое правило', create), panel('Условия выявления', table('Правила анализа',
       ['Правило', 'Категория', 'Критичность', 'Статус', 'Настройка'], rows, 'Правила ещё не созданы.')));
 }

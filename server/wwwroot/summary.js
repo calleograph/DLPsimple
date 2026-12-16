@@ -4,7 +4,7 @@ const day = 86400000;
 const iso = ms => new Date(ms).toISOString().slice(0, 10);
 const sum = (rows, key) => rows.reduce((total, row) => total + row[key], 0);
 const format = value => value.toLocaleString('ru-RU');
-const span = (a, b) => [a,b].map(x => x.split('-').reverse().join('.')).join(' – ') + ' UTC';
+const span = (a, b) => [a, b].map(x => x.split('-').reverse().join('.')).join(' – ') + ' UTC';
 const difference = (now, before) => (now > before ? '+' : '') + format(now - before);
 
 function totals({ workload, fleet, operators }) {
@@ -26,6 +26,27 @@ function totals({ workload, fleet, operators }) {
     previous == null ? '—' : format(previous), previous == null ? '—' : difference(count, previous)]);
 }
 
+function kpis(result) {
+  const values = [];
+  const { workload, fleet } = result;
+  if (workload) {
+    values.push(['Новые дела', sum(workload.daily, 'cases'), workload.previousCases, 'за период'],
+      ['Новые инциденты', sum(workload.daily, 'incidents'), workload.previousIncidents, 'за период'],
+      ['Открытые дела', workload.open, null, 'сейчас'],
+      ['На проверке', workload.review, null, 'сейчас'],
+      ['Критические', workload.critical, null, 'не закрыты'],
+      ['Старше 7 суток', workload.older, null, 'не закрыты']);
+  }
+  if (fleet) {
+    const total = sum(fleet, 'total'), online = sum(fleet, 'online');
+    values.push(['Станции на связи', online, null, total ? `${format(total)} всего` : 'нет данных']);
+  }
+  if (values.length < 6 && result.operators) {
+    values.push(['Входы операторов', sum(result.operators, 'logins'), null, 'за период']);
+  }
+  return values.slice(0, 8);
+}
+
 export async function summary(main, { session, refresh }) {
   const query = new URLSearchParams(location.hash.split('?')[1]);
   const key = 'dlp-summary-days-' + session.username;
@@ -43,26 +64,33 @@ export async function summary(main, { session, refresh }) {
   const exportUrl = '/management-summary/export?' + params;
   const period = span(result.from, result.to);
   const previous = span(result.previousFrom, result.previousTo);
+  const activeDays = from === iso(today - day * (preferred - 1)) && to === iso(today) ? preferred : null;
   let active = query.get('view') || 'totals';
   const navigate = (a, b) => {
-    const hash = '#summary?' + new URLSearchParams({ from:a, to:b, view:active });
+    const hash = '#summary?' + new URLSearchParams({ from: a, to: b, view: active });
     if (location.hash === hash) refresh();
     else location.hash = hash;
   };
-  const filter = form([h('div', { class: 'filter-grid' },
-    field('С даты (UTC)', 'from', { type:'date', value: from, required:true }),
-    field('По дату включительно', 'to', { type:'date', value: to, required:true }))],
-  'Сформировать', async values => {
+  const filter = form([
+    h('div', { class: 'filter-grid summary-dates' },
+      field('С даты (UTC)', 'from', { type: 'date', value: from, required: true }),
+      field('По дату включительно', 'to', { type: 'date', value: to, required: true })),
+  ], 'Сформировать', async values => {
     const a = values.get('from'), b = values.get('to');
     if (a > b || Date.parse(b) - Date.parse(a) >= 366 * day) throw new Error('Выберите от 1 до 366 дней.');
-    navigate(a,b);
-  }, { compact:true });
-  const shortcuts = presets.map(days => button(days + ' дней', { tone: 'quiet', onclick: () => {
-    try { localStorage.setItem(key, String(days)); } catch { /* Current window only. */ }
-    const now = Date.now();
-    navigate(iso(now - (days - 1) * day), iso(now));
-  }}));
-  filter.querySelector('.form-actions').append(...shortcuts);
+    navigate(a, b);
+  }, { compact: true });
+  const shortcuts = presets.map(days => {
+    const buttonEl = button(days + ' дней', { tone: activeDays === days ? '' : 'quiet', onclick: () => {
+      try { localStorage.setItem(key, String(days)); } catch { /* Current window only. */ }
+      const now = Date.now();
+      navigate(iso(now - (days - 1) * day), iso(now));
+    } });
+    buttonEl.setAttribute('aria-pressed', String(activeDays === days));
+    return buttonEl;
+  });
+  filter.querySelector('.form-actions').append(h('div', { class: 'summary-presets', role: 'group', 'aria-label': 'Быстрый выбор периода' }, ...shortcuts));
+
   const sections = new Map();
   function add(id, name, heads, read, note, fixed = false) {
     sections.set(id, { name, render: () => {
@@ -77,9 +105,11 @@ export async function summary(main, { session, refresh }) {
           }
         }
       }
-      return panel(name, [h('p', { class: 'panel-body subtle' }, note),
+      return panel(name, [
+        h('div', { class: 'panel-body summary-note' },
+          h('p', { class: 'subtle' }, note, ' · ', fixed ? 'Состояние на момент выгрузки' : period)),
         table(name + ' · ' + (fixed ? 'Состояние на момент выгрузки' : period), heads, rows,
-          'Нет данных для отчёта.', { report:'summary', columns: heads.map((_,i) => i), stacked:true,
+          'Нет данных для отчёта.', { report: 'summary', columns: heads.map((_, i) => i), stacked: true,
             exportUrl, exportRows: read, reportNote: note })]);
     } });
   }
@@ -97,27 +127,39 @@ export async function summary(main, { session, refresh }) {
     'Действия по журналу за период. Роль и доступ показаны на текущий момент. Запрос выгрузки не подтверждает сохранение файла.');
   if (!sections.has(active)) active = 'totals';
   const content = h('div', { class: 'summary-content' });
-  const switcher = h('div', { class: 'actions', role: 'group', 'aria-label': 'Выбор отчёта' });
+  const switcher = h('div', { class: 'summary-tabs', role: 'tablist', 'aria-label': 'Выбор отчёта' });
   function show(id) {
     active = id;
     for (const tab of switcher.children) {
-      tab.setAttribute('aria-pressed', String(tab.value === id));
-      tab.classList.toggle('primary', tab.value === id);
+      tab.setAttribute('aria-selected', String(tab.value === id));
     }
     content.replaceChildren(sections.get(id).render());
   }
   for (const [id, section] of sections) {
     const tab = button(section.name, { onclick: () => {
       show(id);
-      history.replaceState(null, '', '#summary?' + new URLSearchParams({ from, to, view:id }));
+      history.replaceState(null, '', '#summary?' + new URLSearchParams({ from, to, view: id }));
     } });
     tab.value = id;
+    tab.setAttribute('role', 'tab');
+    tab.classList.add('summary-tab');
     switcher.append(tab);
   }
   show(active);
-  main.replaceChildren(title('Центр отчётов', 'Срез на ' + date(result.generatedAt) + ' · ' + period,
-    button('Обновить', { symbol:'refresh', onclick:refresh })),
-    panel('Отчётный период', h('div', { class:'panel-body' }, filter,
-      h('small', { class:'subtle' }, 'Быстрый выбор запоминается для вашей учётной записи в этом браузере.'))),
-    switcher, content);
+  const cards = kpis(result).map(([label, value, previousValue, basis]) => h('article', { class: 'summary-kpi' },
+    h('span', { class: 'summary-kpi-label' }, label),
+    h('strong', { class: 'summary-kpi-value' }, format(value)),
+    h('small', {}, previousValue == null ? basis
+      : `${basis} · ранее ${format(previousValue)} · ${difference(value, previousValue)}`)));
+  main.replaceChildren(
+    title('Центр отчётов', 'Срез на ' + date(result.generatedAt) + ' · ' + period,
+      button('Обновить', { symbol: 'refresh', onclick: refresh })),
+    h('section', { class: 'summary-controls' },
+      filter,
+      h('small', { class: 'subtle' }, 'Быстрый выбор запоминается для вашей учётной записи в этом браузере.'),
+      h('span', { class: 'summary-period-label' }, period)),
+    cards.length > 0 && h('div', { class: 'summary-kpis' }, cards),
+    h('div', { class: 'summary-report' },
+      h('div', { class: 'summary-tabs-bar' }, switcher),
+      content));
 }

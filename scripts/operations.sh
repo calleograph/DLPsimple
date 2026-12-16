@@ -123,9 +123,9 @@ if [[ "$operation" == backup ]]; then
 elif [[ "$operation" == import_client_package ]]; then
     record_stage verifying
     action=("$repo_root/scripts/download-client-release.sh" "$DLP_STATE_DIR" "$release_id" "$verification_key")
-elif [[ "$operation" == install_windows ]]; then
+elif [[ "$operation" == install_windows || "$operation" == uninstall_windows ]]; then
     record_stage installing
-    action=("$repo_root/scripts/remote-install.sh" "$DLP_STATE_DIR" "$release_id" "$id")
+    action=("$repo_root/scripts/remote-install.sh" "$DLP_STATE_DIR" "$operation" "$release_id" "$id")
 else
     if [[ "$operation" == update ]]; then
         record_stage verifying

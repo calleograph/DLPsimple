@@ -506,13 +506,15 @@ internal static class Administration
             x.Version, x.Name, x.Sha256, x.Size, x.ReleasedAt, x.Notes, x.CompatibleServer,
             downloadUrl = "/api/v1/client-releases/" + Uri.EscapeDataString(x.Name),
             x.MsiName, x.MsiSha256, x.MsiSize,
-            msiDownloadUrl = x.MsiName is null ? null : "/api/v1/client-releases/" + Uri.EscapeDataString(x.MsiName)
+            msiDownloadUrl = x.MsiName is null ? null : "/api/v1/client-releases/" + Uri.EscapeDataString(x.MsiName),
+            x.ToolName, x.ToolSha256, x.ToolSize,
+            toolDownloadUrl = x.ToolName is null ? null : "/api/v1/client-releases/" + Uri.EscapeDataString(x.ToolName)
         }));
     }
 
     private static async Task<IResult> Download(string filename, HttpContext http, Store store)
     {
-        var item = (await ReadReleases()).SingleOrDefault(x => x.Name == filename || x.MsiName == filename)
+        var item = (await ReadReleases()).SingleOrDefault(x => x.Name == filename || x.MsiName == filename || x.ToolName == filename)
             ?? throw new RequestError("Пакет не найден в локальном доверенном каталоге.", 404);
         await using var db = await store.Open();
         return await Package(item, http.RequestAborted, () => Store.Audit(db, Accounts.Actor(http), "download_client", filename), filename);
@@ -522,9 +524,11 @@ internal static class Administration
         string? filename = null)
     {
         var name = filename ?? item.Name;
-        var sha256 = name == item.MsiName ? item.MsiSha256 : item.Sha256;
-        var size = name == item.MsiName ? item.MsiSize : item.Size;
-        if (name != item.Name && name != item.MsiName || sha256 is null || size is null)
+        var isMsi = name == item.MsiName;
+        var isTool = name == item.ToolName;
+        var sha256 = isTool ? item.ToolSha256 : isMsi ? item.MsiSha256 : item.Sha256;
+        var size = isTool ? item.ToolSize : isMsi ? item.MsiSize : item.Size;
+        if ((name != item.Name && !isMsi && !isTool) || sha256 is null || size is null)
             throw new RequestError("Пакет не найден в локальном доверенном каталоге.", 404);
         var path = Path.Combine(ReleaseDir(), name);
         var stream = File.OpenRead(path);
@@ -568,7 +572,12 @@ internal static class Administration
                 item.MsiName.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) && item.MsiName.All(ch =>
                     char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_') &&
                 item.MsiSha256 is { Length: 64 } && item.MsiSha256.All(Uri.IsHexDigit) && item.MsiSize > 0 &&
-                new FileInfo(Path.Combine(directory, item.MsiName)) is { Exists: true, LinkTarget: null }))
+                new FileInfo(Path.Combine(directory, item.MsiName)) is { Exists: true, LinkTarget: null }) &&
+            (item.ToolName is null || item.ToolName is { Length: > 4 and <= 128 } &&
+                item.ToolName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && item.ToolName.All(ch =>
+                    char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_') &&
+                item.ToolSha256 is { Length: 64 } && item.ToolSha256.All(Uri.IsHexDigit) && item.ToolSize > 0 &&
+                new FileInfo(Path.Combine(directory, item.ToolName)) is { Exists: true, LinkTarget: null }))
             .DistinctBy(x => x.Name).ToArray();
     }
 
@@ -583,5 +592,6 @@ internal static class Administration
     internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
     internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
         DateTimeOffset ReleasedAt, string Notes, string CompatibleServer,
-        string? MsiName = null, string? MsiSha256 = null, long? MsiSize = null);
+        string? MsiName = null, string? MsiSha256 = null, long? MsiSize = null,
+        string? ToolName = null, string? ToolSha256 = null, long? ToolSize = null);
 }

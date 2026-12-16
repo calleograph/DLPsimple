@@ -345,16 +345,21 @@ export async function releases(main) {
       packages.map(item => {
         const exeUrl = safeDownload(item.downloadUrl);
         const msiUrl = safeDownload(item.msiDownloadUrl);
+        const toolUrl = safeDownload(item.toolDownloadUrl);
         return [h('div', { class: 'cell-stack' }, h('strong', {}, val(item.name)),
-            h('small', {}, msiUrl ? 'EXE для ручной установки · MSI для GPO/SCCM' : 'EXE для ручной установки'),
+            h('small', {}, [msiUrl ? 'EXE для ручной установки' : 'EXE для ручной установки',
+              msiUrl && 'MSI для GPO/SCCM', toolUrl && 'портативная утилита удалённой установки'].filter(Boolean).join(' · ')),
             item.notes && disclosure('Примечания', metadata(item.notes))),
           mono(item.version), mono(item.compatibleServer), date(item.releasedAt),
           h('div', { class: 'cell-stack' }, `${(item.size / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`,
-            item.msiSize && h('small', {}, `MSI ${(item.msiSize / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`)),
-          h('div', { class: 'cell-stack' }, mono(item.sha256), item.msiSha256 && h('small', {}, `MSI ${item.msiSha256}`)),
+            item.msiSize && h('small', {}, `MSI ${(item.msiSize / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`),
+            item.toolSize && h('small', {}, `Утилита ${(item.toolSize / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`)),
+          h('div', { class: 'cell-stack' }, mono(item.sha256), item.msiSha256 && h('small', {}, `MSI ${item.msiSha256}`),
+            item.toolSha256 && h('small', {}, `Утилита ${item.toolSha256}`)),
           exeUrl ? h('div', { class: 'cell-stack' },
             link('Скачать EXE', exeUrl, { symbol: 'releases', download: true }),
             msiUrl && link('Скачать MSI', msiUrl, { symbol: 'releases', download: true }),
+            toolUrl && link('Скачать утилиту установки', toolUrl, { symbol: 'releases', download: true }),
             button('Комплект установки', { symbol: 'releases', onclick: event => downloadKit(item, event.currentTarget) })) : 'Файл недоступен'];
       }), 'На сервере нет опубликованных установочных пакетов Windows.')]));
   draw();
@@ -554,7 +559,7 @@ export async function remoteInstalls(main) {
     succeeded: ['Готово', 'good'], completed: ['Готово', 'good'], failed: ['Ошибка', 'bad'], cancelled: ['Отменено', 'warn'],
     cancellationRequested: ['Запрошена отмена', 'warn'] };
   const stages = { validation: 'Проверка задания', importing: 'Загрузка и проверка пакета',
-    installing: 'Распространение пакета', completed: 'Завершено', cancelled: 'Отменено' };
+    installing: 'Удалённое действие на целевых компьютерах', completed: 'Завершено', cancelled: 'Отменено' };
   const number = (value) => Number(value || 0).toLocaleString('ru-RU');
   let snapshot = initial;
   let account = initialAccount || { configured: false, username: null, updatedAt: null };
@@ -658,9 +663,11 @@ export async function remoteInstalls(main) {
     }
     const exeUrl = safeDownload(latest.downloadUrl);
     const msiUrl = safeDownload(latest.msiDownloadUrl);
+    const toolUrl = safeDownload(latest.toolDownloadUrl);
     const formats = h('div', { class: 'actions' },
       exeUrl && link('Скачать EXE', exeUrl, { symbol: 'releases', download: true }),
-      msiUrl && link('Скачать MSI', msiUrl, { symbol: 'releases', download: true }));
+      msiUrl && link('Скачать MSI', msiUrl, { symbol: 'releases', download: true }),
+      toolUrl && link('Скачать утилиту установки', toolUrl, { symbol: 'releases', download: true }));
     fill(packageBody,
       h('div', { class: 'remote-package-head' },
         h('div', {}, h('strong', {}, latest.version ? `DLPsimple ${latest.version}` : latest.name),
@@ -672,9 +679,10 @@ export async function remoteInstalls(main) {
         ['Подготовлен', date(latest.releasedAt)], ['SHA-256 EXE', mono(latest.sha256)],
         ...(latest.msiSize ? [['Размер MSI', `${(latest.msiSize / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`]] : []),
         ...(latest.msiSha256 ? [['SHA-256 MSI', mono(latest.msiSha256)]] : []),
+        ...(latest.toolSize ? [['Размер утилиты', `${(latest.toolSize / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`]] : []),
         ['Форматы', formats],
       ]),
-      h('p', { class: 'subtle' }, 'EXE — ручная и веб-установка. MSI — тихая установка через GPO, SCCM или Intune (свойство SERVER_URL задаёт адрес сервера). На сервере хранится один последний пакет: импорт нового заменяет файлы каталога.'),
+      h('p', { class: 'subtle' }, 'EXE — ручная и веб-установка. MSI — тихая установка через GPO, SCCM или Intune (свойство SERVER_URL задаёт адрес сервера). Портативная утилита установки хранит данные входа только в памяти и выполняет установку или удаление через задания сервера. На сервере хранится один последний пакет: импорт нового заменяет файлы каталога.'),
       h('div', { class: 'actions' }, link('Импортировать новый пакет', '#releases', { tone: 'quiet', symbol: 'upload' })));
   }
 
@@ -827,16 +835,17 @@ export async function remoteInstalls(main) {
     for (const entry of list(item.log)) {
       const message = String(entry?.message || '');
       const target = /^TARGET (.+?):\s*(.+)$/.exec(message);
-      if (target) targets.push({ host: target[1], message: target[2], ok: target[2].startsWith('агент установлен') });
-      const summary = /^Компьютеров обработано: (\d+), установлено: (\d+)/.exec(message);
+      if (target) targets.push({ host: target[1], message: target[2],
+        ok: target[2].startsWith('агент установлен') || target[2].startsWith('агент удалён') });
+      const summary = /^Компьютеров обработано: (\d+), (?:установлено|удалено): (\d+)/.exec(message);
       if (summary) { total = Number(summary[1]); installed = Number(summary[2]); }
     }
     if (total === null && targets.length) { total = targets.length; installed = targets.filter(item => item.ok).length; }
-    return { targets, total, installed };
+    return { targets, total, installed, removed: item.operation === 'uninstall_windows' };
   }
 
   function draw() {
-    const jobs = list(snapshot.items).filter(item => item.operation === 'install_windows')
+    const jobs = list(snapshot.items).filter(item => item.operation === 'install_windows' || item.operation === 'uninstall_windows')
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 20);
     const rows = jobs.map(item => {
       const log = list(item.log);
@@ -846,7 +855,7 @@ export async function remoteInstalls(main) {
       const progress = result.total
         ? h('div', { class: 'remote-progress' },
             h('progress', { max: result.total, value: result.installed || 0, 'aria-label': 'Прогресс установки' }),
-            h('small', {}, `Установлено ${number(result.installed || 0)} из ${number(result.total)}`))
+            h('small', {}, `${result.removed ? 'Удалено' : 'Установлено'} ${number(result.installed || 0)} из ${number(result.total)}`))
         : h('small', {}, 'Ожидает результатов по компьютерам');
       const targetList = result.targets.length
         ? h('ul', { class: 'remote-target-results' }, result.targets.map(entry => h('li', {},
@@ -863,7 +872,8 @@ export async function remoteInstalls(main) {
           : h('p', { class: 'subtle' }, 'Подробные записи появятся после выполнения.')]));
       return [h('div', { class: 'cell-stack' }, h('span', {}, date(item.createdAt)), mono(item.id.slice(0, 8))),
         val(item.actor || '—'),
-        h('div', { class: 'cell-stack' }, h('strong', {}, version), h('small', {}, String(item.releaseId || '').endsWith('.msi') ? 'MSI' : 'EXE')),
+        h('div', { class: 'cell-stack' }, h('strong', {}, version),
+          h('small', {}, item.operation === 'uninstall_windows' ? 'Удаление агента' : String(item.releaseId || '').endsWith('.msi') ? 'MSI' : 'EXE')),
         h('div', { class: 'cell-stack' }, progress, result.targets.length
           ? h('small', {}, `Неуспешных: ${number(failedTargets.length)}`) : null),
         h('div', { class: 'cell-stack' }, pill(...(states[item.status] || [val(item.status), 'neutral'])),
@@ -891,7 +901,7 @@ export async function remoteInstalls(main) {
   }
   function tick() {
     if (!main.isConnected) return;
-    if (!document.hidden && list(snapshot.items).some(item => item.operation === 'install_windows' &&
+    if (!document.hidden && list(snapshot.items).some(item => (item.operation === 'install_windows' || item.operation === 'uninstall_windows') &&
       ['scheduled', 'queued', 'running'].includes(item.status))) void reload();
     if (main.isConnected) setTimeout(tick, 5000);
   }

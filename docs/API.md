@@ -16,7 +16,7 @@
 | GET / POST | `/sources` | Управление источниками структурированного аудита |
 | GET | `/device/policy` | Действующая политика |
 | GET | `/fleet/devices/{id}` | Краткие сведения о рабочей станции Windows |
-| POST | `/device/heartbeat` | Версия, состояние очереди и источников |
+| POST | `/device/heartbeat` | Версия, состояние очереди и источников; необязательные `hostDomain`, `ipAddresses` и `activeAccount` для карточки устройства |
 | POST | `/device/events` | Пакет событий, счётчики принятых, отброшенных и повторов |
 | POST | `/device/screenshots/{id}` | JPEG-снимок Windows или управляемого браузера при разрешённой категории |
 | GET | `/screenshots/{id}` | Зашифрованный снимок для роли расследования |
@@ -47,7 +47,7 @@
 - `/cases/{id}/members`, `/events`, `/comments` управляют привязками конкретного дела.
 - `/cases/{id}/materials` принимает PNG через поле формы `file` и необязательный `eventId`. Доступ к оригиналу проверяется повторно.
 - `GET /cases/{id}/report?format=pdf` также принимает `html`, `csv`, `xlsx` и `zip`.
-- `/rules` управляет правилами по разрешённым полям. `/incidents` показывает срабатывания.
+- `/rules` управляет правилами по разрешённым полям (включая `scriptText` для категории `powershell`); встроенные правила помечены `builtin:true` и поставляются включёнными. `/incidents` показывает срабатывания, включая автоматические инциденты по `blocked`/`unscannable` шлюза документов и Postfix.
 
 ## Эксплуатация
 
@@ -59,7 +59,7 @@
 
 `/settings`, `/policies`, `/policies/effective`, `/diagnostics`, `/integrations`, `/client-releases` и `/operations` требуют административной роли. `GET /policies/effective?group=...` возвращает действующую политику Windows-группы с учётом родителей. Политика содержит настройки снимков `screenIntervalSeconds` (30–3600, по умолчанию 300), `screenEventDelaySeconds` (5–3600, по умолчанию 60), `screenJpegQuality` (40–85, по умолчанию 55) и `screenMaxSide` (800–2560, по умолчанию 1280). Настройки `/settings` содержат `screenshotRetentionDays` (1–3650, по умолчанию 14) — отдельный срок хранения событий-снимков вне расследований. `/audit` доступен владельцу. `GET /healthz` проверяет готовность БД и приложения.
 
-`GET /operations/install-account` возвращает `{configured, username, updatedAt}` и не содержит пароль. `PUT /operations/install-account` с `{username,password}` сохраняет учётную запись локального администратора в зашифрованном виде; `DELETE /operations/install-account` удаляет её. При `POST /operations` с `operation=install_windows` можно передать `useSavedAccount:true` вместо `username` и `password`. Целями могут быть до 50 имён компьютеров или IPv4-адресов; диапазон IPv4/CIDR разворачивается в массив целей на стороне консоли. В элементах `GET /operations` возвращается `actor`, а итоговый `log` задания `install_windows` содержит строки `TARGET <имя>: <результат>` и итог `Компьютеров обработано: ...`. Учётная запись хранится только зашифрованной, запись аудита содержит имя учётной записи без пароля.
+`POST /operations` также принимает `operation=uninstall_windows` с `targets`, `username` и `password` (без сохранения учётной записи). `GET /operations/install-account` возвращает `{configured, username, updatedAt}` и не содержит пароль. `PUT /operations/install-account` с `{username,password}` сохраняет учётную запись локального администратора в зашифрованном виде; `DELETE /operations/install-account` удаляет её. При `POST /operations` с `operation=install_windows` можно передать `useSavedAccount:true` вместо `username` и `password`. Целями могут быть до 50 имён компьютеров или IPv4-адресов; диапазон IPv4/CIDR разворачивается в массив целей на стороне консоли. В элементах `GET /operations` возвращается `actor`, а итоговый `log` задания `install_windows` содержит строки `TARGET <имя>: <результат>` и итог `Компьютеров обработано: ...`. Учётная запись хранится только зашифрованной, запись аудита содержит имя учётной записи без пароля.
 
 `GET /device/update` с Bearer-ключом зарегистрированной Windows-станции возвращает последний совместимый пакет Windows `{version, sha256, size, downloadUrl}` или `204`, если пакета нет; не-Windows агент получает `403`. `GET /device/update/package` отдаёт тот же проверенный пакет (SHA-256 и размер) по ключу устройства. Маршруты используют отдельную задачу `DLPsimple Auto Update` и общий счётчик частоты запросов.
 
@@ -93,7 +93,7 @@
 
 `POST /device/ai-inventory` принимает `snapshotId`, `collectedAt` и массив `items` до 500 записей с полями `kind` (`desktop`, `cli`, `editor-extension`), `name` и `version`. Снимок требует действующую категорию `ai` и ключ регистрации Windows. События категории `ai` с источником `windows-ai` и действиями `client-focused` или `secret-detected` содержат только `application` и, для детектора, `detector`. `GET /events/workstations/{id}` возвращает последний снимок в поле `ai`. Политика хранит параметры в `aiControl`: `clients`, `detectSecrets`, `captureOnFocus`.
 
-`GET /client-releases` возвращает пакеты из локального доверенного каталога: основное поле `name`/`sha256`/`size`/`downloadUrl` для EXE и необязательные `msiName`/`msiSha256`/`msiSize`/`msiDownloadUrl` для MSI. Файлы скачиваются через `GET /client-releases/{filename}`. В каталоге одновременно хранится только последняя версия.
+`GET /client-releases` возвращает пакеты из локального доверенного каталога: основное поле `name`/`sha256`/`size`/`downloadUrl` для EXE, необязательные `msiName`/`msiSha256`/`msiSize`/`msiDownloadUrl` для MSI и `toolName`/`toolSha256`/`toolSize`/`toolDownloadUrl` для портативной утилиты удалённой установки. Файлы скачиваются через `GET /client-releases/{filename}`. В каталоге одновременно хранится только последняя версия.
 
 `POST /device/software-inventory` принимает `snapshotId`, `collectedAt` и массив `items` с `name`, `publisher` и `version`. Снимок требует ключ регистрации Windows и разрешение политики `software-inventory`. `GET /fleet/software` с правом `manage` агрегирует версии приложений. Поддерживаются `q`, `group`, `page`, `size`. `devices` считает зарегистрированные профили Windows.
 

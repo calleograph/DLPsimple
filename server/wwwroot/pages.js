@@ -2,6 +2,7 @@ import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessa
   id, link, list, listDetails, metadata, mfaKey, mono, panel, pill, reportControl, roleNames, safeDownload, severityNames, table, title, val } from './ui.js';
 import { calendarView, dayBounds, monthStart, timelineView } from './chronology.js';
 import { subjectSearch, timelineHref } from './subject-search.js';
+import { openAddToCaseDialog } from './case-link.js';
 
 export const commonCategories = {
   session: 'Сессии Windows', application: 'Приложения', process: 'Процессы', powershell: 'PowerShell',
@@ -61,7 +62,12 @@ function eventDetail(event, { caseId, forSubject, canReadScreenshots } = {}) {
     ['Учётная запись из журнала', event.account], ['Назначенная учётная запись', event.configuredAccount],
     ['Сессия', event.session], ['Разрешённый заголовок', event.context?.windowTitle],
     ['Источник', event.source], ['Действие', event.actionLabel || event.action], ['Результат', event.resultLabel || event.result],
-  ]), event.id && h('div', { class: 'actions' }, button('Скопировать идентификатор', { onclick: () => copy(event.id, copied) }), copied),
+  ]),
+  event.context?.scriptText && h('section', { class: 'context' }, h('h3', {}, 'Команда или сценарий PowerShell'),
+    h('pre', { class: 'ws-typed' }, event.context.scriptText)),
+  event.id && h('div', { class: 'actions' },
+    !caseId && button('В дело', { tone: 'primary', symbol: 'plus', onclick: () => openAddToCaseDialog({ event }) }),
+    button('Скопировать идентификатор', { onclick: () => copy(event.id, copied) }), copied),
   forSubject && h('div', { class: 'actions' },
     event.deviceId && link(event.subjectDeviceId ? 'События компьютера' : 'События источника доставки',
       forSubject(device), { tone: 'quiet', symbol: 'devices' }),
@@ -1139,7 +1145,8 @@ function configuration(general, refresh, savedAddress) {
 export async function operations(main) {
   let snapshot = await api('/operations');
   let loading = false;
-  const operationNames = { backup: 'Резервная копия', update: 'Обновление', rollback: 'Откат' };
+  const operationNames = { backup: 'Резервная копия', update: 'Обновление', rollback: 'Откат',
+    install_windows: 'Удалённая установка', uninstall_windows: 'Удалённое удаление агента' };
   const states = { scheduled: ['Запланировано', 'info'], queued: ['В очереди', 'neutral'], running: ['Выполняется', 'info'],
     succeeded: ['Готово', 'good'], completed: ['Готово', 'good'], failed: ['Ошибка', 'bad'], cancelled: ['Отменено', 'warn'],
     cancellationRequested: ['Запрошена отмена', 'warn'] };

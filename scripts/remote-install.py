@@ -42,7 +42,8 @@ AUTH_ERROR_CODES = {
 REASON_UNREACHABLE = "недоступен SMB"
 REASON_AUTH = "отказ авторизации — проверьте учётную запись и права администратора"
 REASON_TIMEOUT = "таймаут ожидания результата"
-SUCCESS_MESSAGE = "агент установлен, код регистрации выдан"
+SUCCESS_INSTALL_MESSAGE = "агент установлен, код регистрации выдан"
+SUCCESS_UNINSTALL_MESSAGE = "агент удалён"
 
 
 class TargetError(Exception):
@@ -62,7 +63,7 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def load_payload(path):
+def load_payload(path, mode):
     try:
         with open(path, encoding="utf-8") as stream:
             data = json.load(stream)
@@ -70,17 +71,33 @@ def load_payload(path):
         raise SystemExit(fail("Не удалось прочитать файл параметров установки."))
     if not isinstance(data, dict):
         raise SystemExit(fail("Некорректный файл параметров установки."))
-    package = data.get("packageName")
     targets = data.get("targets")
     username = data.get("username")
     password = data.get("password")
+    if (not isinstance(targets, list) or not targets or
+            not all(isinstance(item, str) and item for item in targets) or
+            not isinstance(username, str) or not username or
+            not isinstance(password, str) or not password):
+        raise SystemExit(fail("Некорректный файл параметров установки."))
+    if len(set(target.lower() for target in targets)) != len(targets):
+        raise SystemExit(fail("Целевые компьютеры в задании повторяются."))
+    if "\\" in username:
+        domain, user = username.split("\\", 1)
+    elif "@" in username:
+        user, domain = username.split("@", 1)
+    else:
+        domain, user = "", username
+    if domain == ".":
+        domain = ""
+    if not user or not domain and "\\" in username:
+        raise SystemExit(fail("Некорректная учётная запись установки."))
+    result = {"targets": targets, "username": user, "domain": domain, "password": password}
+    if mode == "uninstall":
+        return result
+    package = data.get("packageName")
     origin = data.get("serverOrigin")
     tokens = data.get("tokens")
     if (not isinstance(package, str) or not package or
-            not isinstance(targets, list) or not targets or
-            not all(isinstance(item, str) and item for item in targets) or
-            not isinstance(username, str) or not username or
-            not isinstance(password, str) or not password or
             not isinstance(origin, str) or not origin or
             not isinstance(tokens, list) or not all(isinstance(item, str) for item in tokens)):
         raise SystemExit(fail("Некорректный файл параметров установки."))
@@ -90,35 +107,17 @@ def load_payload(path):
         if not separator or not host or not re.fullmatch(r"[0-9a-f]{64}", value):
             raise SystemExit(fail("Некорректный код регистрации в параметрах установки."))
         mapping[host.lower()] = value
-    if len(set(target.lower() for target in targets)) != len(targets):
-        raise SystemExit(fail("Целевые компьютеры в задании повторяются."))
     for target in targets:
         if target.lower() not in mapping:
             raise SystemExit(fail("Не выдан код регистрации для компьютера " + target + "."))
-    if "\\" in username:
-        domain, user = username.split("\\", 1)
-    else:
-        domain, user = "", username
-    if domain == ".":
-        domain = ""
-    if not user:
-        raise SystemExit(fail("Некорректная учётная запись установки."))
     origin = origin.rstrip("/")
     parsed = urllib.parse.urlsplit(origin)
     if (parsed.scheme != "https" or not parsed.netloc or parsed.username is not None or
             parsed.password is not None or parsed.path not in ("", "/") or
             parsed.query or parsed.fragment or any(ch.isspace() for ch in origin)):
         raise SystemExit(fail("Некорректный основной адрес сервера в параметрах установки."))
-    return {
-        "package": package,
-        "targets": targets,
-        "username": user,
-        "domain": domain,
-        "password": password,
-        "origin": origin + "/",
-        "tokens": mapping,
-    }
-
+    result.update({"package": package, "origin": origin + "/", "tokens": mapping})
+    return result
 
 def verify_package(package_path, catalog_path, package_name):
     try:
@@ -129,10 +128,10 @@ def verify_package(package_path, catalog_path, package_name):
     if not isinstance(catalog, list):
         raise SystemExit(fail("Локальный каталог пакетов Windows повреждён."))
     entry = next((item for item in catalog
-                  if isinstance(item, dict) and item.get("name") == package_name), None)
+                  if isinstance(item, dict) and package_name in (item.get("name"), item.get("msiName"))), None)
     if entry is None:
         raise SystemExit(fail("Выбранный пакет отсутствует в локальном каталоге."))
-    expected = entry.get("sha256")
+    expected = entry.get("msiSha256") if package_name == entry.get("msiName") else entry.get("sha256")
     if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
         raise SystemExit(fail("В каталоге отсутствует корректная контрольная сумма пакета."))
     try:
@@ -143,12 +142,13 @@ def verify_package(package_path, catalog_path, package_name):
         raise SystemExit(fail("Контрольная сумма пакета не совпадает с локальным каталогом."))
 
 
-def powershell_script(job_prefix):
+def powershell_script(job_prefix, mode, package_filename):
     template = r"""
 $ErrorActionPreference = 'Stop'
+$mode = '@@MODE@@'
 $work = 'C:\Windows\Temp\dlp-@@ID@@'
 $result = Join-Path $work 'result.txt'
-$installer = Join-Path $work 'DLPsimple-Setup-win-x64.exe'
+$installer = Join-Path $work '@@PACKAGE@@'
 $clientSource = Join-Path $work 'client.json'
 $tokenSource = Join-Path $work 'enroll.token'
 $programData = Join-Path $env:ProgramData 'DLPsimple'
@@ -157,52 +157,102 @@ function Write-Result([string]$text) {
     Set-Content -LiteralPath $result -Value $text -Encoding UTF8 -Force
 }
 try {
-    $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
-    $code = $process.ExitCode
-    if ($code -ne 0) {
-        Write-Result ('INSTALLER_EXIT:' + $code)
-        exit 1
-    }
-    if (!(Test-Path -LiteralPath $programData -PathType Container)) {
-        New-Item -ItemType Directory -Path $programData -Force | Out-Null
-    }
-    $clientText = [IO.File]::ReadAllText($clientSource, [Text.Encoding]::UTF8)
-    Set-Content -LiteralPath $clientConfig -Value $clientText -Encoding UTF8 -NoNewline -Force
-    & icacls.exe $programData /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' /grant:r '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
-    & icacls.exe $clientConfig /inheritance:r /grant:r '*S-1-5-18:F' /grant:r '*S-1-5-32-544:F' /grant:r '*S-1-5-32-545:R' | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Result ('ERROR:icacls ' + $LASTEXITCODE)
-        exit 1
-    }
-    $tokenText = [IO.File]::ReadAllText($tokenSource, [Text.Encoding]::ASCII).Trim()
-    $profiles = Get-CimInstance Win32_UserProfile | Where-Object {
-        -not $_.Special -and $_.LocalPath -and (Test-Path -LiteralPath $_.LocalPath -PathType Container)
-    }
-    if (-not $profiles) {
-        Write-Result 'ERROR:no-user-profile'
-        exit 1
-    }
-    foreach ($profile in $profiles) {
-        try {
-            $sid = New-Object System.Security.Principal.SecurityIdentifier($profile.SID)
-            $tokenDir = Join-Path $profile.LocalPath 'AppData\Local\DLPsimple'
-            New-Item -ItemType Directory -Path $tokenDir -Force | Out-Null
-            $tokenFile = Join-Path $tokenDir 'enroll.token'
-            Set-Content -LiteralPath $tokenFile -Value $tokenText -Encoding Ascii -NoNewline -Force
-            $acl = New-Object System.Security.AccessControl.FileSecurity
-            $acl.SetOwner($sid)
-            $acl.SetAccessRuleProtection($true, $false)
-            foreach ($identity in @($sid, [System.Security.Principal.SecurityIdentifier]'S-1-5-18', [System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')) {
-                $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($identity, 'FullControl', 'Allow')))
+    if ($mode -eq 'install') {
+        if ($installer.EndsWith('.msi', [StringComparison]::OrdinalIgnoreCase)) {
+            $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $installer, '/qn', '/norestart') -Wait -PassThru
+            $code = $process.ExitCode
+            if ($code -notin @(0, 3010)) {
+                Write-Result ('INSTALLER_EXIT:' + $code)
+                exit 1
             }
-            Set-Acl -LiteralPath $tokenFile -AclObject $acl
         }
-        catch {
-            $message = $_.Exception.Message
-            if ($message) { $message = ($message -replace '[\r\n]+', ' ') }
-            Write-Result ('ERROR:token-profile ' + $message)
+        else {
+            $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
+            $code = $process.ExitCode
+            if ($code -ne 0) {
+                Write-Result ('INSTALLER_EXIT:' + $code)
+                exit 1
+            }
+        }
+        if (!(Test-Path -LiteralPath $programData -PathType Container)) {
+            New-Item -ItemType Directory -Path $programData -Force | Out-Null
+        }
+        $clientText = [IO.File]::ReadAllText($clientSource, [Text.Encoding]::UTF8)
+        Set-Content -LiteralPath $clientConfig -Value $clientText -Encoding UTF8 -NoNewline -Force
+        & icacls.exe $programData /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' /grant:r '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+        & icacls.exe $clientConfig /inheritance:r /grant:r '*S-1-5-18:F' /grant:r '*S-1-5-32-544:F' /grant:r '*S-1-5-32-545:R' | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Result ('ERROR:icacls ' + $LASTEXITCODE)
             exit 1
         }
+        $tokenText = [IO.File]::ReadAllText($tokenSource, [Text.Encoding]::ASCII).Trim()
+        $profiles = Get-CimInstance Win32_UserProfile | Where-Object {
+            -not $_.Special -and $_.LocalPath -and (Test-Path -LiteralPath $_.LocalPath -PathType Container)
+        }
+        if (-not $profiles) {
+            Write-Result 'ERROR:no-user-profile'
+            exit 1
+        }
+        foreach ($profile in $profiles) {
+            try {
+                $sid = New-Object System.Security.Principal.SecurityIdentifier($profile.SID)
+                $tokenDir = Join-Path $profile.LocalPath 'AppData\Local\DLPsimple'
+                New-Item -ItemType Directory -Path $tokenDir -Force | Out-Null
+                $tokenFile = Join-Path $tokenDir 'enroll.token'
+                Set-Content -LiteralPath $tokenFile -Value $tokenText -Encoding Ascii -NoNewline -Force
+                $acl = New-Object System.Security.AccessControl.FileSecurity
+                $acl.SetOwner($sid)
+                $acl.SetAccessRuleProtection($true, $false)
+                foreach ($identity in @($sid, [System.Security.Principal.SecurityIdentifier]'S-1-5-18', [System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')) {
+                    $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($identity, 'FullControl', 'Allow')))
+                }
+                Set-Acl -LiteralPath $tokenFile -AclObject $acl
+            }
+            catch {
+                $message = $_.Exception.Message
+                if ($message) { $message = ($message -replace '[\r\n]+', ' ') }
+                Write-Result ('ERROR:token-profile ' + $message)
+                exit 1
+            }
+        }
+        Write-Result 'OK'
+        exit 0
+    }
+    Get-Process DLPsimple.Client -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Seconds 1
+    $removed = $false
+    $uninstaller = Get-ChildItem -LiteralPath 'C:\Program Files\DLPsimple' -Filter 'unins*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($uninstaller) {
+        $process = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+        if ($process.ExitCode -notin @(0, 3010)) {
+            Write-Result ('UNINSTALLER_EXIT:' + $process.ExitCode)
+            exit 1
+        }
+        $removed = $true
+    }
+    $keys = @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
+              'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*')
+    $products = @(Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object {
+        $_.PSObject.Properties['WindowsInstaller'] -and $_.WindowsInstaller -eq 1 -and
+        $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -like 'DLPsimple*'
+    })
+    foreach ($product in $products) {
+        $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/x', $product.PSChildName, '/qn', '/norestart') -Wait -PassThru
+        if ($process.ExitCode -notin @(0, 1605, 3010)) {
+            Write-Result ('UNINSTALLER_EXIT:' + $process.ExitCode)
+            exit 1
+        }
+        $removed = $true
+    }
+    if (-not $removed) {
+        Write-Result 'ERROR:not-installed'
+        exit 1
+    }
+    try { Unregister-ScheduledTask -TaskName 'DLPsimple Auto Update' -Confirm:$false -ErrorAction Stop } catch {}
+    Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name DLPsimple -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath 'C:\Program Files\DLPsimple\DLPsimple.Client.exe') {
+        Write-Result 'ERROR:uninstall-incomplete'
+        exit 1
     }
     Write-Result 'OK'
 }
@@ -218,8 +268,7 @@ finally {
     }
 }
 """
-    return template.replace("@@ID@@", job_prefix)
-
+    return template.replace("@@ID@@", job_prefix).replace("@@MODE@@", mode).replace("@@PACKAGE@@", package_filename)
 
 def task_xml(encoded):
     template = """<?xml version="1.0" encoding="UTF-16"?>
@@ -337,8 +386,9 @@ def wait_result(smb, result_path):
             smb.getFile("ADMIN$", result_path, chunks.append)
             text = b"".join(chunks).decode("utf-8-sig", errors="replace").strip()
             first = text.splitlines()[0].strip() if text else ""
-            if first == "OK" or first.startswith("INSTALLER_EXIT:") or first.startswith("ERROR:"):
-                if first.startswith("INSTALLER_EXIT:") and not re.fullmatch(r"INSTALLER_EXIT:-?\d+", first):
+            if first == "OK" or first.startswith("INSTALLER_EXIT:") or first.startswith("UNINSTALLER_EXIT:") or first.startswith("ERROR:"):
+                if (first.startswith(("INSTALLER_EXIT:", "UNINSTALLER_EXIT:")) and
+                        not re.fullmatch(r"(?:UN)?INSTALLER_EXIT:-?\d+", first)):
                     pass
                 else:
                     return first
@@ -355,12 +405,17 @@ def wait_result(smb, result_path):
     raise TargetError(REASON_TIMEOUT)
 
 
-def parse_result(first):
+def parse_result(first, mode):
     if first == "OK":
-        return True, SUCCESS_MESSAGE
+        return True, SUCCESS_UNINSTALL_MESSAGE if mode == "uninstall" else SUCCESS_INSTALL_MESSAGE
     if first.startswith("INSTALLER_EXIT:"):
         code = first.split(":", 1)[1].strip()
         return False, "код установщика " + code
+    if first.startswith("UNINSTALLER_EXIT:"):
+        code = first.split(":", 1)[1].strip()
+        return False, "код удаления " + code
+    if first == "ERROR:not-installed":
+        return False, "агент не установлен"
     if first.startswith("ERROR:"):
         detail = re.sub(r"[\x00-\x1f]+", " ", first[6:]).strip()[:200]
         if detail.startswith("icacls"):
@@ -392,7 +447,7 @@ def cleanup_remote(smb, work_rel):
         pass
 
 
-def install_one(host, token, context, encoded):
+def execute_one(host, token, context, encoded):
     smb = None
     work_rel = "Temp\\dlp-" + context["id8"]
     work_abs = work_rel + "\\"
@@ -425,9 +480,10 @@ def install_one(host, token, context, encoded):
         except Exception:
             pass
         try:
-            put_file(smb, work_abs + "DLPsimple-Setup-win-x64.exe", context["package_path"])
-            put_bytes(smb, work_abs + "client.json", context["client_json"])
-            put_bytes(smb, work_abs + "enroll.token", token.encode("ascii"))
+            if context["mode"] == "install":
+                put_file(smb, work_abs + context["package_filename"], context["package_path"])
+                put_bytes(smb, work_abs + "client.json", context["client_json"])
+                put_bytes(smb, work_abs + "enroll.token", token.encode("ascii"))
         except SessionError as error:
             if error.getErrorCode() in AUTH_ERROR_CODES:
                 return False, REASON_AUTH
@@ -439,7 +495,7 @@ def install_one(host, token, context, encoded):
         run_task(smb, task_context, encoded)
 
         first = wait_result(smb, work_abs + "result.txt")
-        return parse_result(first)
+        return parse_result(first, context["mode"])
     except TargetError as error:
         return False, str(error)
     finally:
@@ -455,52 +511,62 @@ def install_one(host, token, context, encoded):
 
 
 def main():
-    if len(sys.argv) != 4:
-        return fail("Использование: remote-install.py ФАЙЛ_ПАРАМЕТРОВ ПАКЕТ КАТАЛОГ")
-    payload_path, package_path, catalog_path = sys.argv[1:]
+    if len(sys.argv) < 3 or sys.argv[1] not in ("install", "uninstall"):
+        return fail("Использование: remote-install.py install|uninstall ФАЙЛ_ПАРАМЕТРОВ [ПАКЕТ КАТАЛОГ]")
+    mode, payload_path = sys.argv[1], sys.argv[2]
+    if (mode == "install" and len(sys.argv) != 5) or (mode == "uninstall" and len(sys.argv) != 3):
+        return fail("Неверное число аргументов обработчика установки.")
+    package_path = sys.argv[3] if mode == "install" else None
+    catalog_path = sys.argv[4] if mode == "install" else None
     print("DLP_STAGE:installing", flush=True)
     try:
-        payload = load_payload(payload_path)
+        payload = load_payload(payload_path, mode)
     except SystemExit as error:
         return int(error.code) if isinstance(error.code, int) else 1
-    try:
-        verify_package(package_path, catalog_path, payload["package"])
-    except SystemExit as error:
-        return int(error.code) if isinstance(error.code, int) else 1
-    # remote-install.sh names the temporary payload after the job UUID.
+    if mode == "install":
+        try:
+            verify_package(package_path, catalog_path, payload["package"])
+        except SystemExit as error:
+            return int(error.code) if isinstance(error.code, int) else 1
     basename = os.path.basename(payload_path)
     match = re.fullmatch(r"([0-9a-f]{8})(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|([0-9a-f]{8})", basename)
     id8 = (match.group(1) or match.group(2)) if match else secrets.token_hex(4)
     context = {
         "id8": id8,
+        "mode": mode,
         "username": payload["username"],
         "domain": payload["domain"],
         "password": payload["password"],
-        "package_path": package_path,
-        "client_json": json.dumps({
-            "serverUrl": payload["origin"],
-            "managedUi": True,
-            "hidden": False,
-        }, ensure_ascii=False).encode("utf-8"),
     }
-    script = powershell_script(id8)
+    if mode == "install":
+        context.update({
+            "package_path": package_path,
+            "package_filename": os.path.basename(package_path),
+            "client_json": json.dumps({
+                "serverUrl": payload["origin"],
+                "managedUi": True,
+                "hidden": False,
+            }, ensure_ascii=False).encode("utf-8"),
+        })
+    script = powershell_script(id8, mode, context.get("package_filename", ""))
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
-    installed = 0
+    completed = 0
+    success_message = SUCCESS_UNINSTALL_MESSAGE if mode == "uninstall" else SUCCESS_INSTALL_MESSAGE
     for target in payload["targets"]:
-        token = payload["tokens"][target.lower()]
+        token = payload["tokens"][target.lower()] if mode == "install" else None
         try:
-            ok, message = install_one(target, token, context, encoded)
+            ok, message = execute_one(target, token, context, encoded)
         except Exception:
             ok, message = False, "внутренняя ошибка обработчика"
         if ok:
-            installed += 1
-            print(f"TARGET {target}: {SUCCESS_MESSAGE}", flush=True)
+            completed += 1
+            print(f"TARGET {target}: {success_message}", flush=True)
         else:
             print(f"TARGET {target}: ошибка — {message}", flush=True)
     total = len(payload["targets"])
-    print(f"Компьютеров обработано: {total}, установлено: {installed}", flush=True)
-    return 0 if installed == total else 1
-
+    verb = "удалено" if mode == "uninstall" else "установлено"
+    print(f"Компьютеров обработано: {total}, {verb}: {completed}", flush=True)
+    return 0 if completed == total else 1
 
 if __name__ == "__main__":
     sys.exit(main())

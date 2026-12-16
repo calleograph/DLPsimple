@@ -1,4 +1,4 @@
-import { button, h, listDetails, val } from './ui.js';
+import { button, h, val } from './ui.js';
 
 const DAY = 86_400_000;
 const monthLabel = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -87,10 +87,8 @@ export function timelineView(events, categoryName, description) {
     h('ol', { class: 'timeline-events' }, items.map((item) => {
       const timestamp = new Date(item.occurredAt);
       return h('li', {}, h('time', { datetime: item.occurredAt }, Number.isNaN(timestamp.valueOf()) ? '—' : localTime.format(timestamp)),
-        h('div', { class: 'timeline-content' }, h('strong', {}, val(item.actionLabel || item.action)), listDetails([
-          ['Категория', categoryName(item.category)], ['Компьютер события', item.eventHostname],
-          ['Источник доставки', item.deliveryHostname || item.hostname || item.deviceId],
-          ['Журнал или приложение', item.source], ['Результат', item.result], ['Учётная запись из журнала', item.account],
-        ]), description(item)));
+        h('div', { class: 'timeline-content' }, h('strong', {}, val(item.actionLabel || item.action)),
+          h('p', { class: 'timeline-meta' }, [categoryName(item.category), item.eventHostname, item.account, item.resultLabel || item.result]
+            .filter(Boolean).join(' · ')), description(item)));
     })))));
 }

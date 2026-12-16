@@ -5,15 +5,20 @@ umask 077
 # shellcheck source=scripts/deployment-common.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/deployment-common.sh"
 
-if (( $# != 3 )); then
-    fail "Использование: $0 КАТАЛОГ_ЭКЗЕМПЛЯРА ПАКЕТ ID_ЗАДАНИЯ"
+if (( $# != 4 )); then
+    fail "Использование: $0 КАТАЛОГ_ЭКЗЕМПЛЯРА install|uninstall ПАКЕТ ID_ЗАДАНИЯ"
 fi
 state=$1
-package=$2
-id=$3
+operation=$2
+package=$3
+id=$4
 [[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || fail "Некорректный идентификатор задания."
-[[ "$package" =~ ^DLPsimple-Setup-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-win-x64\.exe$ ]] ||
-    fail "Некорректное имя пакета установки."
+if [[ "$operation" == install ]]; then
+    [[ "$package" =~ ^DLPsimple-(Setup|Agent)-v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}-win-x64\.(exe|msi)$ ]] ||
+        fail "Некорректное имя пакета установки."
+elif [[ "$operation" != uninstall || -n "$package" ]]; then
+    fail "Некорректный режим удалённой операции."
+fi
 load_instance "$state"
 command -v python3 >/dev/null || fail "Установите Python 3."
 
@@ -33,15 +38,19 @@ if [[ "$payload_ok" != 1 || ! -s "$payload" ]]; then
     fail "Файл параметров установки отсутствует."
 fi
 
-if ! compose exec -T web cat "/var/lib/dlpsimple/releases/$package" >"$work/package.exe" ||
-    [[ ! -s "$work/package.exe" ]]; then
-    fail "Файл пакета установки отсутствует в локальном каталоге."
+if [[ "$operation" == install ]]; then
+    if ! compose exec -T web cat "/var/lib/dlpsimple/releases/$package" >"$work/$package" ||
+        [[ ! -s "$work/$package" ]]; then
+        fail "Файл пакета установки отсутствует в локальном каталоге."
+    fi
+    if ! compose exec -T web cat /var/lib/dlpsimple/releases/client-releases.json >"$work/catalog.json" ||
+        [[ ! -s "$work/catalog.json" ]]; then
+        fail "Локальный каталог пакетов Windows недоступен."
+    fi
+    status=0
+    python3 "$repo_root/scripts/remote-install.py" install "$payload" "$work/$package" "$work/catalog.json" || status=$?
+else
+    status=0
+    python3 "$repo_root/scripts/remote-install.py" uninstall "$payload" || status=$?
 fi
-if ! compose exec -T web cat /var/lib/dlpsimple/releases/client-releases.json >"$work/catalog.json" ||
-    [[ ! -s "$work/catalog.json" ]]; then
-    fail "Локальный каталог пакетов Windows недоступен."
-fi
-
-status=0
-python3 "$repo_root/scripts/remote-install.py" "$payload" "$work/package.exe" "$work/catalog.json" || status=$?
 exit "$status"

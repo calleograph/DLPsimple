@@ -68,7 +68,7 @@ internal static partial class Operations
     {
         var directory = Directory() ?? throw new RequestError("Обработчик обслуживания не настроен.", 503);
         var operation = Store.EnumValue(input.Operation, "Операция", "backup", "update", "rollback",
-            "import_client_package", "install_windows");
+            "import_client_package", "install_windows", "uninstall_windows");
         var now = DateTimeOffset.UtcNow;
         var releaseId = input.ReleaseId;
         if ((operation is "update" or "import_client_package") &&
@@ -79,6 +79,11 @@ internal static partial class Operations
         {
             releaseId = await ResolveInstallPackage(releaseId);
             payload = await BuildInstallPayload(input, http, store, releaseId, now, secrets);
+        }
+        else if (operation == "uninstall_windows")
+        {
+            releaseId = null;
+            payload = await BuildUninstallPayload(input, store, secrets);
         }
         if (operation is not ("update" or "import_client_package" or "install_windows")) releaseId = null;
         DateTimeOffset? schedule = null;
@@ -158,12 +163,14 @@ internal static partial class Operations
     private static async Task<string> ResolveInstallPackage(string? packageName)
     {
         var name = Store.Require(packageName, "Пакет Windows", 128);
-        var item = (await Administration.ReadReleases()).SingleOrDefault(x => x.Name == name);
-        if (item is null || !Version.TryParse(item.Version, out var version) ||
-            version.ToString(3) != item.Version || item.Size is <= 0 or > 256 * 1024 * 1024 ||
+        var item = (await Administration.ReadReleases())
+            .SingleOrDefault(x => x.Name == name || x.MsiName == name);
+        var size = item?.MsiName == name ? item.MsiSize : item?.Size;
+        if (item is null || size is null || !Version.TryParse(item.Version, out var version) ||
+            version.ToString(3) != item.Version || size is <= 0 or > 256 * 1024 * 1024 ||
             !Version.TryParse(item.CompatibleServer, out var minimum) || Version.Parse(Administration.Version) < minimum)
             throw new RequestError("Выберите совместимый пакет DLPsimple из локального каталога.");
-        return item.Name;
+        return name;
     }
 
     private static Task<JsonElement> ReadInstallAccountJson(NpgsqlConnection db) => Store.Json(db, """
@@ -214,11 +221,9 @@ internal static partial class Operations
         return username;
     }
 
-    private static async Task<string> BuildInstallPayload(OperationInput input, HttpContext http, Store store,
-        string packageName, DateTimeOffset now, Secrets secrets)
+    private static async Task<(string Username, string Password)> InstallCredentials(OperationInput input,
+        Store store, Secrets secrets)
     {
-        string username;
-        string password;
         if (input.UseSavedAccount == true)
         {
             await using var accountDb = await store.Open();
@@ -227,18 +232,19 @@ internal static partial class Operations
             await using var row = await command.ExecuteReaderAsync();
             if (!await row.ReadAsync())
                 throw new RequestError("Сначала сохраните учётную запись установки.", 400);
-            username = row.GetString(0);
-            password = Encoding.UTF8.GetString(secrets.Unprotect(row.GetFieldValue<byte[]>(1), "remote-install-account"));
-            if (password.Length is 0 or > 256)
+            var savedUser = row.GetString(0);
+            var savedPassword = Encoding.UTF8.GetString(secrets.Unprotect(row.GetFieldValue<byte[]>(1), "remote-install-account"));
+            if (savedPassword.Length is 0 or > 256)
                 throw new RequestError("Сохранённая учётная запись установки повреждена. Сохраните её заново.", 400);
+            return (savedUser, savedPassword);
         }
-        else
-        {
-            if (input.Password is not { Length: > 0 and <= 256 })
-                throw new RequestError("Укажите пароль учётной записи для удалённой установки.");
-            username = InstallUsername(input.Username);
-            password = input.Password;
-        }
+        if (input.Password is not { Length: > 0 and <= 256 })
+            throw new RequestError("Укажите пароль учётной записи для удалённой установки.");
+        return (InstallUsername(input.Username), input.Password);
+    }
+
+    private static string[] InstallTargets(OperationInput input)
+    {
         if (input.Targets is not { Length: > 0 and <= 50 })
             throw new RequestError("Укажите от 1 до 50 целевых компьютеров.");
         var targets = input.Targets.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -249,6 +255,21 @@ internal static partial class Operations
             if (target is not { Length: > 0 and <= 128 } || !TargetPattern().IsMatch(target))
                 throw new RequestError("Имя целевого компьютера указывается латиницей, цифрами, точками и дефисами.");
         }
+        return targets;
+    }
+
+    private static async Task<string> BuildUninstallPayload(OperationInput input, Store store, Secrets secrets)
+    {
+        var (username, password) = await InstallCredentials(input, store, secrets);
+        var targets = InstallTargets(input);
+        return JsonSerializer.Serialize(new UninstallPayload(targets, username, password), JsonSerializerOptions.Web);
+    }
+
+    private static async Task<string> BuildInstallPayload(OperationInput input, HttpContext http, Store store,
+        string packageName, DateTimeOffset now, Secrets secrets)
+    {
+        var (username, password) = await InstallCredentials(input, store, secrets);
+        var targets = InstallTargets(input);
         var minutes = input.TokenMinutes ?? 90;
         if (minutes is < 15 or > 120)
             throw new RequestError("Срок действия кодов регистрации должен составлять от 15 до 120 минут.");
@@ -350,6 +371,7 @@ internal static partial class Operations
     internal sealed record InstallAccountInput(string? Username, string? Password);
     internal sealed record InstallPayload(string PackageName, string[] Targets, string Username, string Password,
         string Group, string ServerOrigin, string[] Tokens);
+    internal sealed record UninstallPayload(string[] Targets, string Username, string Password);
     private sealed record OperationRequest(Guid Id, string Operation, DateTimeOffset CreatedAt, string? ReleaseId,
         DateTimeOffset? ScheduledAt, string? Actor = null);
     private sealed record OperationReport(Guid? Id, string Status, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt,

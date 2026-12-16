@@ -84,6 +84,7 @@ internal static partial class DocumentGateway
                 VALUES($1,$2,$3,$4,$5,$6,$7,$8)
                 """, operation, device, sha256, media, route, decision, version, RuleIds(rules));
             await ContentRules.RecordIncidents(db, matched, operation);
+            await ContentRules.RecordOutcome(db, operation, decision);
             await tx.CommitAsync(token);
             return Response(operation, operation, decision, repeated: false);
         }

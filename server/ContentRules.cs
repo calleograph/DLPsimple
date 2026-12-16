@@ -20,8 +20,8 @@ internal static class ContentRules
             SELECT coalesce(jsonb_agg(x ORDER BY created_at DESC),'[]')::text
             FROM (SELECT created_at,jsonb_build_object('id',id,'label',label,'category',category,
                         'field',field,'mode',mode,'pattern',pattern,'conditions',conditions,'enabled',enabled,
-                        'severity',severity,'effect',effect,'createdAt',created_at) x
-                  FROM content_rules ORDER BY created_at DESC LIMIT 200) r
+                        'severity',severity,'effect',effect,'builtin',builtin,'createdAt',created_at) x
+                  FROM content_rules ORDER BY builtin DESC, created_at DESC LIMIT 200) r
             """));
     }
 
@@ -45,6 +45,8 @@ internal static class ContentRules
             throw new RequestError("Текст документа доступен только в правилах документного шлюза.");
         if (category != "keyboard" && additional.Prepend(first).Any(c => c.Field == "keyboardText"))
             throw new RequestError("Введённый текст доступен только в правилах категории «Ввод с клавиатуры».");
+        if (category != "powershell" && additional.Prepend(first).Any(c => c.Field == "scriptText"))
+            throw new RequestError("Команда PowerShell доступна только в правилах категории «PowerShell».");
         if (category == DocumentGateway.Category && additional.Prepend(first).Any(c => c.Field == "result"))
             throw new RequestError("Правило шлюза применяется до того, как известен результат доставки.");
         if (category == DocumentGateway.Category && additional.Prepend(first).Any(c => c.Field == "sha256" &&
@@ -57,8 +59,8 @@ internal static class ContentRules
         if (await Store.Scalar<long>(db, "SELECT count(*) FROM content_rules WHERE enabled") >= 64)
             throw new RequestError("Допустимо не более 64 действующих правил.", 409);
         await Store.Execute(db, """
-            INSERT INTO content_rules(id,label,category,field,mode,pattern,conditions,enabled,severity,effect)
-            VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,true,$8,$9)
+            INSERT INTO content_rules(id,label,category,field,mode,pattern,conditions,enabled,severity,effect,builtin)
+            VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,true,$8,$9,false)
             """, id,label,category,first.Field,first.Mode,first.Pattern,
             JsonSerializer.Serialize(additional, JsonSerializerOptions.Web),severity,effect);
         await Store.Audit(db, Accounts.Actor(http), "create_content_rule", id.ToString());
@@ -108,7 +110,7 @@ internal static class ContentRules
     private static Condition Validate(Condition input)
     {
         var field = Store.Require(input.Field, "Поле правила", 64);
-        if (field is not ("action" or "result" or "source" or "account" or "documentText" or "keyboardText") &&
+        if (field is not ("action" or "result" or "source" or "account" or "documentText" or "keyboardText" or "scriptText") &&
             !Devices.IsMetadata(field))
             throw new RequestError("Укажите поддерживаемое поле правила.");
         var mode = Store.EnumValue(input.Mode, "Сравнение", "equals", "contains", "regex", "dictionary");
@@ -160,6 +162,14 @@ internal static class ContentRules
         }
         return list;
     }
+
+    internal static Task<int> RecordOutcome(NpgsqlConnection db, Guid eventId, string decision) =>
+        decision is not ("blocked" or "unscannable") ? Task.FromResult(0) : Store.Execute(db, """
+            INSERT INTO incidents(id,rule_id,rule_label,event_id,severity)
+            SELECT gen_random_uuid(),r.id,r.label,$1,r.severity FROM content_rules r
+            WHERE r.enabled AND r.builtin AND r.category='file' AND r.field='result' AND r.mode='equals' AND r.pattern=$2
+            ON CONFLICT(rule_id,event_id) DO NOTHING
+            """, eventId, decision);
 
     internal static async Task Match(NpgsqlConnection db, IReadOnlyList<Rule> rules, Guid eventId, string category,
         string source, string account, string action, string result, IReadOnlyDictionary<string, string> metadata)

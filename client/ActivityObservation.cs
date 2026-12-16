@@ -7,7 +7,8 @@ internal sealed class ActivityObservation(Action<string, string, DateTime, Dicti
 {
     private static readonly TimeSpan MaxSampleGap = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaxClockDrift = TimeSpan.FromMilliseconds(250);
-    private const long MaxSegmentTicks = TimeSpan.TicksPerMinute;
+    private static readonly long MaxSegmentTicks = (long)(TimeSpan.TicksPerMinute * 20);
+    private static readonly long MinSegmentTicks = (long)(TimeSpan.TicksPerMinute * 10);
     private Sample? previous;
     private Segment? session;
     private Segment? focus;
@@ -84,7 +85,7 @@ internal sealed class ActivityObservation(Action<string, string, DateTime, Dicti
     {
         var measured = segment;
         segment = null;
-        if (measured is null || measured.Ticks < TimeSpan.TicksPerMillisecond)
+        if (measured is null || measured.Ticks < MinSegmentTicks)
             return;
         var observation = measured.Observation;
         var context = observation.Foreground is { } foreground ? Context(foreground) : [];

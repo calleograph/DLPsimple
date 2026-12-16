@@ -2,6 +2,7 @@ import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessa
   id, link, list, listDetails, metadata, mono, pill, table, title, val } from './ui.js';
 import { categoryName } from './pages.js';
 import { timelineHref } from './subject-search.js';
+import { openAddToCaseDialog } from './case-link.js';
 
 const number = (value) => Number(value || 0).toLocaleString('ru-RU');
 const bytesText = (value) => `${(Number(value || 0) / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`;
@@ -130,19 +131,20 @@ function accountsFromCoverage(coverage) {
   return [...accounts.values()].sort((a, b) => b.duration - a.duration);
 }
 
-function eventContextRows(event) {
+function eventContextRows(event, limit = 7) {
   const context = event.context || {};
-  const hidden = new Set(['keyboardText', 'screenshotId', 'sha256', 'width', 'height', 'eventId', 'recordId']);
+  const hidden = new Set(['keyboardText', 'scriptText', 'screenshotId', 'sha256', 'width', 'height', 'eventId', 'recordId']);
   const labels = {
     application: 'Приложение', activityState: 'Активность', durationMs: 'Длительность', windowTitle: 'Заголовок окна',
     scopeId: 'Область файлов', relativePath: 'Файл', accessMask: 'Права', printer: 'Очередь печати', pages: 'Страниц',
     processId: 'Процесс', parentProcessId: 'Родительский процесс', commandName: 'Команда', targetSid: 'Целевая запись',
     wtsSessionId: 'Сеанс WTS', auditChange: 'Изменение аудита', pageUrl: 'Страница', requestUrl: 'Запрос',
     requestMethod: 'Метод', requestStatus: 'Код', requestType: 'Тип ресурса', requestError: 'Ошибка запроса',
-    detector: 'Формат секрета',
+    detector: 'Формат секрета', scriptBlockId: 'Блок сценария', messageNumber: 'Часть', messageTotal: 'Всего частей',
+    recordId: 'Запись журнала', eventId: 'Код события',
   };
   return Object.entries(context).filter(([key, value]) => !hidden.has(key) && value !== '' && value !== null
-    && value !== undefined).slice(0, 7).map(([key, value]) => {
+    && value !== undefined).slice(0, limit).map(([key, value]) => {
     const label = labels[key] || key;
     if (key === 'activityState') return [label, activityLabels[value] || val(value)];
     if (key === 'durationMs') return [label, durationText(value)];
@@ -192,17 +194,66 @@ function eventTableDetails(item) {
     const text = context.keyboardText.replace(/\s+/g, ' ');
     rows.unshift(`Текст ввода: ${text.length > 120 ? text.slice(0, 117) + '…' : text}`);
   }
+  if (typeof context.scriptText === 'string' && context.scriptText) {
+    const text = context.scriptText.replace(/\s+/g, ' ');
+    rows.unshift(`Команда: ${text.length > 160 ? text.slice(0, 157) + '…' : text}`);
+  }
   if (item.result && !['observed', 'reported', 'success'].includes(item.result))
     rows.push(`Результат: ${val(item.resultLabel || item.result)}`);
   return rows.join(' · ') || '—';
 }
 
-function eventTable(item) {
-  const at = new Date(item.occurredAt);
-  const time = Number.isNaN(at.valueOf()) ? '—' : timeFormat.format(at);
-  return [h('time', { datetime: item.occurredAt }, time), labelForCategory(item.category),
-    val(item.actionLabel || item.action || labelForCategory(item.category)), eventTableDetails(item),
-    formatAccount(item.account), val(item.session)];
+function scriptBlock(item) {
+  const script = item.context?.scriptText;
+  if (typeof script !== 'string' || !script) return null;
+  const part = item.context?.messageTotal > 1 && item.context?.messageNumber
+    ? ` · часть ${item.context.messageNumber} из ${item.context.messageTotal}` : '';
+  return h('section', { class: 'ws-script' },
+    h('strong', { class: 'ws-script-label' }, `Команда PowerShell${part}`),
+    h('pre', { class: 'ws-typed', tabindex: '0' }, script));
+}
+
+function openEventDialog(item, device, canViewScreenshots, canInvestigate = false) {
+  const dialog = h('dialog', { class: 'dialog ws-modal ws-event-dialog', 'aria-labelledby': 'ws-event-title' });
+  const copied = h('small', { role: 'status' });
+  const close = button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() });
+  const title = item.actionLabel || item.action || labelForCategory(item.category);
+  const context = item.context || {};
+  const parts = [];
+  if (item.category === 'keyboard' && typeof context.keyboardText === 'string' && context.keyboardText)
+    parts.push(h('section', {}, h('strong', { class: 'ws-script-label' }, 'Текст ввода'), h('pre', { class: 'ws-typed' }, context.keyboardText)));
+  if (context.scriptText) parts.push(scriptBlock(item));
+  if (item.category === 'screen' && context.screenshotId) {
+    if (canViewScreenshots) {
+      const src = apiPath(`/fleet/devices/${id(device.id)}/screenshots/${id(context.screenshotId)}`);
+      parts.push(h('button', { type: 'button', class: 'ws-event-shot-button', title: 'Открыть снимок экрана',
+        onclick: () => openLightbox(item, device) },
+        h('img', { class: 'ws-event-shot', src, alt: `Снимок экрана за ${timeFormat.format(new Date(item.occurredAt))}`, loading: 'lazy' })));
+    } else {
+      parts.push(h('p', { class: 'ws-empty-note ws-shot-locked' }, icon('lock', 18), 'Просмотр снимков экрана доступен роли владельца.'));
+    }
+  }
+  const details = [
+    ['Время', date(item.occurredAt)], ['Категория', labelForCategory(item.category)],
+    ['Событие', title],
+    ...eventContextRows(item, 20),
+    ['Учётная запись', formatAccount(item.account)], ['Сеанс', val(item.session)],
+    ['Результат', val(item.resultLabel || item.result)],
+  ];
+  parts.push(listDetails(details));
+  if (item.context && Object.keys(item.context).length) parts.push(rawDetails(item.context));
+  dialog.append(h('div', { class: 'ws-dialog-shell' },
+    h('header', { class: 'ws-dialog-head' }, h('div', {},
+      h('h2', { id: 'ws-event-title' }, title),
+      h('p', { class: 'ws-dialog-sub' }, `${labelForCategory(item.category)} · ${date(item.occurredAt)}`)), close),
+    h('div', { class: 'ws-dialog-body stack' }, ...parts,
+      h('div', { class: 'actions' },
+        canInvestigate && button('В дело', { tone: 'primary', symbol: 'plus', onclick: () => openAddToCaseDialog({ event: item }) }),
+        button('Скопировать идентификатор', { tone: 'quiet', onclick: () => copy(item.id, copied) }), copied))));
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  close.focus();
 }
 
 function eventCard(item, device, canViewScreenshots) {
@@ -295,6 +346,7 @@ function eventCard(item, device, canViewScreenshots) {
   return h('article', { class: `ws-card ws-card-generic${isObservation ? ' ws-card-quiet' : ''}`, 'data-category': kind },
     commonHead(item.actionLabel || item.action || labelForCategory(kind), categoryIcons[kind] || 'document'),
     rows.length > 0 && listDetails(rows),
+    scriptBlock(item),
     item.result && !['observed', 'reported', 'success'].includes(item.result) && h('p', { class: 'ws-line' }, item.resultLabel || item.result),
     rawDetails(item.context),
     cardMeta(item));
@@ -527,7 +579,7 @@ export async function openUpdateDialog({ device = null, devices = [], refresh = 
   }
 }
 
-export async function workstation(main, { deviceId, refresh, canViewScreenshots = true, canManage = false }) {
+export async function workstation(main, { deviceId, refresh, canViewScreenshots = true, canManage = false, canInvestigate = false }) {
   let device;
   try {
     device = await api(`/fleet/devices/${id(deviceId)}`);
@@ -541,6 +593,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
   let month = startOfMonth(parseDay(selectedDay));
   let selectedCategory = null;
   let viewMode = 'cards';
+  let tableSort = { key: 'time', desc: false };
   let monthActivity = new Map();
   let dayEvents = [];
   let dayLoading = false;
@@ -739,6 +792,70 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
       { symbol: 'arrow', disabled: dayLoadingMore, onclick: () => loadDay(false) }));
   }
 
+  function compareTable(a, b, key) {
+    const values = {
+      time: item => Date.parse(item.occurredAt) || 0,
+      category: item => labelForCategory(item.category),
+      action: item => item.actionLabel || item.action || labelForCategory(item.category),
+      screenshot: item => item.context?.screenshotId ? 1 : 0,
+      details: item => eventTableDetails(item),
+      account: item => item.account || '',
+      session: item => item.session || '',
+    };
+    const left = values[key](a), right = values[key](b);
+    const order = typeof left === 'number' && typeof right === 'number'
+      ? left - right : String(left).localeCompare(String(right), 'ru', { numeric: true });
+    return tableSort.desc ? -order : order;
+  }
+
+  function renderEventTable(canViewScreenshots) {
+    const columns = [
+      ['time', 'Время'], ['category', 'Категория'], ['action', 'Что произошло'], ['screenshot', 'Снимок'],
+      ['details', 'Подробности'], ['account', 'Учётная запись'], ['session', 'Сеанс'],
+    ];
+    const rows = [...dayEvents].sort((a, b) => compareTable(a, b, tableSort.key));
+    const heads = columns.map(([key, label]) => h('th', { scope: 'col', 'aria-sort': tableSort.key === key ? (tableSort.desc ? 'descending' : 'ascending') : null },
+      h('button', { type: 'button', class: 'ws-sort-button', onclick: () => {
+        tableSort = { key, desc: tableSort.key === key ? !tableSort.desc : false };
+        renderFeed();
+      } }, label, h('span', { 'aria-hidden': 'true' }, tableSort.key === key ? (tableSort.desc ? ' ↓' : ' ↑') : ' ↕'))));
+    const body = rows.map(item => {
+      const at = new Date(item.occurredAt);
+      const time = Number.isNaN(at.valueOf()) ? '—' : timeFormat.format(at);
+      const context = item.context || {};
+      let shot = '—';
+      if (item.category === 'screen' && context.screenshotId) {
+        if (canViewScreenshots) {
+          const src = apiPath(`/fleet/devices/${id(device.id)}/screenshots/${id(context.screenshotId)}`);
+          shot = h('button', { type: 'button', class: 'ws-thumb-button', title: 'Открыть снимок экрана',
+            'aria-label': `Открыть снимок экрана за ${time}`,
+            onclick: event => { event.stopPropagation(); openLightbox(item, device); } },
+            h('img', { class: 'ws-thumb', src, alt: '', loading: 'lazy', decoding: 'async' }));
+        } else shot = h('span', { class: 'ws-muted' }, 'Закрыт');
+      }
+      const row = h('tr', { class: 'ws-clickable-row', tabindex: '0',
+        onclick: () => openEventDialog(item, device, canViewScreenshots, canInvestigate),
+        onkeydown: event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            openEventDialog(item, device, canViewScreenshots, canInvestigate);
+          }
+        } }, [
+        h('td', {}, h('time', { datetime: item.occurredAt }, time)),
+        h('td', {}, labelForCategory(item.category)),
+        h('td', {}, h('strong', {}, val(item.actionLabel || item.action || labelForCategory(item.category)))),
+        h('td', {}, shot),
+        h('td', { class: 'ws-details-cell' }, eventTableDetails(item)),
+        h('td', {}, formatAccount(item.account)),
+        h('td', {}, val(item.session)),
+      ]);
+      return row;
+    });
+    return h('div', { class: 'table-scroll ws-telemetry-table' },
+      h('table', {}, h('caption', { class: 'sr-only' }, 'События за день'), h('thead', {}, h('tr', {}, heads)),
+        h('tbody', {}, body)));
+  }
+
   function renderFeed() {
     const total = selectedCategory ? (dayCategoryMap(selectedDay).get(selectedCategory) || 0) : dayTotalMap(selectedDay);
     feed.classList.toggle('is-table', viewMode === 'table');
@@ -760,13 +877,24 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
       return;
     }
     if (viewMode === 'table') {
-      feed.replaceChildren(h('div', { class: 'ws-table-view' }, table('События за день',
-        ['Время', 'Категория', 'Что произошло', 'Подробности', 'Учётная запись', 'Сеанс'],
-        dayEvents.map(eventTable), 'Событий нет.', { sortable: false })));
+      feed.replaceChildren(h('div', { class: 'ws-table-view' }, renderEventTable(canViewScreenshots)));
     } else {
       feed.replaceChildren(...dayEvents.map(item => {
         const card = eventCard(item, device, canViewScreenshots);
         card.dataset.eventId = item.id;
+        card.classList.add('ws-card-clickable');
+        card.tabIndex = 0;
+        card.title = 'Открыть подробности события';
+        card.addEventListener('click', event => {
+          if (event.target.closest('a,button,details,summary,input,select,textarea')) return;
+          openEventDialog(item, device, canViewScreenshots, canInvestigate);
+        });
+        card.addEventListener('keydown', event => {
+          if ((event.key === 'Enter' || event.key === ' ') && event.target === card) {
+            event.preventDefault();
+            openEventDialog(item, device, canViewScreenshots, canInvestigate);
+          }
+        });
         return card;
       }));
     }
@@ -901,7 +1029,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
     dialog.append(h('div', { class: 'ws-dialog-shell' },
       h('header', { class: 'ws-dialog-head' }, h('div', {},
         h('h2', { id: 'ws-info-title' }, 'Сведения о компьютере'),
-        h('p', { class: 'ws-dialog-sub' }, `${device.hostname} · ${device.os} · клиент ${device.version}${device.group ? ` · группа «${device.group}»` : ''}`)), close),
+        h('p', { class: 'ws-dialog-sub' }, `${device.hostname} · ${device.os} · клиент ${device.version} · ${device.group ? `группа «${device.group}»` : 'общая политика (без группы)'}`)), close),
       tabs, overviewPanel, appsPanel, aiPanel));
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
     document.body.append(dialog);
@@ -927,6 +1055,16 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
         ['Установленная память', memoryText(hardware.memoryBytes)],
         ['Снимок оборудования', hardware.collectedAt ? date(hardware.collectedAt) : '—'],
       ]) : h('p', { class: 'ws-empty-note' }, 'Снимок оборудования ещё не поступал. Включите категорию «Оборудование Windows» в политике.');
+      const deviceBlock = listDetails([
+        ['Компьютер', device.hostname], ['Операционная система', device.os || '—'],
+        ['Домен', device.hostDomain || 'Не в домене'],
+        ['IP-адреса', list(device.ipAddresses).join(', ') || '—'],
+        ['Активная учётная запись', device.activeAccount || '—'],
+        ['Группа', device.group || 'Не назначена (общая политика)'],
+        ['Клиент', `${device.version || '—'} · политика v${device.policyVersion ?? 0}`],
+        ['Последний сигнал', device.lastSeen ? date(device.lastSeen) : '—'],
+        ['Зарегистрирован', date(device.registeredAt)],
+      ]);
       const accountsBlock = accounts.length ? h('ul', { class: 'ws-people' }, accounts.slice(0, 12).map(item => {
         const apps = [...item.applications.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => name);
         return h('li', {},
@@ -946,10 +1084,12 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
       })) : h('p', { class: 'ws-empty-note' }, 'Диагностика источников ещё не поступала.');
       overviewContent.replaceChildren(
         h('div', { class: 'ws-info-grid' },
-          h('section', { class: 'ws-info-section' }, h('h3', {}, 'Оборудование'), hardwareBlock),
+          h('section', { class: 'ws-info-section' }, h('h3', {}, 'Устройство и сеть'), deviceBlock),
+          h('section', { class: 'ws-info-section' }, h('h3', {}, 'Оборудование'), hardwareBlock)),
+        h('div', { class: 'ws-info-grid' },
           h('section', { class: 'ws-info-section' }, h('h3', {}, 'Пользователи'),
-            h('p', { class: 'ws-section-note' }, `По наблюдениям за последние 30 дней · ${zone}`), accountsBlock)),
-        h('section', { class: 'ws-info-section' }, h('h3', {}, 'Источники и состояние сбора'), sourcesBlock),
+            h('p', { class: 'ws-section-note' }, `По наблюдениям за последние 30 дней · ${zone}`), accountsBlock),
+          h('section', { class: 'ws-info-section' }, h('h3', {}, 'Источники и состояние сбора'), sourcesBlock)),
         h('div', { class: 'ws-info-links' },
           h('p', { class: 'ws-muted' }, `Снимок ПО: ${inventory?.softwareAt ? date(inventory.softwareAt) : 'ещё не поступал'}${inventory?.softwareCount != null ? ` · приложений: ${number(inventory.softwareCount)}` : ''}.`),
           button('Открыть приложения', { tone: 'quiet', symbol: 'software', onclick: () => { showTab('apps'); tabApps.focus(); } }),
@@ -1077,7 +1217,11 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
       h('div', { class: 'ws-crumb' }, link('Устройства', '#devices', { tone: 'quiet', symbol: 'back' })),
       h('div', { class: 'ws-title-line' }, h('h1', { id: 'ws-hostname', tabindex: '-1' }, device.hostname),
         pill(...status)),
-      h('p', { class: 'ws-hero-sub' }, `${device.os || 'Операционная система не указана'} · ${device.group ? `группа «${device.group}»` : 'без группы'}`),
+      h('p', { class: 'ws-hero-sub' }, `${device.os || 'Операционная система не указана'} · ${device.group ? `группа «${device.group}»` : 'группа не назначена, действует общая политика'}`),
+      h('div', { class: 'ws-identity' },
+        h('span', {}, icon('monitor', 13), device.hostDomain ? `Домен: ${device.hostDomain}` : 'Не в домене'),
+        h('span', {}, icon('sources', 13), `IP: ${list(device.ipAddresses).join(', ') || '—'}`),
+        h('span', {}, icon('users', 13), `Активная запись: ${device.activeAccount || '—'}`)),
       device.error && h('p', { class: 'ws-error-line' }, `Ошибка на станции: ${device.error}`)),
     actionButtons);
   const metrics = h('dl', { class: 'ws-summary-grid' }, summaryCells.map(([label, value, hint]) =>

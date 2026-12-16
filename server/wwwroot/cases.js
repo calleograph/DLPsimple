@@ -43,14 +43,19 @@ export async function cases(main, { key, refresh, session }) {
     else await refresh();
   });
   const create = disclosure('Новое расследование', edit);
+  const counts = Object.entries(statusNames).map(([value, label]) =>
+    `${label}: ${items.filter(item => item.status === value).length}`).join(' · ');
+  main.classList.add('cases-page');
   main.replaceChildren(title('Расследования', 'Хронологии, подтверждающие материалы и отчёты по делам.',
     button('Новое расследование', { tone: 'primary', symbol: 'plus', onclick: () => {
       create.open = true;
       create.querySelector('input').focus();
     } })), create,
-  panel('Дела', table('Расследования', ['Название', 'Статус', 'Критичность', 'Создано'], items.map((item) => [
-    h('a', { class: 'table-link', href: `#cases/${id(item.id)}` }, item.title), caseStatus(item.status), caseSeverity(item.severity), date(item.createdAt),
-  ]), 'Расследований ещё нет. Откройте дело, чтобы собрать его хронологию и материалы.'), h('span', { class: 'count' }, items.length)));
+  panel('Дела', table('Расследования', ['Название', 'Статус', 'Критичность', 'Период', 'Создано'], items.map((item) => [
+    h('a', { class: 'table-link', href: `#cases/${id(item.id)}` }, item.title), caseStatus(item.status), caseSeverity(item.severity),
+    h('span', { class: 'cases-period' }, `${date(item.from)} — ${date(item.to)}`), date(item.createdAt),
+  ]), 'Расследований ещё нет. Откройте дело, чтобы собрать его хронологию и материалы.'),
+  h('span', { class: 'count', title: 'Распределение по статусам' }, `${items.length} · ${counts}`)));
 }
 
 async function caseDetail(main, key, refresh, session) {

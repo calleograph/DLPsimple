@@ -932,3 +932,82 @@ tr[tabindex='0']:focus-visible { outline: 2px solid var(--focus); outline-offset
 }
 .stack > * { min-width: 0; }
 .remote-steps > .panel { min-width: 0; }
+
+
+/* Report center */
+.summary-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.summary-controls .form { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 10px; max-width: none; }
+.summary-controls .form > .form-message { flex-basis: 100%; margin: 0; }
+.summary-controls .form-actions { margin: 0; flex-wrap: wrap; gap: 6px; align-items: end; }
+.summary-dates { grid-template-columns: repeat(2, minmax(128px, 172px)); gap: 8px; }
+.summary-controls .field > label { font-size: .78rem; color: var(--muted); }
+.summary-controls .field :is(input, select) { min-height: 36px; padding: 5px 8px; }
+.summary-controls .form-actions .button { min-height: 36px; padding: 5px 10px; }
+.summary-presets { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.summary-presets .button[aria-pressed='true'] { background: var(--accent-wash); border-color: var(--accent); color: var(--accent); }
+.summary-period-label { margin-left: auto; color: var(--muted); font-size: .84rem; align-self: center; }
+.summary-controls > .subtle { flex-basis: 100%; margin-top: -4px; }
+.summary-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px; border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; background: var(--border); }
+.summary-kpi { background: var(--surface); padding: 10px 12px; display: grid; gap: 2px; min-width: 0; align-content: start; }
+.summary-kpi-label { color: var(--muted); font-size: .78rem; line-height: 1.25; }
+.summary-kpi-value { font-size: 1.45rem; line-height: 1.15; letter-spacing: -.03em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.summary-kpi small { font-size: .7rem; overflow-wrap: anywhere; }
+.summary-report { display: grid; }
+.summary-tabs-bar { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px; border: 1px solid var(--border); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; background: var(--muted-surface); }
+.summary-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+.summary-tab { min-height: 32px; padding: 3px 10px; border-color: transparent; background: transparent; color: var(--muted); font-size: .8rem; }
+.summary-tab[aria-selected='true'] { background: var(--surface); border-color: var(--border); color: var(--accent); }
+.summary-report > .summary-content > .panel { border-top-left-radius: 0; border-top-right-radius: 0; border-top: 0; }
+.summary-note { padding: 8px 12px !important; border-bottom: 1px solid var(--border); }
+.summary-report table th, .summary-report table td { padding: 6px 10px; }
+.summary-report .report-tools { padding: 8px 12px 0; }
+.summary-report .panel-header { min-height: 40px; padding: 6px 12px; }
+.summary-report .disclosure-body { gap: 8px; }
+
+/* Compact investigations and chronology */
+.cases-page .panel-header .count { max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
+.cases-period { font-size: .82rem; color: var(--muted); overflow-wrap: anywhere; }
+.cases-page .table-scroll table { font-size: .88rem; }
+.cases-page .table-scroll th, .cases-page .table-scroll td { padding: 7px 10px; }
+.timeline-view { gap: 12px; padding: 6px 12px 12px; }
+.timeline-events li { grid-template-columns: 76px minmax(0, 1fr); gap: 8px; }
+.timeline-events time { padding-block: 5px; font-size: .8rem; }
+.timeline-content { gap: 4px; padding: 5px 0 9px 12px; }
+.timeline-content::before { top: 12px; }
+.timeline-meta { color: var(--muted); font-size: .8rem; line-height: 1.35; overflow-wrap: anywhere; }
+.timeline-content .disclosure > summary { padding: 2px 0; font-size: .8rem; }
+.chronology-page .table-scroll table { font-size: .86rem; }
+.chronology-page .table-scroll th, .chronology-page .table-scroll td { padding: 6px 9px; }
+.chronology-page .panel-body { padding: 10px 12px; }
+
+@media (max-width: 760px) {
+  .summary-controls .form { width: 100%; }
+  .summary-dates { grid-template-columns: 1fr; width: 100%; }
+  .summary-period-label { margin-left: 0; }
+}
+@media (max-width: 560px) {
+  .summary-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .timeline-events li { grid-template-columns: 1fr; }
+}
+
+
+/* Workstation telemetry table, event dialog and identity */
+.ws-identity { display: flex; flex-wrap: wrap; gap: 3px 12px; color: var(--muted); font-size: .78rem; margin-top: 3px; }
+.ws-identity span { display: inline-flex; align-items: center; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.ws-script { display: grid; gap: 4px; }
+.ws-script-label { font-size: .78rem; color: var(--muted); font-weight: 660; }
+.ws-typed { margin: 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--muted-surface); color: var(--ink); font: .78rem/1.45 ui-monospace, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+.ws-sort-button { display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; font-weight: inherit; text-align: left; }
+.ws-sort-button:hover { color: var(--accent); }
+.ws-thumb-button { display: inline-block; padding: 0; border: 1px solid var(--border); border-radius: 4px; background: var(--muted-surface); overflow: hidden; line-height: 0; }
+.ws-thumb { display: block; width: 64px; height: 36px; object-fit: cover; }
+.ws-clickable-row { cursor: pointer; }
+.ws-clickable-row:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.ws-card-clickable { cursor: pointer; }
+.ws-card-clickable:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ws-details-cell { min-width: 220px; max-width: 460px; overflow-wrap: anywhere; }
+.ws-muted { color: var(--muted); font-size: .78rem; }
+.ws-event-dialog .ws-dialog-body { max-height: calc(100dvh - 150px); }
+.ws-event-dialog .ws-event-shot-button { padding: 0; border: 1px solid var(--border); border-radius: 6px; overflow: hidden; background: var(--muted-surface); max-width: 100%; }
+.ws-event-dialog .ws-event-shot { display: block; max-width: 100%; max-height: 340px; object-fit: contain; }
+.event-detail-dialog .ws-typed { max-height: 280px; }

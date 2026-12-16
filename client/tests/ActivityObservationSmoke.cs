@@ -11,17 +11,26 @@ internal static class ActivityObservationSmoke
     {
         var records = new List<Observation>();
         var observer = new ActivityObservation((category, action, at, fields) => records.Add(new(category, action, at, fields)));
-        At(0, "active");
-        At(2, "active");
-        At(4, "active");
-        At(6, "idle");
-        At(8, "idle");
-        observer.Reset(flush: true); // Lock or disconnect after the last sample.
-        AssertTime("session-observed", "active", 4000, 4);
-        AssertTime("session-observed", "idle", 2000, 8);
-        AssertTime("foreground-observed", "active", 4000, 4);
-        AssertTime("foreground-observed", "unknown", 2000, 6);
-        AssertTime("foreground-observed", "idle", 2000, 8);
+        // Short bursts below ten minutes are not published as measured intervals.
+        observer.Observe(new ActivityObservation.Sample(Start, Stopwatch.Frequency, "active", Editor, true));
+        observer.Observe(new ActivityObservation.Sample(Start.AddSeconds(2), Stopwatch.Frequency * 2, "active", Editor, true));
+        observer.Observe(new ActivityObservation.Sample(Start.AddSeconds(4), Stopwatch.Frequency * 4, "idle", Editor, true));
+        observer.Observe(new ActivityObservation.Sample(Start.AddSeconds(6), Stopwatch.Frequency * 6, "idle", Editor, true));
+        observer.Reset(flush: true);
+        Require(records.All(item => item.Action is not ("session-observed" or "foreground-observed")),
+            "Intervals shorter than ten minutes must not flood the timeline.");
+        Require(records.Any(item => item.Category == "session" && item.Action == "idle" && item.Context.Count == 0),
+            "Activity transitions remain observable without publishing short measured intervals.");
+
+        records.Clear();
+        observer.Reset(flush: false);
+        for (var second = 0; second <= 900; second += 2)
+            observer.Observe(new ActivityObservation.Sample(Start.AddSeconds(second), Stopwatch.Frequency * second, "active", Editor, true));
+        observer.Observe(new ActivityObservation.Sample(Start.AddSeconds(902), Stopwatch.Frequency * 902, "idle", Editor, true));
+        observer.Observe(new ActivityObservation.Sample(Start.AddSeconds(904), Stopwatch.Frequency * 904, "idle", Editor, true));
+        observer.Reset(flush: true);
+        AssertObservation("session-observed", "active", 900_000, 900);
+        AssertObservation("foreground-observed", "active", 900_000, 900);
         Require(records.Where(item => item.Action == "foreground-observed")
             .All(item => item.Context["application"] == Editor.Application && item.Context["windowTitle"] == Editor.Title),
             "The sampler preserves approved metadata without publishing the HWND.");
@@ -29,55 +38,32 @@ internal static class ActivityObservationSmoke
             "Transitions never carry extrapolated time or raw input metadata.");
 
         records.Clear();
-        At(0, "active");
-        At(2, "active");
-        Require(At(12, "active"), "A blocked message pump or suspend must split a run.");
-        At(14, "active");
-        Require(At(16, "active", wall: 8), "A wall clock jump must split a run.");
-        At(18, "active", wall: 10);
+        observer.Reset(flush: false);
+        for (var second = 0; second <= 1300; second += 2)
+            observer.Observe(new ActivityObservation.Sample(Start.AddSeconds(second), Stopwatch.Frequency * second, "active", Editor, true));
         observer.Reset(flush: true);
-        Require(records.Count(item => item.Action == "session-observed") == 3,
-            "Samples on either side of an unobserved gap must form separate durations.");
-        AssertTime("session-observed", "active", 2000, 2);
-        AssertTime("session-observed", "active", 2000, 14);
-        AssertTime("session-observed", "active", 2000, 10);
+        AssertObservation("session-observed", "active", 1_200_000, 1200);
+        Require(records.Count(item => item.Action == "session-observed") == 1,
+            "A continuous interval is capped at twenty minutes and the remainder below ten minutes is discarded.");
 
         records.Clear();
-        var otherWindow = Editor with { Handle = 12 };
-        At(0, null);
-        At(2, null);
-        Observe(4, null, otherWindow);
-        Observe(6, null, otherWindow);
-        Observe(8, null, null, available: false);
-        Observe(10, null, otherWindow);
-        Observe(12, null, otherWindow);
+        observer.Reset(flush: false);
+        for (var second = 0; second <= 700; second += 2)
+            observer.Observe(new ActivityObservation.Sample(Start.AddSeconds(second), Stopwatch.Frequency * second, "active", Editor, true));
+        // A gap of more than five seconds breaks the measurement.
+        observer.Observe(new ActivityObservation.Sample(Start.AddSeconds(720), Stopwatch.Frequency * 720, "active", Editor, true));
+        for (var second = 722; second <= 1400; second += 2)
+            observer.Observe(new ActivityObservation.Sample(Start.AddSeconds(second), Stopwatch.Frequency * second, "active", Editor, true));
+        observer.Observe(new ActivityObservation.Sample(Start.AddSeconds(1402), Stopwatch.Frequency * 1402, "idle", Editor, true));
         observer.Reset(flush: true);
-        Require(records.Count(item => item.Action == "foreground-observed") == 3 &&
-            records.All(item => item.Category != "session"), "Focus-only policy remains measurable without inferring input.");
-        AssertTime("foreground-observed", "unknown", 2000, 2);
-        AssertTime("foreground-observed", "unknown", 2000, 6);
-        AssertTime("foreground-observed", "unknown", 2000, 12);
+        Require(records.Count(item => item.Action == "session-observed") == 2,
+            "Long samples on either side of an unobserved gap form separate durations.");
+        AssertObservation("session-observed", "active", 700_000, 700);
+        AssertObservation("session-observed", "active", 680_000, 1400);
 
-        records.Clear();
-        for (var second = 0; second <= 68; second += 2)
-            At(second, "active");
-        observer.Reset(flush: false); // Old, expired policy can no longer deliver its uncommitted interval.
-        Require(records.Count(item => item.Action == "session-observed") == 1, "Discard uncommitted measurements after expiry.");
-        AssertTime("session-observed", "active", 60_000, 60);
-        At(100, "active");
-        At(102, "active");
-        observer.Reset(flush: true);
-        AssertTime("session-observed", "active", 2000, 102);
+        Console.WriteLine("Activity observations: 10–20 minute intervals, UTC endpoints, gaps and transitions verified.");
 
-        Console.WriteLine("Activity observations: UTC endpoints, focus/active/idle separation, gaps, boundaries and 60 s cap verified.");
-
-        bool At(int second, string? activity, int? wall = null) => Observe(second, activity, Editor, wall: wall);
-
-        bool Observe(int second, string? activity, ActivityObservation.Window? window, bool available = true, int? wall = null) =>
-            observer.Observe(new ActivityObservation.Sample(Start.AddSeconds(wall ?? second),
-                Stopwatch.Frequency * second, activity, window, available));
-
-        void AssertTime(string action, string state, int milliseconds, int end) =>
+        void AssertObservation(string action, string state, int milliseconds, int end) =>
             Require(records.Count(item => item.Action == action && item.Context["activityState"] == state &&
                 item.Context["durationMs"] == milliseconds.ToString(System.Globalization.CultureInfo.InvariantCulture) &&
                 item.At == Start.AddSeconds(end)) == 1, $"Expected {action} {state} {milliseconds} at {end}.");

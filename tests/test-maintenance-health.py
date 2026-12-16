@@ -66,6 +66,28 @@ class MaintenanceHealth(unittest.TestCase):
         script_text = script.read_text()
         self.assertIn('"scheduledAt", "actor"', script_text)
 
+    def test_uninstall_job_select_and_report(self):
+        import base64
+        job = "00000000-0000-0000-0000-000000000002"
+        request = {"id": job, "operation": "uninstall_windows", "createdAt": "2026-12-16T10:00:00+00:00",
+                   "releaseId": None, "scheduledAt": None, "actor": "admin"}
+        encoded = base64.b64encode(json.dumps(request).encode()).decode()
+        selected = subprocess.run([sys.executable, str(script), "select"],
+                                  input=f"{job}\tnew\t{encoded}\t\n", capture_output=True, text=True, check=True)
+        self.assertEqual(selected.stdout.split(), [job, "new", "uninstall_windows", "-", "no", "-"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            events = root / f"{job}.stages"
+            events.write_text("2026-12-16T10:00:00Z\tinstalling\n2026-12-16T10:00:05Z\tcompleted\n")
+            (root / f"{job}.log").write_text("TARGET PC-02: агент удалён\nКомпьютеров обработано: 1, удалено: 1\n")
+            result = subprocess.run([sys.executable, str(script), "report", job, "uninstall_windows",
+                                     "succeeded", "2026-12-16T10:00:00Z", "", str(events), ""],
+                                    capture_output=True, text=True, check=True)
+            report = json.loads(result.stdout)
+            messages = [entry["message"] for entry in report["log"]]
+            self.assertIn("TARGET PC-02: агент удалён", messages)
+            self.assertIn("Компьютеров обработано: 1, удалено: 1", messages)
+
 
 if __name__ == "__main__":
     unittest.main()

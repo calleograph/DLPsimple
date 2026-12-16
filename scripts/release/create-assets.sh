@@ -38,6 +38,9 @@ chmod 0755 "$out/install-release.sh"
     if [[ -f DLPsimple-Agent-win-x64.msi ]]; then
         files+=(DLPsimple-Agent-win-x64.msi)
     fi
+    if [[ -f DLPsimple-InstallerTool-win-x64.exe ]]; then
+        files+=(DLPsimple-InstallerTool-win-x64.exe)
+    fi
     if [[ -f dlpsimple-test-signer.cer ]]; then
         files+=(dlpsimple-test-signer.cer)
     fi

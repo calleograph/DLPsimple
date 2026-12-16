@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
@@ -105,13 +106,14 @@ internal static partial class Devices
                     AND ($4='' OR state=$4 OR ($4='active' AND NOT revoked)) AND ($5='' OR version=$5)
             ), limited AS (
                 SELECT {sortKey} AS sort_key, hostname, version, id, os, registered_at, last_seen, policy_version,
-                    queue_depth, error, source_status, state, revoked, group_name
+                    queue_depth, error, source_status, state, revoked, group_name, host_domain, ip_addresses, active_account
                 FROM filtered ORDER BY {ordering} OFFSET $6 LIMIT $7
             ), directory AS (
                 SELECT l.*, jsonb_build_object('id',l.id,'hostname',l.hostname,'os',l.os,'version',l.version,
                     'registeredAt',l.registered_at,'lastSeen',l.last_seen,'policyVersion',l.policy_version,
                     'queueDepth',l.queue_depth,'error',l.error,'sourceStatus',l.source_status,'status',l.state,
                     'revoked',l.revoked,'group',l.group_name,
+                    'hostDomain',l.host_domain,'ipAddresses',l.ip_addresses,'activeAccount',l.active_account,
                     'updateKeyIssued',EXISTS(SELECT 1 FROM windows_deployment_keys k WHERE k.device_id=l.id),
                     'screenshotCount',coalesce(st.cnt,0),'screenshotBytes',coalesce(st.bytes,0),
                     'caseScreenshotCount',coalesce(st.in_cases,0),'eventCount',coalesce(ev.cnt,0)) entry
@@ -142,6 +144,7 @@ internal static partial class Devices
                 'registeredAt',registered_at,'lastSeen',last_seen,'policyVersion',policy_version,
                 'queueDepth',queue_depth,'error',error,'sourceStatus',source_status,'status',state,
                 'revoked',revoked,'group',group_name,'sourceKind',source_kind,
+                'hostDomain',host_domain,'ipAddresses',ip_addresses,'activeAccount',active_account,
                 'updateKeyIssued',EXISTS(SELECT 1 FROM windows_deployment_keys k WHERE k.device_id=devices.id),
                 'screenshotCount',(SELECT count(*) FROM screenshots s JOIN events se ON se.id=s.id WHERE se.device_id=devices.id),
                 'screenshotBytes',(SELECT coalesce(sum(s.size),0) FROM screenshots s JOIN events se ON se.id=s.id WHERE se.device_id=devices.id),
@@ -406,13 +409,23 @@ internal static partial class Devices
                 x.Name.Length > 64 || x.Value.ValueKind != JsonValueKind.String ||
                 x.Value.GetString()!.Length > 240)))
             throw new RequestError("Недопустимый формат состояния источников.");
+        var hostDomain = Store.Require(input.HostDomain, "Домен", 253, 0);
+        var activeAccount = Store.Require(input.ActiveAccount, "Активная учётная запись", 160, 0);
+        if (input.IpAddresses is { Length: > 16 } || input.IpAddresses?.Any(value =>
+            value is not { Length: > 0 and <= 64 } || !IPAddress.TryParse(value, out _)) == true)
+            throw new RequestError("Некорректный список IP-адресов устройства.");
+        var ipJson = input.IpAddresses is null ? null :
+            JsonSerializer.Serialize(input.IpAddresses.Distinct(StringComparer.Ordinal).Take(8).ToArray(), JsonSerializerOptions.Web);
         await using var db = await store.Open();
         var id = await Authenticate(db, http);
         var updated = await Store.Execute(db, """
             UPDATE devices SET version=$2,policy_version=$3,queue_depth=$4,error=$5,source_status=$6::jsonb,
+              host_domain=COALESCE(NULLIF($7,''),host_domain),
+              ip_addresses=COALESCE(NULLIF($8::jsonb,'[]'::jsonb),ip_addresses),
+              active_account=COALESCE(NULLIF($9,''),active_account),
               last_seen=now(),last_heartbeat_at=now() WHERE id=$1 AND NOT revoked
             """, id, version, input.PolicyVersion, input.QueueDepth, error,
-            state.ValueKind == JsonValueKind.Object ? state.GetRawText() : "{}");
+            state.ValueKind == JsonValueKind.Object ? state.GetRawText() : "{}", hostDomain, ipJson, activeAccount);
         return updated == 1 ? Results.NoContent() : Results.Unauthorized();
     }
 
@@ -495,7 +508,8 @@ internal static partial class Devices
                 entry.Source == "windows-keyboard" && entry.Action == "keys-recorded";
             var browser = sourceKind == "browser";
             var request = browser && entry.Source == "managed-browser" && entry.Action == "request-completed";
-            var fields = ReadContext(entry.Context, contentFields, keyboard, browser, request);
+            var scriptAllowed = sourceKind == "windows" && category == "powershell";
+            var fields = ReadContext(entry.Context, contentFields, keyboard, browser, request, scriptAllowed);
             var app = fields.GetValueOrDefault("application") ?? fields.GetValueOrDefault("processName");
             if (category is "application" or "process" && (app is null || (!allApps && !apps.Contains(app))))
             {
@@ -613,6 +627,7 @@ internal static partial class Devices
                     continue;
                 }
                 fields.Remove("commandName");
+                fields.Remove("scriptText");
                 fields.Remove("runspaceId");
                 fields.Remove("targetSid");
                 fields.Remove("wtsSessionId");
@@ -800,6 +815,17 @@ internal static partial class Devices
             return true;
         }
         fields.Remove("commandName");
+        if (category == "powershell" && action == "script-block-processed")
+        {
+            if (eventId != "4104" || source is not ("windows-powershell" or "powershell-7"))
+                return false;
+            if (fields.TryGetValue("scriptText", out var scriptText) &&
+                (scriptText.Length is 0 or > 4096 || scriptText.Any(ch => char.IsControl(ch) && ch is not ('\n' or '\r' or '\t'))))
+                return false;
+            Keep(fields, ["eventId", "recordId", "scriptBlockId", "messageNumber", "messageTotal", "scriptText"]);
+            return true;
+        }
+        fields.Remove("scriptText");
         if (category == "powershell" && (eventId is "4105" or "4106" ||
             action is "script-invocation-started" or "script-invocation-ended"))
         {
@@ -879,7 +905,7 @@ internal static partial class Devices
     }
 
     private static Dictionary<string, string> ReadContext(JsonElement context, HashSet<string> contentFields,
-        bool keyboard, bool browser, bool request)
+        bool keyboard, bool browser, bool request, bool scriptAllowed)
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         if (context.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
@@ -891,6 +917,14 @@ internal static partial class Devices
             if (browser && item.Name is not ("pageUrl" or "requestUrl" or "requestStatus" or "requestType" or
                 "requestMethod" or "requestError"))
                 continue;
+            if (item.Name == "scriptText")
+            {
+                if (scriptAllowed && item.Value.ValueKind == JsonValueKind.String &&
+                    item.Value.GetString() is { Length: > 0 and <= 4096 } scriptValue &&
+                    !scriptValue.Any(character => char.IsControl(character) && character is not ('\n' or '\r' or '\t')))
+                    values[item.Name] = scriptValue;
+                continue;
+            }
             if (item.Name == "keyboardText")
             {
                 if (keyboard && item.Value.ValueKind == JsonValueKind.String &&
@@ -1025,7 +1059,7 @@ internal static partial class Devices
     internal sealed record KitInput(string? Package, int? Minutes, string? Group);
     internal sealed record EnrollInput(string? Token, string? Hostname, string? Os, string? Version);
     internal sealed record HeartbeatInput(string? Version, int PolicyVersion, int QueueDepth, string? Error,
-        JsonElement SourceStatus);
+        JsonElement SourceStatus, string? HostDomain = null, string[]? IpAddresses = null, string? ActiveAccount = null);
     internal sealed record Batch(EventInput?[]? Events);
     internal sealed record EventInput(Guid Id, DateTimeOffset OccurredAt, string? Category, string? Source,
         string? Account, string? Session, string? Action, string? Result, JsonElement Context);

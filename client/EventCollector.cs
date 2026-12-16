@@ -229,7 +229,7 @@ internal sealed class EventCollector(Storage storage, string account)
             4728 or 4729 or 4732 or 4733 or 4756 or 4757 => ["SubjectLogonId", "TargetSid", "MemberSid"],
             1102 => ["SubjectLogonId"],
             4103 => ["ContextInfo"],
-            4104 => ["ScriptBlockId", "MessageNumber", "MessageTotal"],
+            4104 => ["ScriptBlockId", "MessageNumber", "MessageTotal", "ScriptBlockText"],
             4105 or 4106 => ["ScriptBlockId", "RunspaceId"],
             6416 => ["ClassId", "DeviceId"],
             _ => []

@@ -22,7 +22,7 @@ internal static class Workstations
             fields.TryGetValue("activityState", out var state) &&
             (state is "active" or "idle" || foreground && state == "unknown") &&
             int.TryParse(fields.GetValueOrDefault("durationMs"), NumberStyles.None, CultureInfo.InvariantCulture, out duration) &&
-            duration is >= 1 and <= 60_000 &&
+            duration is >= 1 and <= 1_200_000 &&
             (!foreground || fields.ContainsKey("application")) &&
             fields.Keys.All(field => field is "durationMs" or "activityState" ||
                 foreground && field is "application" or "windowTitle");

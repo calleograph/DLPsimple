@@ -95,12 +95,16 @@ try {
     foreach ($name in 'DLPsimple.Client.exe', 'DLPsimple.Client.dll', 'DLPsimple.Client.Core.dll') {
         Sign-PackageFile (Join-Path 'client/artifacts/win-x64' $name)
     }
+    $tool = 'client/artifacts/tool/DLPsimple.InstallerTool.exe'
+    if (!(Test-Path -LiteralPath $tool -PathType Leaf)) { throw 'Не найден файл утилиты удалённой установки.' }
     if ($TestOnly) { Write-Output 'Test Authenticode: building the installer.' }
     $version = (Get-Content VERSION -Raw).Trim()
     & $env:DLP_ISCC "/DAppBuildVersion=$version" client/installer/DLPsimple.iss
     if ($LASTEXITCODE -ne 0) { throw 'Сборка подписанного пакета завершилась ошибкой.' }
     $installer = 'client/artifacts/installer/DLPsimple-Setup-win-x64.exe'
     Sign-PackageFile $installer
+    Copy-Item -LiteralPath $tool -Destination 'client/artifacts/installer/DLPsimple-InstallerTool-win-x64.exe' -Force
+    Sign-PackageFile 'client/artifacts/installer/DLPsimple-InstallerTool-win-x64.exe'
     $msi = 'client/artifacts/installer/DLPsimple-Agent-win-x64.msi'
     if (!$env:DLP_WIX) { throw 'Не задан каталог WiX (DLP_WIX).' }
     ./scripts/release/build-msi.ps1 -PublishDir client/artifacts/win-x64 -Output $msi -Version $version -WixDir $env:DLP_WIX
@@ -110,6 +114,7 @@ try {
     ./scripts/release/test-installer.ps1 $installer -ExpectedSigner $thumbprint
     if ($LASTEXITCODE -ne 0) { throw 'Проверка EXE завершилась ошибкой.' }
     ./scripts/release/test-msi.ps1 $msi -ExpectedSigner $thumbprint
+    ./scripts/release/test-installer-tool.ps1 client/artifacts/installer/DLPsimple-InstallerTool-win-x64.exe -ExpectedSigner $thumbprint
 }
 finally {
     $cleanupFailed = $false

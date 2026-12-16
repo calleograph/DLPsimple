@@ -3,6 +3,7 @@ using System.Text;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using DLPsimple.Client;
+using DLPsimple.InstallerTool;
 
 if (args is ["--windows-file-audit", var directory, var since])
 {
@@ -33,6 +34,16 @@ if (args is ["--windows-rollout", var installer, var sha256, var signer])
 }
 
 await ConnectionHealthSmoke.VerifyAsync();
+var installerNames = TargetParser.ParseNames("PC-01, pc-02; PC-01\n192.168.1.5");
+Require(installerNames.SequenceEqual(["PC-01", "pc-02", "192.168.1.5"]), "installer tool target parsing failed");
+Require(TargetParser.Expand("192.168.1.10-192.168.1.12").SequenceEqual(["192.168.1.10", "192.168.1.11", "192.168.1.12"]),
+    "installer tool IPv4 range expansion failed");
+Require(TargetParser.Expand("192.168.1.0/30").Count == 4 && TargetParser.Expand("10.0.0.7/32").SequenceEqual(["10.0.0.7"]),
+    "installer tool CIDR expansion failed");
+var rejectedInstallerRange = false;
+try { _ = TargetParser.Expand("192.168.1.5-192.168.1.4"); }
+catch (ArgumentException) { rejectedInstallerRange = true; }
+Require(rejectedInstallerRange, "installer tool accepted a reversed IPv4 range");
 
 var timestamp = new DateTime(2026, 12, 7, 9, 0, 0, DateTimeKind.Utc);
 ActivityObservationSmoke.Verify();
@@ -226,7 +237,9 @@ var powershell = new Dictionary<string, string?>
 };
 var script = WindowsEvents.Convert(deviceId, "PowerShellCore/Operational", "PowerShellCore", 4104, 54, timestamp, powershell, policy);
 Require(script is { Account: "S-1-5-21-1-2-3-1000", Source: "powershell-7", Action: "script-block-processed" } &&
-    script.Context.Count == 5 && !JsonSerializer.Serialize(script, options).Contains(secret), "PowerShell payload was unsafe");
+    script.Context.Count == 6 && script.Context["scriptText"] == secret &&
+    !script.Context.ContainsKey("Message") && !script.Context.ContainsKey("Path") &&
+    script.Context["messageTotal"] == "2", "PowerShell payload keeps bounded script text without unrelated fields");
 const string runspace = "1b8674f7-1c05-4d58-9183-45dd23c159c0";
 var moduleContext = $"Host Application = {secret}\r\nRunspace ID = {runspace}\r\nPipeline ID = 9\r\nCommand Name = Set-LocalGroup\r\nCommand Type = Cmdlet\r\n";
 powershell["ContextInfo"] = moduleContext;

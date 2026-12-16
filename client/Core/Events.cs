@@ -238,6 +238,13 @@ public static class WindowsEvents
                     context["scriptBlockId"] = processedBlock.ToString("D");
                 IncludeNumber(context, "messageNumber", Read("MessageNumber"));
                 IncludeNumber(context, "messageTotal", Read("MessageTotal"));
+                if (Read("ScriptBlockText") is { Length: > 0 } scriptText)
+                {
+                    var clean = new string(scriptText.Where(character => !char.IsControl(character) ||
+                        character is '\n' or '\r' or '\t').ToArray()).Trim();
+                    if (clean.Length > 0)
+                        context["scriptText"] = clean.Length > 4096 ? clean[..4093] + "..." : clean;
+                }
             }
             else
             {

@@ -169,7 +169,7 @@ internal static class Reports
             "windows-event-forwarding" when item.Origin == "wef" =>
                 ["eventId", "recordId", "logonType", "groupSid", "memberSid", "directoryAttribute", "objectId", "operationId", "protocol"],
             "windows-powershell" or "powershell-7" when item.Category == "powershell" =>
-                new[] { "eventId", "recordId", "runspaceId", "scriptBlockId", "commandName" },
+                new[] { "eventId", "recordId", "runspaceId", "scriptBlockId", "commandName", "scriptText" },
             "windows-session" when item.Action is "session-observed" or "foreground-observed" =>
                 new[] { "application", "activityState", "durationMs" },
             "windows-file-audit" when item.Origin == "windows-file-audit" =>
