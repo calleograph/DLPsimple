@@ -190,7 +190,12 @@ try {
     }
 }
 catch {
-    Write-AutoUpdateLog ('failed: ' + $_.Exception.GetType().Name)
+    $failure = $_.Exception
+    while ($failure.InnerException) { $failure = $failure.InnerException }
+    $detail = "$($failure.GetType().Name): $($failure.Message)"
+    $detail = ($detail -replace '[\r\n\t]+', ' ')
+    if ($detail.Length -gt 240) { $detail = $detail.Substring(0, 240) }
+    Write-AutoUpdateLog ('failed: ' + $detail)
 }
 finally {
     if ($script:stopped) {
