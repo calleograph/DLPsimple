@@ -26,6 +26,20 @@ function Invoke-Icacls([string]$Path, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "icacls failed for $Path with code $LASTEXITCODE" }
 }
 
+function Test-Protected([string]$Path) {
+    try { return [bool](Get-Acl -LiteralPath $Path).AreAccessRulesProtected } catch { return $false }
+}
+
+function Protect-DataDirectory {
+    Invoke-Icacls $data @('/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F',
+        '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '/grant:r', '*S-1-5-32-545:(OI)(CI)RX')
+}
+
+function Protect-ConfigFile {
+    Invoke-Icacls $config @('/inheritance:r', '/grant:r', '*S-1-5-18:F',
+        '/grant:r', '*S-1-5-32-544:F', '/grant:r', '*S-1-5-32-545:R')
+}
+
 try {
     Write-ActionLog "mode=$Mode"
     if ($Mode -eq 'uninstall') {
@@ -39,11 +53,16 @@ try {
 
     if (!(Test-Path -LiteralPath $data -PathType Container)) {
         New-Item -ItemType Directory -Path $data -Force | Out-Null
-        Invoke-Icacls $data @('/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F',
-            '/grant:r', '*S-1-5-32-544:(OI)(CI)F', '/grant:r', '*S-1-5-32-545:(OI)(CI)RX')
+        Protect-DataDirectory
+    }
+    elseif (!(Test-Protected $data)) {
+        Protect-DataDirectory
     }
     if (!(Test-Path -LiteralPath $shared -PathType Container)) {
         New-Item -ItemType Directory -Path $shared -Force | Out-Null
+        Invoke-Icacls $shared @('/grant:r', '*S-1-5-32-545:(OI)(CI)M')
+    }
+    else {
         Invoke-Icacls $shared @('/grant:r', '*S-1-5-32-545:(OI)(CI)M')
     }
 
@@ -63,8 +82,10 @@ try {
         else {
             Copy-Item -LiteralPath $template -Destination $config -Force
         }
-        Invoke-Icacls $config @('/inheritance:r', '/grant:r', '*S-1-5-18:F',
-            '/grant:r', '*S-1-5-32-544:F', '/grant:r', '*S-1-5-32-545:R')
+        Protect-ConfigFile
+    }
+    elseif (!(Test-Protected $config)) {
+        Protect-ConfigFile
     }
 
     if (!(Test-Path -LiteralPath $autoUpdate -PathType Leaf)) {

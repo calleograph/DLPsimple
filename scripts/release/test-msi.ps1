@@ -52,6 +52,10 @@ try {
     if ((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -ne $existingHash) {
         throw 'MSI изменил существующую конфигурацию.'
     }
+    if (!(Get-Acl -LiteralPath $configDir).AreAccessRulesProtected -or
+        !(Get-Acl -LiteralPath $config).AreAccessRulesProtected) {
+        throw 'MSI не защитил ACL каталога и файла конфигурации.'
+    }
     if (!(Test-Path -LiteralPath (Join-Path $program 'AutoUpdateClient.ps1') -PathType Leaf)) {
         throw 'MSI не установил скрипт автообновления.'
     }
