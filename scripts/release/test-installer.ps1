@@ -64,7 +64,7 @@ try {
         $registrationPath = Join-Path $configDir 'shared\registration'
         $fixtureCode = @'
 Add-Type -AssemblyName System.Security
-$shared = Join-Path $env:CommonApplicationData 'DLPsimple\shared'
+$shared = Join-Path $env:ProgramData 'DLPsimple\shared'
 New-Item -ItemType Directory -Force -Path $shared | Out-Null
 $json = '{"credentials":{"deviceId":"00000000-0000-0000-0000-000000000000","deviceToken":"' + ('a' * 64) + '"},"origin":"https://127.0.0.1:1/"}'
 $bytes = [Security.Cryptography.ProtectedData]::Protect(
