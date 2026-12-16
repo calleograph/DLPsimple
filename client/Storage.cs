@@ -6,6 +6,7 @@ using System.Text.Json;
 namespace DLPsimple.Client;
 
 internal sealed record Enrollment(Guid DeviceId, string DeviceToken);
+internal sealed record RegisteredClient(Enrollment Credentials, Uri Origin);
 internal sealed record ScreenCapture(Guid Id, DateTime OccurredAt, string Account, byte[] Image);
 
 [SupportedOSPlatform("windows")]

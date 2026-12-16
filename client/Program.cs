@@ -51,7 +51,6 @@ internal static class Program
     }
 }
 
-internal sealed record RegisteredClient(Enrollment Credentials, Uri Origin);
 internal sealed record CachedPolicy(Guid DeviceId, ClientPolicy Policy, DateTime Since, DateTime ReceivedAt);
 
 internal sealed class AgentContext : ApplicationContext
@@ -101,7 +100,13 @@ internal sealed class AgentContext : ApplicationContext
         this.storage = storage;
         this.enrollmentFile = enrollmentFile;
         this.account = account;
-        registeredClient = storage.ReadState<RegisteredClient>("registration");
+        registeredClient = MachineRegistration.Read();
+        if (registeredClient is null)
+        {
+            registeredClient = storage.ReadState<RegisteredClient>("registration");
+            if (registeredClient is not null)
+                _ = MachineRegistration.TryWrite(registeredClient);
+        }
         configuredOrigin = registeredClient?.Origin;
         cachedPolicy = storage.ReadState<CachedPolicy>("policy");
         collector = new EventCollector(storage, account);
@@ -459,6 +464,7 @@ internal sealed class AgentContext : ApplicationContext
             return;
 
         storage.WriteState("registration", registration);
+        _ = MachineRegistration.TryWrite(registration);
         registeredClient = registration;
         pendingRegistration = null;
         enrollmentFault = null;

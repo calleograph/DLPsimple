@@ -5,7 +5,7 @@
   #define InstallerDir "..\artifacts\installer"
 #endif
 #ifndef AppBuildVersion
-  #define AppBuildVersion "0.10.1"
+  #define AppBuildVersion "0.10.2"
 #endif
 
 [Setup]
@@ -36,6 +36,9 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "client.example.json"; DestDir: "{commonappdata}\DLPsimple"; DestName: "client.json"; Flags: onlyifdoesntexist uninsneveruninstall
+
+[Dirs]
+Name: "{commonappdata}\DLPsimple\shared"; Permissions: users-modify; Flags: uninsneveruninstall
 
 [Registry]
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DLPsimple"; ValueData: """{app}\DLPsimple.Client.exe"""; Flags: uninsdeletevalue

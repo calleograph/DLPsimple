@@ -36,8 +36,9 @@ internal static class TransportSmoke
         var savedConfig = File.ReadAllBytes(config);
         var initialConfig = ClientConfiguration.Read(config);
         var expectedOrigin = new Uri(auditProcess ? "https://dlp-ci.example.invalid/" : "https://dlp.example.invalid/");
-        if (Directory.Exists(profile) || initialConfig != new ClientConfiguration(expectedOrigin, !auditProcess, false))
-            throw new InvalidOperationException("The smoke needs a clean runner profile and the installer smoke configuration.");
+        if (Directory.Exists(profile) || initialConfig != new ClientConfiguration(expectedOrigin, !auditProcess, false) ||
+            MachineRegistration.Read() is not null)
+            throw new InvalidOperationException("The smoke needs a clean runner profile, machine registration and the installer smoke configuration.");
 
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
         var deviceToken = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
@@ -209,6 +210,10 @@ internal static class TransportSmoke
                     !File.Exists(Path.Combine(profile, "registration")) ||
                     File.Exists(Path.Combine(profile, "enroll.token")) || File.Exists(Path.Combine(profile, "enroll.pending")))
                     throw new InvalidOperationException($"The installed client did not complete enrollment and heartbeat. {Status(profile, running)}");
+                var machineRegistration = MachineRegistration.Read();
+                if (machineRegistration is null || machineRegistration.Credentials.DeviceId != deviceId ||
+                    machineRegistration.Credentials.DeviceToken != deviceToken || machineRegistration.Origin != origin)
+                    throw new InvalidOperationException("The installed client did not publish the machine-wide registration for other user profiles.");
 
                 if (auditProcess)
                 {
@@ -263,6 +268,8 @@ internal static class TransportSmoke
             root.Remove(publicRootCertificate);
             if (changedConfig)
                 File.WriteAllBytes(config, savedConfig);
+            try { if (File.Exists(MachineRegistration.Path)) File.Delete(MachineRegistration.Path); }
+            catch (IOException) { }
             await DeleteProfileAsync(profile);
         }
 
