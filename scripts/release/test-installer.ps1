@@ -80,6 +80,32 @@ try {
     if ((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -ne $fixtureHash) {
         throw 'Удаление изменило административную конфигурацию.'
     }
+
+    $kit = Join-Path $env:TEMP ('dlp-kit-' + [guid]::NewGuid().ToString('N'))
+    $kitConfig = '{"serverUrl":"https://dlp-kit.example.invalid/","managedUi":true,"hidden":false}'
+    $kitToken = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    New-Item -ItemType Directory -Path $kit | Out-Null
+    try {
+        Copy-Item -LiteralPath $installer -Destination (Join-Path $kit 'DLPsimple-Setup-win-x64.exe')
+        [IO.File]::WriteAllText((Join-Path $kit 'client.json'), $kitConfig, [Text.UTF8Encoding]::new($false))
+        [IO.File]::WriteAllText((Join-Path $kit 'enroll.token'), $kitToken, [Text.Encoding]::ASCII)
+        $result = Start-Process -FilePath (Join-Path $kit 'DLPsimple-Setup-win-x64.exe') -ArgumentList $arguments -Wait -PassThru
+        if (($result.ExitCode -ne 0) -or ((Get-Content -LiteralPath $config -Raw).Trim() -ne $kitConfig)) {
+            throw 'Установщик не применил client.json из комплекта.'
+        }
+        $tokenPath = Join-Path $env:LOCALAPPDATA 'DLPsimple\enroll.token'
+        if (!(Test-Path -LiteralPath $tokenPath) -or ((Get-Content -LiteralPath $tokenPath -Raw) -ne $kitToken)) {
+            throw 'Установщик не применил enroll.token из комплекта.'
+        }
+        $uninstaller = Get-ChildItem -LiteralPath $program -Filter 'unins*.exe' -File | Select-Object -First 1
+        $result = Start-Process -FilePath $uninstaller.FullName -ArgumentList $arguments -Wait -PassThru
+        if ($result.ExitCode -ne 0) { throw 'Удаление после комплекта завершилось ошибкой.' }
+        Write-Output 'Комплект установки: client.json и enroll.token применены автоматически.'
+    }
+    finally {
+        Remove-Item -LiteralPath $kit -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'DLPsimple') -Recurse -Force -ErrorAction SilentlyContinue
+    }
     Write-Output 'Установка, обновление, сохранение конфигурации и удаление проверены.'
 }
 finally {

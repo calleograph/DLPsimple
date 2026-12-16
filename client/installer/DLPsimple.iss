@@ -58,6 +58,79 @@ function CreateProtectedDirectory(Path: String; var Security: TDirectorySecurity
 function ReleaseDescriptor(Descriptor: Cardinal): Cardinal;
   external 'LocalFree@kernel32.dll stdcall setuponly';
 
+function ApplyDeploymentFiles(): Boolean;
+var
+  SourceDir, ConfigSource, TokenSource, ConfigDest, TokenDir, TokenDest, Data, Params: String;
+  Attributes: Cardinal;
+  ResultCode: Integer;
+begin
+  Result := True;
+  SourceDir := ExpandConstant('{src}');
+  ConfigDest := ExpandConstant('{commonappdata}\DLPsimple\client.json');
+  ConfigSource := AddBackslash(SourceDir) + 'client.json';
+  Attributes := ReadAttributes(ConfigSource);
+  if (Attributes <> $FFFFFFFF) and ((Attributes and ($10 or $400)) = 0) then
+  begin
+    if LoadStringFromFile(ConfigSource, Data) and (Length(Data) > 2) and (Length(Data) <= 65536) and (Data[1] = '{') then
+    begin
+      if not SaveStringToFile(ConfigDest, Data, False) then
+      begin
+        Log('DLPsimple: не удалось применить client.json из комплекта.');
+        Result := False;
+      end;
+    end
+    else
+    begin
+      Log('DLPsimple: пропущен некорректный client.json из комплекта.');
+      Result := False;
+    end;
+  end;
+
+  TokenSource := AddBackslash(SourceDir) + 'enroll.token';
+  Attributes := ReadAttributes(TokenSource);
+  if (Attributes <> $FFFFFFFF) and ((Attributes and ($10 or $400)) = 0) then
+  begin
+    if not LoadStringFromFile(TokenSource, Data) then
+    begin
+      Result := False;
+    end
+    else
+    begin
+      Data := Trim(Data);
+      TokenDir := ExpandConstant('{userappdata}\DLPsimple');
+      if not ForceDirectories(TokenDir) then
+      begin
+        Result := False;
+      end
+      else
+      begin
+        TokenDest := TokenDir + '\enroll.token';
+        if not SaveStringToFile(TokenDest, Data, False) then
+        begin
+          Result := False;
+        end
+        else
+        begin
+          Params := '/d /c ""icacls.exe" "' + TokenDest +
+            '" /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" "%USERDOMAIN%\%USERNAME%:F""';
+          if (not Exec(ExpandConstant('{cmd}'), Params, '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+          begin
+            Log('DLPsimple: не удалось установить разрешения enroll.token.');
+            Result := False;
+          end;
+        end;
+      end;
+    end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    if not ApplyDeploymentFiles() then
+      Log('DLPsimple: файлы комплекта установки применены не полностью.');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   DirectoryPath: String;

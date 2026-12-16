@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -39,6 +41,7 @@ internal static partial class Devices
         FleetGroups.Map(api);
         api.MapGet("/devices", List).RequireAuthorization("manage");
         api.MapPost("/enrollment-tokens", IssueToken).RequireAuthorization("manage");
+        api.MapPost("/client-releases/kit", ClientKit).RequireAuthorization("manage");
         api.MapGet("/sources", ListSources).RequireAuthorization("manage");
         api.MapPost("/sources", RegisterSource).RequireAuthorization("manage");
         api.MapPut("/sources/{id:guid}/browser-binding", SetBrowserBinding).RequireAuthorization("manage");
@@ -185,6 +188,82 @@ internal static partial class Devices
         await Store.Audit(db, Accounts.Actor(http), "issue_enrollment", Convert.ToHexStringLower(hash)[..12]);
         await tx.CommitAsync();
         return Results.Ok(new { token, expiresAt });
+    }
+
+    private static async Task<IResult> ClientKit(KitInput input, HttpContext http, Store store)
+    {
+        var minutes = input.Minutes ?? 60;
+        if (minutes is < 1 or > 120)
+            throw new RequestError("Срок действия кода должен составлять от 1 до 120 минут.");
+        var group = Store.Require(input.Group, "Группа", 80, 0);
+        var releases = (await Administration.ReadReleases()).Where(item =>
+            Version.TryParse(item.CompatibleServer, out var minimum) && Version.Parse(Administration.Version) >= minimum).ToArray();
+        var item = input.Package is { Length: > 0 } name
+            ? releases.SingleOrDefault(release => release.Name == name)
+            : releases.OrderByDescending(release => release.ReleasedAt).FirstOrDefault();
+        if (item is null)
+            throw new RequestError("Нужный установочный пакет Windows не найден в локальном каталоге. Сформируйте пакет в разделе «Пакеты Windows».", 409);
+        var path = Path.Combine(Administration.ReleaseDir(), item.Name);
+        await using var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (source.Length != item.Size ||
+            !string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(source, http.RequestAborted)),
+                item.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new RequestError("Проверка контрольной суммы поставки не прошла.", 409);
+        source.Position = 0;
+        await using var db = await store.Open();
+        var origin = await Store.Scalar<string>(db, "SELECT public_origin FROM settings WHERE singleton");
+        if (string.IsNullOrWhiteSpace(origin)) origin = Store.Setting("DLP_PUBLIC_ORIGIN");
+        origin = Store.Origin(origin.Length > 0 ? origin : "https://" + http.Request.Host);
+        var token = Secrets.NewToken();
+        var expiresAt = DateTime.UtcNow.AddMinutes(minutes);
+        var hash = Secrets.Digest(token);
+        await using var tx = await db.BeginTransactionAsync();
+        await Store.Execute(db, """
+            INSERT INTO enrollment_tokens(digest,expires_at,issued_by,group_name) VALUES($1,$2,$3,$4)
+            """, hash, expiresAt, Accounts.UserId(http), group);
+        await Store.Audit(db, Accounts.Actor(http), "issue_enrollment", Convert.ToHexStringLower(hash)[..12]);
+        await tx.CommitAsync();
+
+        var temp = Path.Combine(Path.GetTempPath(), $"dlpsimple-kit-{Guid.NewGuid():N}.zip");
+        try
+        {
+            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            using (var archive = new ZipArchive(file, ZipArchiveMode.Create))
+            {
+                var executable = archive.CreateEntry(item.Name, CompressionLevel.NoCompression);
+                await using (var target = executable.Open())
+                    await source.CopyToAsync(target, http.RequestAborted);
+                await WriteEntry(archive, "client.json", JsonSerializer.Serialize(new
+                {
+                    serverUrl = origin + "/", managedUi = true, hidden = false
+                }, JsonSerializerOptions.Web), http.RequestAborted);
+                await WriteEntry(archive, "enroll.token", token, http.RequestAborted);
+                await WriteEntry(archive, "README.txt", $"""
+                    DLPsimple · комплект установки Windows-клиента {item.Version}
+
+                    В архиве: установщик {item.Name}, настройка client.json для {origin} и одноразовый ключ enroll.token.
+                    1. Скопируйте папку целиком на рабочую станцию Windows, сохранив файлы рядом с установщиком.
+                    2. Запустите установщик. Настройки и ключ регистрации применяются автоматически.
+                    3. Войдите в профиль пользователя или запустите DLPsimple.Client.exe — агент зарегистрируется и начнёт отправлять сигнал.
+                    Ключ действует до {expiresAt:yyyy-MM-dd HH:mm} UTC. Если он истёк, скачайте новый комплект на сервере.
+                    """, http.RequestAborted);
+            }
+            var stream = new FileStream(temp, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.DeleteOnClose);
+            await Store.Audit(db, Accounts.Actor(http), "download_client_kit", $"{item.Name}:{item.Version}");
+            return Results.File(stream, "application/zip", $"DLPsimple-Setup-kit-v{item.Version}-win-x64.zip");
+        }
+        catch
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+            throw;
+        }
+    }
+
+    private static async Task WriteEntry(ZipArchive archive, string name, string content, CancellationToken ct)
+    {
+        var entry = archive.CreateEntry(name, CompressionLevel.Optimal);
+        await using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
+        await writer.WriteAsync(content.AsMemory(), ct);
     }
 
     private static async Task<IResult> Enroll(EnrollInput input, Store store)
@@ -861,6 +940,7 @@ internal static partial class Devices
     internal sealed record SourceInput(string? Name, string? Kind, string? ExchangeScope, Guid? DestinationId);
     internal sealed record GroupInput(string? Group);
     internal sealed record TokenInput(int? Minutes, string? Group);
+    internal sealed record KitInput(string? Package, int? Minutes, string? Group);
     internal sealed record EnrollInput(string? Token, string? Hostname, string? Os, string? Version);
     internal sealed record HeartbeatInput(string? Version, int PolicyVersion, int QueueDepth, string? Error,
         JsonElement SourceStatus);

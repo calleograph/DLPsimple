@@ -132,7 +132,7 @@ export async function devices(main, { refresh, canInvestigate }) {
     h('datalist', { id: 'fleet-group-names' }, groups.map(value => h('option', { value }))),
     disclosure('Структура групп', [groupsEditor, table('Иерархия', ['Группа', 'Путь'],
       hierarchy.map(item => [item.name, groupPath(item.name)]), 'Именованных групп пока нет.')]),
-    disclosure('Регистрация устройства', [h('p', {}, 'Передайте временный ключ администратору рабочей станции через защищённый канал.'), tokenForm]),
+    disclosure('Регистрация устройства', [h('p', {}, 'Для быстрой установки скачайте «Комплект установки» в разделе «Пакеты Windows»: установщик, адрес сервера и ключ регистрации применяются автоматически. Для ручной установки передайте временный ключ администратору рабочей станции через защищённый канал.'), tokenForm]),
     panel('Рабочие станции', [h('div', { class: 'panel-body' }, filter), bulk, directory, (pageCount > 1 || data.page > 1) && pages], count));
 
   function updateSelection() {
@@ -200,6 +200,22 @@ export async function releases(main) {
   let deployments = initial;
   let loading = false;
 
+  async function downloadKit(item, trigger) {
+    trigger.disabled = true;
+    try {
+      const blob = await api('/client-releases/kit', { method: 'POST', body: { package: item.name }, binary: true });
+      const url = URL.createObjectURL(blob);
+      h('a', { href: url, download: `DLPsimple-Setup-kit-v${item.version}-win-x64.zip` }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      feedback.replaceChildren(h('div', { class: 'notice success', role: 'status' },
+        `Комплект установки v${item.version} скачан. Ключ регистрации действует 60 минут.`));
+    } catch (error) {
+      feedback.replaceChildren(errorMessage(error));
+    } finally {
+      trigger.disabled = false;
+    }
+  }
+
   const available = h('div', { class: 'stack', 'aria-live': 'polite' });
   const catalogMessage = h('div', { role: 'status' });
   const refreshCatalog = button('Обновить список', { symbol: 'refresh', onclick: () => loadCatalog() });
@@ -249,11 +265,15 @@ export async function releases(main) {
       versions.map(item => [item.group || 'Без группы', mono(item.version), number(item.total), number(item.online), number(item.pending)]),
       'Пока нет действующих устройств Windows.')),
     panel('Получить из GitHub', h('div', { class: 'panel-body stack' }, available, catalogMessage), refreshCatalog),
-    panel('Подготовленные пакеты', table('Пакеты Windows', ['Пакет', 'Версия', 'Совместимый сервер', 'Подготовлен', 'Размер', 'SHA-256', 'Скачать'],
+    panel('Подготовленные пакеты', [h('div', { class: 'panel-body' }, h('p', { class: 'text-block' },
+      '«Комплект установки» содержит установщик, настройку подключения к этому серверу и одноразовый ключ регистрации. Распакуйте архив на рабочей станции и запустите установщик — агент зарегистрируется автоматически.')),
+    table('Пакеты Windows', ['Пакет', 'Версия', 'Совместимый сервер', 'Подготовлен', 'Размер', 'SHA-256', 'Скачать'],
       packages.map(item => [h('div', { class: 'cell-stack' }, h('strong', {}, val(item.name)), item.notes && disclosure('Примечания', metadata(item.notes))),
         mono(item.version), mono(item.compatibleServer), date(item.releasedAt), `${(item.size / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`,
-        mono(item.sha256), safeDownload(item.downloadUrl) ? link('Скачать', safeDownload(item.downloadUrl), { symbol: 'releases', download: true }) : 'Файл недоступен']),
-      'На сервере нет опубликованных установочных пакетов Windows.')));
+        mono(item.sha256), safeDownload(item.downloadUrl) ? h('div', { class: 'cell-stack' },
+          link('Скачать', safeDownload(item.downloadUrl), { symbol: 'releases', download: true }),
+          button('Комплект установки', { symbol: 'releases', onclick: event => downloadKit(item, event.currentTarget) })) : 'Файл недоступен']),
+      'На сервере нет опубликованных установочных пакетов Windows.')]));
   draw();
   loadCatalog();
   if (main.isConnected) setTimeout(tick, 10_000);

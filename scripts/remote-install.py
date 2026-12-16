@@ -151,7 +151,6 @@ $clientSource = Join-Path $work 'client.json'
 $tokenSource = Join-Path $work 'enroll.token'
 $programData = Join-Path $env:ProgramData 'DLPsimple'
 $clientConfig = Join-Path $programData 'client.json'
-$tokenFile = Join-Path $programData 'enroll.token'
 function Write-Result([string]$text) {
     Set-Content -LiteralPath $result -Value $text -Encoding UTF8 -Force
 }
@@ -167,16 +166,41 @@ try {
     }
     $clientText = [IO.File]::ReadAllText($clientSource, [Text.Encoding]::UTF8)
     Set-Content -LiteralPath $clientConfig -Value $clientText -Encoding UTF8 -NoNewline -Force
-    $tokenText = [IO.File]::ReadAllText($tokenSource, [Text.Encoding]::ASCII).Trim()
-    if (Test-Path -LiteralPath $tokenFile) {
-        Remove-Item -LiteralPath $tokenFile -Force
-    }
-    Set-Content -LiteralPath $tokenFile -Value $tokenText -Encoding Ascii -NoNewline -Force
-    & icacls.exe $tokenFile /reset | Out-Null
-    & icacls.exe $tokenFile /inheritance:r /grant:r '*S-1-5-18:F' /grant:r '*S-1-5-32-544:F' | Out-Null
+    & icacls.exe $programData /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' /grant:r '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+    & icacls.exe $clientConfig /inheritance:r /grant:r '*S-1-5-18:F' /grant:r '*S-1-5-32-544:F' /grant:r '*S-1-5-32-545:R' | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Result ('ERROR:icacls ' + $LASTEXITCODE)
         exit 1
+    }
+    $tokenText = [IO.File]::ReadAllText($tokenSource, [Text.Encoding]::ASCII).Trim()
+    $profiles = Get-CimInstance Win32_UserProfile | Where-Object {
+        -not $_.Special -and $_.LocalPath -and (Test-Path -LiteralPath $_.LocalPath -PathType Container)
+    }
+    if (-not $profiles) {
+        Write-Result 'ERROR:no-user-profile'
+        exit 1
+    }
+    foreach ($profile in $profiles) {
+        try {
+            $sid = New-Object System.Security.Principal.SecurityIdentifier($profile.SID)
+            $tokenDir = Join-Path $profile.LocalPath 'AppData\Local\DLPsimple'
+            New-Item -ItemType Directory -Path $tokenDir -Force | Out-Null
+            $tokenFile = Join-Path $tokenDir 'enroll.token'
+            Set-Content -LiteralPath $tokenFile -Value $tokenText -Encoding Ascii -NoNewline -Force
+            $acl = New-Object System.Security.AccessControl.FileSecurity
+            $acl.SetOwner($sid)
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($identity in @($sid, [System.Security.Principal.SecurityIdentifier]'S-1-5-18', [System.Security.Principal.SecurityIdentifier]'S-1-5-32-544')) {
+                $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($identity, 'FullControl', 'Allow')))
+            }
+            Set-Acl -LiteralPath $tokenFile -AclObject $acl
+        }
+        catch {
+            $message = $_.Exception.Message
+            if ($message) { $message = ($message -replace '[\r\n]+', ' ') }
+            Write-Result ('ERROR:token-profile ' + $message)
+            exit 1
+        }
     }
     Write-Result 'OK'
 }

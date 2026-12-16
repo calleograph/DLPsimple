@@ -622,6 +622,21 @@ def verify_operations_validation(call):
                    group="", tokenMinutes=90)
     call("POST", operations, actor="admin", status=400, data=install)
     releases = call("GET", "/client-releases", actor="admin")
+    call("POST", "/client-releases/kit", status=401, data={})
+    call("POST", "/client-releases/kit", actor="analyst", status=403, data={})
+    call("POST", "/client-releases/kit", actor="admin", status=400, data={"minutes": 0})
+    if not releases:
+        call("POST", "/client-releases/kit", actor="admin", status=409, data={})
+    else:
+        bundle = call("POST", "/client-releases/kit", actor="admin", binary=True,
+                      data={"package": releases[0]["name"], "minutes": 15})
+        with zipfile.ZipFile(io.BytesIO(bundle)) as kit:
+            names = set(kit.namelist())
+            expect({releases[0]["name"], "client.json", "enroll.token", "README.txt"} <= names,
+                   "enrollment kit is incomplete")
+            settings = json.loads(kit.read("client.json"))
+            expect(settings["serverUrl"].startswith("https://") and settings["managedUi"] is True and
+                   len(kit.read("enroll.token")) == 64, "enrollment kit settings are invalid")
     version = call("GET", "/overview", actor="admin")["version"]
 
     def compatible(item):

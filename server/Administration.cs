@@ -490,7 +490,7 @@ internal static class Administration
         }
     }
 
-    private static string ReleaseDir() => Store.Setting("DLP_RELEASE_DIR") is { Length: > 0 } path
+    internal static string ReleaseDir() => Store.Setting("DLP_RELEASE_DIR") is { Length: > 0 } path
         ? path : "/var/lib/dlpsimple/releases";
 
     internal static async Task<ClientRelease[]> ReadReleases()
