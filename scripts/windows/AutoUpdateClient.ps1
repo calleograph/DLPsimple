@@ -8,6 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.Net.Http
+Add-Type -AssemblyName System.Security
 
 $taskName = 'DLPsimple Auto Update'
 $program = [Environment]::GetFolderPath('ProgramFiles')

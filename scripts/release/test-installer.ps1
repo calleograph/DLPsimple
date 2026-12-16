@@ -59,6 +59,39 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $program 'AutoUpdateClient.ps1') -PathType Leaf)) {
             throw 'Установщик не установил скрипт автообновления.'
         }
+        $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        $registrationScript = Join-Path $configDir 'make-registration.ps1'
+        $registrationPath = Join-Path $configDir 'shared\registration'
+        $fixtureCode = @'
+Add-Type -AssemblyName System.Security
+$shared = Join-Path $env:CommonApplicationData 'DLPsimple\shared'
+New-Item -ItemType Directory -Force -Path $shared | Out-Null
+$json = '{"credentials":{"deviceId":"00000000-0000-0000-0000-000000000000","deviceToken":"' + ('a' * 64) + '"},"origin":"https://127.0.0.1:1/"}'
+$bytes = [Security.Cryptography.ProtectedData]::Protect(
+    [Text.Encoding]::UTF8.GetBytes($json),
+    [Text.Encoding]::UTF8.GetBytes('DLPsimple.Client.MachineRegistration.v1'),
+    [Security.Cryptography.DataProtectionScope]::LocalMachine)
+[IO.File]::WriteAllBytes((Join-Path $shared 'registration'), $bytes)
+'@
+        try {
+            Set-Content -LiteralPath $registrationScript -Value $fixtureCode -Encoding UTF8
+            & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $registrationScript
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $registrationPath -PathType Leaf)) {
+                throw 'Тест не смог подготовить временную машинную регистрацию.'
+            }
+            & $windowsPowerShell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $program 'AutoUpdateClient.ps1')
+            if ($LASTEXITCODE -ne 0) { throw 'Скрипт автообновления завершился ошибкой.' }
+            $updateLog = Join-Path $configDir 'auto-update.log'
+            if (!(Test-Path -LiteralPath $updateLog -PathType Leaf) -or
+                ((Get-Content -LiteralPath $updateLog -Raw) -notmatch 'failed: HttpRequestException')) {
+                throw 'Скрипт автообновления не дошёл до проверки сервера.'
+            }
+        }
+        finally {
+            Remove-Item -LiteralPath $registrationPath -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $registrationScript -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $configDir 'auto-update.log') -Force -ErrorAction SilentlyContinue
+        }
         if ($attempt -eq 1 -and ($managedAcceptance -or $VerifyAudit)) {
             $tests = Join-Path $PSScriptRoot '../../client/tests/DLPsimple.Client.Tests.csproj'
             $mode = if ($VerifyAdministrationAudit) { '--administrative-audit' }
