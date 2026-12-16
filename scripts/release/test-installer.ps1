@@ -83,7 +83,7 @@ try {
 
     $kit = Join-Path $env:TEMP ('dlp-kit-' + [guid]::NewGuid().ToString('N'))
     $kitConfig = '{"serverUrl":"https://dlp-kit.example.invalid/","managedUi":true,"hidden":false}'
-    $kitToken = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    $kitToken = -join (1..64 | ForEach-Object { 'a' })
     New-Item -ItemType Directory -Path $kit | Out-Null
     try {
         Copy-Item -LiteralPath $installer -Destination (Join-Path $kit 'DLPsimple-Setup-win-x64.exe')

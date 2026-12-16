@@ -71,17 +71,19 @@ begin
   Attributes := ReadAttributes(ConfigSource);
   if (Attributes <> $FFFFFFFF) and ((Attributes and ($10 or $400)) = 0) then
   begin
-    if LoadStringFromFile(ConfigSource, Data) and (Length(Data) > 2) and (Length(Data) <= 65536) and (Data[1] = '{') then
+    if not LoadStringFromFile(ConfigSource, Data) then
     begin
-      if not SaveStringToFile(ConfigDest, Data, False) then
-      begin
-        Log('DLPsimple: не удалось применить client.json из комплекта.');
-        Result := False;
-      end;
+      Log('DLPsimple: не удалось прочитать client.json из комплекта.');
+      Result := False;
     end
-    else
+    else if (Length(Data) <= 2) or (Length(Data) > 65536) or (Copy(Data, 1, 1) <> '{') then
     begin
       Log('DLPsimple: пропущен некорректный client.json из комплекта.');
+      Result := False;
+    end
+    else if not SaveStringToFile(ConfigDest, Data, False) then
+    begin
+      Log('DLPsimple: не удалось применить client.json из комплекта.');
       Result := False;
     end;
   end;
