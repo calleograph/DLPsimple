@@ -61,6 +61,7 @@ internal static class Workstations
                 ('windows','windows-file-audit','windows-file-audit',ARRAY['file']),
                 ('windows','windows-usb-audit','windows-usb-audit',ARRAY['usb']),
                 ('windows','windows-print','windows-print',ARRAY['print']),
+                ('windows','windows-ai','ai',ARRAY['ai']),
                 ('browser','browser','browser',ARRAY['browser']),
                 ('corporate','corporate','corporate',ARRAY['corporate']),
                 ('keycloak','keycloak','keycloak-admin',ARRAY['corporate']),
@@ -82,7 +83,7 @@ internal static class Workstations
                   WHEN source='windows-security' AND category='session' THEN 'windows-session-audit'
                   WHEN source='windows-security' AND category='administration' THEN 'windows-administration'
                   WHEN source IN ('windows-security','windows-powershell','powershell-7','windows-print',
-                                  'windows-file-audit','windows-usb-audit') THEN source
+                                  'windows-file-audit','windows-usb-audit','windows-ai') THEN source
                   ELSE 'windows-events' END AS bucket,
                   count(*) AS records,min(occurred_at) first_at,max(occurred_at) last_at,max(received_at) received_at
                 FROM received GROUP BY device_id,bucket
@@ -156,7 +157,8 @@ internal static class Workstations
         if (data.ValueKind != System.Text.Json.JsonValueKind.Object)
             throw new RequestError("Регистрация компьютера не найдена.", 404);
         var hardware = await HardwareInventory.ReadSnapshot(db, id);
+        var ai = await AiInventory.ReadSnapshot(db, id);
         await Store.Audit(db, Accounts.Actor(http), "view_workstation_inventory", id.ToString());
-        return Results.Ok(new { inventory = data, hardware });
+        return Results.Ok(new { inventory = data, hardware, ai });
     }
 }

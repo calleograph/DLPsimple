@@ -59,6 +59,35 @@ Require(screenJson is { ScreenIntervalSeconds: 300, ScreenEventDelaySeconds: 60,
 var tunedScreen = screenDefaults with { ScreenIntervalSeconds = 120, ScreenEventDelaySeconds = 15,
     ScreenJpegQuality = 55, ScreenMaxSide = 1280 };
 Require(tunedScreen.ScreenIntervalSeconds == 120 && tunedScreen.ScreenJpegQuality == 55, "screen capture tuning");
+var aiPolicy = new ClientPolicy(3, true, ["ai"], [], null, null,
+    AiControl: new AiControlSettings(["chatgpt.exe", "claude.exe"], true, true));
+Require(aiPolicy.AiControl?.Matches("ChatGPT.EXE") == true && aiPolicy.AiControl?.Matches("claude.exe") == true &&
+        aiPolicy.AiControl?.Matches("notepad.exe") == false && !aiPolicy.AiControl!.Matches(null),
+    "AI client process matching is case-insensitive and closed by policy");
+var aiJson = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":2,"enabled":true,"categories":["ai"],"applications":[],"contact":null,"description":null,"aiControl":{"clients":["claude.exe"],"detectSecrets":true,"captureOnFocus":false}}""", options);
+Require(aiJson is { AiControl: { Clients: ["claude.exe"], DetectSecrets: true, CaptureOnFocus: false } },
+    "server AI control policy deserializes into bounded settings");
+Require(screenJson is not null && screenJson.AiControl is null, "older server policy without AI control remains compatible");
+string Build(params string[] parts) => string.Concat(parts);
+var secretSamples = new (string Text, string Expected)[]
+{
+    (Build("key=", "AKIA", "ABCDEFGHIJKLMNOP", " end"), "aws-access-key"),
+    (Build("token ", "ghp_", new string('A', 36)), "github-token"),
+    (Build("-----BEGIN ", "RSA PRIVATE KEY-----", "\nbody"), "private-key"),
+    (Build("slack ", "xoxb-", "1234567890-abcdef"), "slack-token"),
+    (Build("key ", "sk-", "proj-", new string('x', 24)), "ai-api-key"),
+    (Build("key ", "sk-ant-", "api03-", new string('y', 24)), "ai-api-key"),
+    (Build("google ", "AIza", new string('B', 35)), "google-api-key")
+};
+foreach (var (text, expected) in secretSamples)
+    Require(SecretDetector.Detect(text) == expected && !SecretDetector.Detect(text)!.Contains(text),
+        "synthetic secret format is detected by name without returning the value");
+foreach (var benign in new[] { "", "Обычный текст для вставки в чат", "AKIA1234", "ghp_short", "sk-short",
+    "xoxb-123", "Authorization: Bearer synthetic", "AIzaShort", new string('A', 200) })
+    Require(SecretDetector.Detect(benign) is null, "benign clipboard text does not trigger the secret detector");
+var cappedSecret = new string('z', 1_000_001) + secretSamples[0].Text;
+Require(SecretDetector.Detect(cappedSecret) is null, "clipboard scanning is bounded to the first megabyte");
 const string secret = "SYNTHETIC_SECRET_FROM_SCRIPT";
 
 var printPolicy = policy with { Categories = ["print"], Printers = ["Approved Queue"] };

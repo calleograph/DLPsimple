@@ -690,13 +690,16 @@ def verify_operations_validation(call):
 
 def verify_screenshot_settings(call):
     settings = call("GET", "/settings", actor="admin")
-    expect(settings.get("screenshotRetentionDays") == 14, "default screenshot retention")
+    expect(settings.get("screenshotRetentionDays") == 14 and settings.get("aiRetentionDays") == 30,
+           "default screenshot and AI retention")
     common = dict(organization=settings["organization"], timezone=settings["timezone"],
                   retentionDays=settings["retentionDays"], publicOrigin=settings["publicOrigin"])
     call("PATCH", "/settings", actor="admin", status=400, data=dict(common, screenshotRetentionDays=0))
     call("PATCH", "/settings", actor="admin", status=400, data=dict(common, screenshotRetentionDays=3651))
-    updated = call("PATCH", "/settings", actor="admin", data=dict(common, screenshotRetentionDays=7))
-    expect(updated["screenshotRetentionDays"] == 7, "screenshot retention update")
+    call("PATCH", "/settings", actor="admin", status=400, data=dict(common, aiRetentionDays=0))
+    call("PATCH", "/settings", actor="admin", status=400, data=dict(common, aiRetentionDays=3651))
+    updated = call("PATCH", "/settings", actor="admin", data=dict(common, screenshotRetentionDays=7, aiRetentionDays=15))
+    expect(updated["screenshotRetentionDays"] == 7 and updated["aiRetentionDays"] == 15, "retention update")
     call("PATCH", "/settings", actor="admin", data=common)
     for field_name, value in (("screenIntervalSeconds", 10), ("screenEventDelaySeconds", 2),
                               ("screenJpegQuality", 95), ("screenMaxSide", 4000)):
@@ -797,6 +800,78 @@ def verify_origin_check(call):
     expect(call("GET", "/settings", actor="admin")["publicOrigin"] == stored, "probe does not save draft")
     audit = call("GET", "/audit?action=check_origin&limit=1", actor="owner")
     expect(audit[0]["target"] == draft + " [" + result["code"] + "]", "probe audit")
+
+
+def verify_ai_control(call, enrollment):
+    group = "AI Trial"
+    token = call("POST", "/enrollment-tokens", actor="admin", data={"group": group})["token"]
+    device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname="ai-client"))
+    key = device["deviceToken"]
+    sid = "S-1-5-21-1-2-3-1000"
+    now = dt.datetime.now(dt.timezone.utc)
+    endpoint = "/device/ai-inventory"
+    snapshot = dict(snapshotId=str(uuid.uuid4()), collectedAt=now.isoformat(), items=[
+        dict(kind="desktop", name="Synthetic ChatGPT", version="1.2.3"),
+        dict(kind="cli", name="claude.exe", version=""),
+        dict(kind="editor-extension", name="github.copilot", version="1.250.0")])
+    call("POST", endpoint, key=key, data=snapshot, status=403)
+    call("POST", "/policies", actor="admin", status=400, data=dict(enabled=True, categories=["ai"],
+         applications=[], group=group, description="AI clients missing"))
+    call("POST", "/policies", actor="admin", status=400, data=dict(enabled=True, categories=["ai"],
+         applications=[], group=group, description="AI client path", aiControl={"clients": [r"C:\\tools\\claude.exe"]}))
+    policy = call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["ai"],
+         applications=[], group=group, description="AI control trial",
+         aiControl={"clients": ["chatgpt.exe", " Claude.EXE "], "detectSecrets": True, "captureOnFocus": True}))
+    expect(policy["aiControl"] == {"clients": ["chatgpt.exe", "claude.exe"],
+                                   "detectSecrets": True, "captureOnFocus": True},
+           "AI control policy is normalized and bounded")
+    device_policy = call("GET", "/device/policy", key=key)
+    expect(device_policy["aiControl"] == policy["aiControl"], "AI control policy delivered to agent")
+    call("POST", endpoint, key=key, status=400, data=dict(snapshot, items=[dict(kind="browser", name="x", version="")]))
+    call("POST", endpoint, key=key, status=400, data=dict(snapshot, items=[dict(kind="cli", name="x", version="", extra="1")]))
+    call("POST", endpoint, key=key, status=400, data=dict(snapshot, items=[dict(kind="cli", name=r"C:\\claude.exe", version="")]))
+    call("POST", endpoint, key=key, status=400, data=dict(snapshot, items=[
+        dict(kind="cli", name="client-%d.exe" % index, version="") for index in range(501)]))
+    expect(call("POST", endpoint, key=key, data=snapshot)["accepted"], "AI inventory snapshot accepted")
+    expect(call("POST", endpoint, key=key, data=snapshot)["duplicate"], "AI inventory retry")
+    call("POST", endpoint, key=key, status=409, data=dict(snapshot, snapshotId=str(uuid.uuid4()),
+         collectedAt=(now - dt.timedelta(seconds=1)).isoformat()))
+    view = call("GET", params("/events/workstations/" + device["deviceId"]), actor="analyst")
+    expect(view["ai"]["count"] == 3 and {item["kind"] for item in view["ai"]["items"]} ==
+           {"desktop", "cli", "editor-extension"}, "AI inventory appears on workstation card without paths")
+    focused = dict(id=str(uuid.uuid4()), occurredAt=now.isoformat(), category="ai", source="windows-ai",
+                   account=sid, session="2", action="client-focused", result="observed",
+                   context={"application": "chatgpt.exe", "windowTitle": "raw title"})
+    leaked = dict(focused, id=str(uuid.uuid4()), action="secret-detected",
+                  context={"application": "chatgpt.exe", "detector": "aws-access-key",
+                           "clipboardText": "SYNTHETIC_CLIPBOARD_SECRET"})
+    invalid = [dict(focused, id=str(uuid.uuid4()), source="windows-session"),
+               dict(focused, id=str(uuid.uuid4()), session="not-a-session"),
+               dict(focused, id=str(uuid.uuid4()), account="not-a-sid"),
+               dict(focused, id=str(uuid.uuid4()), context={"application": r"C:\\chatgpt.exe"}),
+               dict(focused, id=str(uuid.uuid4()), action="secret-detected",
+                    context={"application": "chatgpt.exe", "detector": "generic-password"})]
+    accepted = call("POST", "/device/events", key=key, data={"events": [focused, leaked, *invalid]})
+    expect(accepted == {"accepted": 2, "discarded": 5, "duplicates": 0},
+           "AI focus and secret metadata validated, unknown clipboard text stripped")
+    rows = call("GET", params("/events", deviceId=device["deviceId"], category="ai"), actor="analyst")
+    by_id = {row["id"]: row for row in rows}
+    expect(by_id[focused["id"]]["context"] == {"application": "chatgpt.exe"} and
+           by_id[leaked["id"]]["context"] == {"application": "chatgpt.exe", "detector": "aws-access-key"} and
+           "SYNTHETIC_CLIPBOARD_SECRET" not in json.dumps(rows),
+           "AI events never store clipboard text or unapproved titles")
+    coverage = call("GET", params("/events/coverage/" + device["deviceId"],
+                    **{"from": (now - dt.timedelta(minutes=1)).isoformat(),
+                       "to": (now + dt.timedelta(minutes=1)).isoformat()}), actor="analyst")
+    expect(any(row["source"] == "windows-ai" and row["count"] == 2 for row in coverage["sources"]),
+           "AI events appear in source coverage")
+    call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["session"], applications=[],
+         group=group, description="AI control disabled"))
+    expect(call("GET", params("/events/workstations/" + device["deviceId"]), actor="analyst")["ai"] is None,
+           "AI inventory disappears after opting out")
+    call("POST", endpoint, key=key, data=snapshot, status=403)
+    call("POST", "/devices/" + device["deviceId"] + "/revoke", actor="admin", status=204)
+    call("POST", endpoint, key=key, data=snapshot, status=401)
 
 
 def verify_fleet_hierarchy(call, enrollment):
@@ -1172,6 +1247,7 @@ def smoke(config):
         call("POST", hardware_endpoint, key=inventory_key, data=hardware, status=403)
         call("POST", "/devices/" + inventory_device["deviceId"] + "/revoke", actor="admin", status=204)
         call("POST", hardware_endpoint, key=inventory_key, data=hardware, status=401)
+        verify_ai_control(call, enrollment)
         verify_fleet_hierarchy(call, enrollment)
         terminal_group = "Terminal Scope"
         call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["application"],

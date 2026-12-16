@@ -13,7 +13,7 @@ internal static partial class Devices
     internal static readonly string[] Categories =
         ["session", "application", "process", "powershell", "administration", "diagnostic", "browser", "directory",
          "corporate", "security", "test-screenshot", "usb", "print", "keyboard", "screen", "screen-events", "screen-continuous",
-         DocumentGateway.Category, SoftwareInventory.Category, HardwareInventory.Category];
+         DocumentGateway.Category, SoftwareInventory.Category, HardwareInventory.Category, AiInventory.Category];
     private static readonly HashSet<string> MetadataKeys = new(StringComparer.Ordinal)
     {
         "eventId", "recordId", "provider", "channel", "logonType", "processName", "application", "idleMs",
@@ -23,7 +23,7 @@ internal static partial class Devices
         "groupSid", "memberSid", "sha256", "width", "height", "originHost", "runspaceId", "exchangeScope", "windowTitle",
         "targetSid", "activityState", "realmId", "actorRealmId", "documentMedia", "documentBytes",
         "wtsSessionId", "auditChange", "directoryAttribute", "scopeId", "relativePath", "accessMask",
-        "printJobId", "printer", "pages", "commandName", "requestStatus", "screenshotId"
+        "printJobId", "printer", "pages", "commandName", "requestStatus", "screenshotId", "detector"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -38,6 +38,7 @@ internal static partial class Devices
         DocumentGateway.Map(api);
         ScreenCapture.Map(api);
         HardwareInventory.Map(api);
+        AiInventory.Map(api);
         FleetGroups.Map(api);
         api.MapGet("/devices", List).RequireAuthorization("manage");
         api.MapPost("/enrollment-tokens", IssueToken).RequireAuthorization("manage");
@@ -479,7 +480,7 @@ internal static partial class Devices
             {
                 "windows" => category is "session" or "application" or "process" or "powershell" or
                     "administration" or "diagnostic" or "test-screenshot" or "file" or "usb" or "print"
-                    or "keyboard" or "screen",
+                    or "keyboard" or "screen" or "ai",
                 "wef" => category is "session" or "process" or "powershell" or "administration" or "directory" or "security",
                 "exchange" or "keycloak" => category == "corporate",
                 DocumentGateway.Source => false,
@@ -683,6 +684,19 @@ internal static partial class Devices
     private static bool ValidateWindowsOperation(string category, string source, string action, string result, string account,
         string session, Dictionary<string, string> fields)
     {
+        if (category == "ai" || source == "windows-ai" || action is "client-focused" or "secret-detected")
+        {
+            if ((category, source, result) != ("ai", "windows-ai", "observed") || !ValidSid(account) ||
+                !uint.TryParse(session, NumberStyles.None, CultureInfo.InvariantCulture, out _) ||
+                fields.GetValueOrDefault("application") is not { Length: > 0 and <= 84 } client ||
+                !Regex.IsMatch(client, @"\A[a-z0-9][a-z0-9 ._-]{0,79}\.exe\z"))
+                return false;
+            if (action == "client-focused")
+                return fields.Count == 1 && fields.ContainsKey("application");
+            return action == "secret-detected" && fields.Count == 2 && fields.ContainsKey("application") &&
+                fields.GetValueOrDefault("detector") is "aws-access-key" or "github-token" or "private-key" or
+                    "slack-token" or "ai-api-key" or "google-api-key";
+        }
         if (category == "keyboard" || action == "keys-recorded")
         {
             if ((category, source, action, result) != ("keyboard", "windows-keyboard", "keys-recorded", "observed") ||

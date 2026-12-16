@@ -4,6 +4,7 @@ using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using DLPsimple.AuditProtocol;
 using Npgsql;
 
@@ -18,7 +19,8 @@ internal static class Administration
                            'fileScopes',windows_file_scopes,'printers',printers,
                            'screenIntervalSeconds',screen_interval_seconds,
                            'screenEventDelaySeconds',screen_event_delay_seconds,
-                           'screenJpegQuality',screen_jpeg_quality,'screenMaxSide',screen_max_side)
+                           'screenJpegQuality',screen_jpeg_quality,'screenMaxSide',screen_max_side,
+                           'aiControl',ai_control)
         """;
 
     internal static void Map(RouteGroupBuilder api)
@@ -190,7 +192,7 @@ internal static class Administration
     internal static Task<JsonElement> GetSettings(NpgsqlConnection db) => Store.Json(db, """
         SELECT jsonb_build_object('organization',organization,'timezone',timezone,
                                   'retentionDays',retention_days,'screenshotRetentionDays',screenshot_retention_days,
-                                  'publicOrigin',public_origin)::text
+                                  'aiRetentionDays',ai_retention_days,'publicOrigin',public_origin)::text
         FROM settings WHERE singleton
         """);
 
@@ -207,12 +209,15 @@ internal static class Administration
         var screenshotRetention = input.ScreenshotRetentionDays ?? input.RetentionDays;
         if (screenshotRetention is < 1 or > 3650)
             throw new RequestError("Срок хранения снимков экрана должен быть от 1 до 3650 дней.");
+        var aiRetention = input.AiRetentionDays ?? input.RetentionDays;
+        if (aiRetention is < 1 or > 3650)
+            throw new RequestError("Срок хранения данных контроля ИИ должен быть от 1 до 3650 дней.");
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         await Store.Execute(db, """
             UPDATE settings SET organization=$1,timezone=$2,retention_days=$3,public_origin=$4,
-                screenshot_retention_days=$5 WHERE singleton
-            """, organization, timezone, input.RetentionDays, origin, screenshotRetention);
+                screenshot_retention_days=$5,ai_retention_days=$6 WHERE singleton
+            """, organization, timezone, input.RetentionDays, origin, screenshotRetention, aiRetention);
         await Store.Audit(db, Accounts.Actor(http), "update_settings", "settings");
         await tx.CommitAsync();
         return Results.Ok(await GetSettings(db));
@@ -349,23 +354,39 @@ internal static class Administration
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (input.Enabled && categories.Contains("print") && printers.Length == 0)
             throw new RequestError("Для аудита печати укажите точные имена разрешённых очередей.");
+        if (input.AiControl?.Clients is { Length: > 50 })
+            throw new RequestError("Добавьте не более 50 контролируемых приложений ИИ.");
+        var aiClients = (input.AiControl?.Clients ?? []).Select(name =>
+        {
+            var client = Store.Require(name, "Приложение ИИ", 84).ToLowerInvariant();
+            if (!Regex.IsMatch(client, @"\A[a-z0-9][a-z0-9 ._-]{0,79}\.exe\z"))
+                throw new RequestError("Укажите имя процесса ИИ-клиента в формате chatgpt.exe.");
+            return client;
+        }).Distinct(StringComparer.Ordinal).ToArray();
+        if (input.Enabled && categories.Contains("ai") && aiClients.Length == 0)
+            throw new RequestError("Для категории «Контроль ИИ» укажите хотя бы одно приложение ИИ.");
+        var aiControl = new AiControlInput(aiClients, input.AiControl?.DetectSecrets == true,
+            input.AiControl?.CaptureOnFocus == true);
         return new PolicyInput(input.Enabled, categories, apps,
             Store.Require(input.Contact, "Связь с администратором", 240, 0),
             Store.Require(input.Description, "Описание", 360), group, contentFields, windowTitles,
             scopes.Select(scope => scope.Id + "|" + scope.Root).ToArray(), printers,
-            screenInterval, screenEventDelay, screenQuality, screenMaxSide);
+            screenInterval, screenEventDelay, screenQuality, screenMaxSide, aiControl);
     }
+
+    internal static string AiControlJson(PolicyInput input) =>
+        JsonSerializer.Serialize(input.AiControl ?? new AiControlInput([], false, false), JsonSerializerOptions.Web);
 
     internal static Task<int> InsertPolicy(NpgsqlConnection db, PolicyInput input, string actor) =>
         Store.Scalar<int>(db, """
             INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,
                 window_titles,windows_file_scopes,printers,screen_interval_seconds,screen_event_delay_seconds,
-                screen_jpeg_quality,screen_max_side)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING version
+                screen_jpeg_quality,screen_max_side,ai_control)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb) RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
             input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers,
             input.ScreenIntervalSeconds ?? 300, input.ScreenEventDelaySeconds ?? 60,
-            input.ScreenJpegQuality ?? 55, input.ScreenMaxSide ?? 1280);
+            input.ScreenJpegQuality ?? 55, input.ScreenMaxSide ?? 1280, AiControlJson(input));
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -380,9 +401,9 @@ internal static class Administration
         var newVersion = await Store.Scalar<int>(db, """
             INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,
                 window_titles,windows_file_scopes,printers,screen_interval_seconds,screen_event_delay_seconds,
-                screen_jpeg_quality,screen_max_side)
+                screen_jpeg_quality,screen_max_side,ai_control)
             SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers,
-                screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side
+                screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side,ai_control
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -539,12 +560,14 @@ internal static class Administration
     }
 
     internal sealed record SettingInput(string? Organization, string? Timezone, int RetentionDays, string? PublicOrigin,
-        int? ScreenshotRetentionDays = null);
+        int? ScreenshotRetentionDays = null, int? AiRetentionDays = null);
     internal sealed record OriginCheckInput(string? PublicOrigin);
     internal sealed record PolicyInput(bool Enabled, string[]? Categories, string[]? Applications, string? Contact,
         string? Description, string? Group, string[]? ContentFields, string[]? WindowTitles = null,
         string[]? FileScopes = null, string[]? Printers = null, int? ScreenIntervalSeconds = null,
-        int? ScreenEventDelaySeconds = null, int? ScreenJpegQuality = null, int? ScreenMaxSide = null);
+        int? ScreenEventDelaySeconds = null, int? ScreenJpegQuality = null, int? ScreenMaxSide = null,
+        AiControlInput? AiControl = null);
+    internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
     internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
         DateTimeOffset ReleasedAt, string Notes, string CompatibleServer);
 }

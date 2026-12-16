@@ -32,14 +32,14 @@ const categoryLabels = {
   keyboard: 'Ввод с клавиатуры', screen: 'Снимки экрана', browser: 'Браузер', application: 'Приложения',
   session: 'Сеансы', file: 'Файлы и передача', print: 'Печать', usb: 'USB-накопители', security: 'Безопасность',
   powershell: 'PowerShell', administration: 'Администрирование', diagnostic: 'Диагностика',
-  'test-screenshot': 'Тестовый снимок', directory: 'Каталог', corporate: 'Корпоративный источник',
+  'test-screenshot': 'Тестовый снимок', directory: 'Каталог', corporate: 'Корпоративный источник', ai: 'Контроль ИИ',
 };
-const categoryOrder = ['keyboard', 'screen', 'browser', 'application', 'session', 'file', 'print', 'usb',
+const categoryOrder = ['ai', 'keyboard', 'screen', 'browser', 'application', 'session', 'file', 'print', 'usb',
   'security', 'powershell', 'administration', 'diagnostic', 'test-screenshot', 'directory', 'corporate'];
 const categoryIcons = {
   keyboard: 'keyboard', screen: 'image', browser: 'browser', application: 'monitor', session: 'history',
   file: 'document', print: 'operations', usb: 'chip', security: 'lock', powershell: 'rules',
-  administration: 'settings', diagnostic: 'diagnostics',
+  administration: 'settings', diagnostic: 'diagnostics', ai: 'lock',
 };
 const labelForCategory = (key) => categoryLabels[key] || categoryName(key);
 
@@ -51,7 +51,7 @@ const sourceLabels = {
   'windows-events': 'Прочие события Windows', browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности',
   exchange: 'Exchange', keycloak: 'Keycloak Admin Events', 'document-gateway': 'Документный шлюз S3',
   'postfix-milter': 'Проверка вложений Postfix', 'windows-keyboard': 'Ввод с клавиатуры Windows',
-  'windows-screen': 'Снимки экрана Windows',
+  'windows-screen': 'Снимки экрана Windows', 'windows-ai': 'Контроль ИИ Windows',
 };
 const statusLabels = {
   disabled: 'Выключено у источника', ready: 'Доступен', 'access-denied': 'Нет доступа к журналу',
@@ -829,38 +829,49 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
     const dialog = h('dialog', { class: 'dialog ws-modal ws-info-dialog', 'aria-labelledby': 'ws-info-title' });
     const overviewPanel = h('section', { id: 'ws-info-panel-overview', class: 'ws-dialog-body', role: 'tabpanel', 'aria-labelledby': 'ws-tab-overview' });
     const appsPanel = h('section', { id: 'ws-info-panel-apps', class: 'ws-dialog-body', role: 'tabpanel', 'aria-labelledby': 'ws-tab-apps', hidden: true });
+    const aiPanel = h('section', { id: 'ws-info-panel-ai', class: 'ws-dialog-body', role: 'tabpanel', 'aria-labelledby': 'ws-tab-ai', hidden: true });
     const close = button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() });
     const state = { overviewLoaded: false, overviewError: null, coverage: null, inventory: null,
       apps: null, appQuery: '', appPage: 1, appLoading: false, appError: null };
     const overviewContent = h('div', { class: 'ws-info-content' });
     const appsContent = h('div', { class: 'ws-info-content' });
+    const aiContent = h('div', { class: 'ws-info-content' });
     overviewPanel.append(overviewContent);
     const tabOverview = h('button', { type: 'button', class: 'ws-tab', id: 'ws-tab-overview', role: 'tab',
       'aria-selected': 'true', 'aria-controls': 'ws-info-panel-overview' }, 'Компьютер и пользователи');
     const tabApps = h('button', { type: 'button', class: 'ws-tab', id: 'ws-tab-apps', role: 'tab',
       'aria-selected': 'false', 'aria-controls': 'ws-info-panel-apps' }, 'Установленные приложения');
-    const tabs = h('div', { class: 'ws-tabs', role: 'tablist', 'aria-label': 'Сведения о компьютере' }, tabOverview, tabApps);
+    const tabAi = h('button', { type: 'button', class: 'ws-tab', id: 'ws-tab-ai', role: 'tab',
+      'aria-selected': 'false', 'aria-controls': 'ws-info-panel-ai' }, 'ИИ-клиенты');
+    const tabs = h('div', { class: 'ws-tabs', role: 'tablist', 'aria-label': 'Сведения о компьютере' }, tabOverview, tabApps, tabAi);
+    const panels = { overview: overviewPanel, apps: appsPanel, ai: aiPanel };
+    const tabButtons = { overview: tabOverview, apps: tabApps, ai: tabAi };
+    const tabOrder = ['overview', 'apps', 'ai'];
     const showTab = (name) => {
-      const overview = name === 'overview';
-      tabOverview.setAttribute('aria-selected', String(overview));
-      tabApps.setAttribute('aria-selected', String(!overview));
-      overviewPanel.hidden = !overview;
-      appsPanel.hidden = overview;
+      for (const key of tabOrder) {
+        const selected = key === name;
+        tabButtons[key].setAttribute('aria-selected', String(selected));
+        panels[key].hidden = !selected;
+      }
     };
     tabOverview.addEventListener('click', () => showTab('overview'));
     tabApps.addEventListener('click', () => showTab('apps'));
+    tabAi.addEventListener('click', () => showTab('ai'));
     tabs.addEventListener('keydown', event => {
       if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
       event.preventDefault();
-      showTab(tabOverview.getAttribute('aria-selected') === 'true' ? 'apps' : 'overview');
-      (tabOverview.getAttribute('aria-selected') === 'true' ? tabOverview : tabApps).focus();
+      const current = tabOrder.find(key => tabButtons[key].getAttribute('aria-selected') === 'true') || 'overview';
+      const next = tabOrder[(tabOrder.indexOf(current) + (event.key === 'ArrowRight' ? 1 : tabOrder.length - 1)) % tabOrder.length];
+      showTab(next);
+      tabButtons[next].focus();
     });
     appsPanel.append(appsContent);
+    aiPanel.append(aiContent);
     dialog.append(h('div', { class: 'ws-dialog-shell' },
       h('header', { class: 'ws-dialog-head' }, h('div', {},
         h('h2', { id: 'ws-info-title' }, 'Сведения о компьютере'),
         h('p', { class: 'ws-dialog-sub' }, `${device.hostname} · ${device.os} · клиент ${device.version}${device.group ? ` · группа «${device.group}»` : ''}`)), close),
-      tabs, overviewPanel, appsPanel));
+      tabs, overviewPanel, appsPanel, aiPanel));
     dialog.addEventListener('close', () => dialog.remove(), { once: true });
     document.body.append(dialog);
     dialog.showModal();
@@ -910,7 +921,27 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
         h('section', { class: 'ws-info-section' }, h('h3', {}, 'Источники и состояние сбора'), sourcesBlock),
         h('div', { class: 'ws-info-links' },
           h('p', { class: 'ws-muted' }, `Снимок ПО: ${inventory?.softwareAt ? date(inventory.softwareAt) : 'ещё не поступал'}${inventory?.softwareCount != null ? ` · приложений: ${number(inventory.softwareCount)}` : ''}.`),
-          button('Открыть приложения', { tone: 'quiet', symbol: 'software', onclick: () => { showTab('apps'); tabApps.focus(); } })));
+          button('Открыть приложения', { tone: 'quiet', symbol: 'software', onclick: () => { showTab('apps'); tabApps.focus(); } }),
+          h('p', { class: 'ws-muted' }, `Снимок ИИ-клиентов: ${state.inventory?.ai?.collectedAt ? date(state.inventory.ai.collectedAt) : 'ещё не поступал'}${state.inventory?.ai?.count != null ? ` · найдено: ${number(state.inventory.ai.count)}` : ''}.`),
+          button('Открыть ИИ-клиенты', { tone: 'quiet', symbol: 'lock', onclick: () => { showTab('ai'); tabAi.focus(); } })));
+      renderAi();
+    }
+
+    function renderAi() {
+      const snapshot = state.inventory?.ai;
+      if (!snapshot) {
+        aiContent.replaceChildren(h('p', { class: 'ws-empty-note' }, 'Снимок ИИ-клиентов ещё не поступал. Включите категорию «Контроль ИИ» в политике.'));
+        return;
+      }
+      const kindNames = { desktop: 'Настольное приложение', cli: 'CLI', 'editor-extension': 'Расширение редактора' };
+      const rows = list(snapshot.items);
+      aiContent.replaceChildren(
+        h('p', { class: 'ws-muted' }, `Снимок ИИ-клиентов: ${snapshot.collectedAt ? date(snapshot.collectedAt) : '—'} · найдено: ${number(snapshot.count || 0)}`),
+        rows.length ? h('ul', { class: 'ws-apps-list' }, rows.map(item => h('li', {},
+          h('div', { class: 'ws-app-main' }, h('strong', { class: 'ws-app-name' }, val(item.name)),
+            h('small', { class: 'ws-app-pub' }, kindNames[item.kind] || val(item.kind))),
+          h('span', { class: 'ws-app-ver' }, val(item.version || '—')))))
+          : h('p', { class: 'ws-empty-note' }, 'ИИ-клиенты не найдены.'));
     }
 
     async function loadOverview() {
@@ -985,6 +1016,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
 
     renderOverview();
     renderApps();
+    renderAi();
     void loadOverview();
     void loadApps('', 1);
   }

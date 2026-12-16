@@ -36,10 +36,20 @@ internal sealed class Retention(Store store, Secrets secrets, ILogger<Retention>
             )
             DELETE FROM events e USING expired WHERE e.id=expired.id
             """);
+        var aiEvents = await Store.Execute(db, """
+            WITH expired AS (
+              SELECT e.id FROM events e CROSS JOIN settings s
+              WHERE e.category='ai'
+                AND e.received_at < now() - make_interval(days => s.ai_retention_days)
+                AND NOT EXISTS (SELECT 1 FROM case_events c WHERE c.event_id=e.id)
+              ORDER BY e.received_at LIMIT 10000 FOR UPDATE OF e SKIP LOCKED
+            )
+            DELETE FROM events e USING expired WHERE e.id=expired.id
+            """);
         var deleted = await Store.Execute(db, """
             WITH expired AS (
               SELECT e.id FROM events e CROSS JOIN settings s
-              WHERE e.category <> 'screen'
+              WHERE e.category NOT IN ('screen','ai')
                 AND e.received_at < now() - make_interval(days => s.retention_days)
                 AND NOT EXISTS (SELECT 1 FROM case_events c WHERE c.event_id=e.id)
               ORDER BY e.received_at LIMIT 10000 FOR UPDATE OF e SKIP LOCKED
@@ -50,6 +60,7 @@ internal sealed class Retention(Store store, Secrets secrets, ILogger<Retention>
         await Store.Execute(db, "DELETE FROM visual_upload_tickets WHERE expires_at<now()");
         var software = await SoftwareInventory.Prune(db);
         var hardware = await HardwareInventory.Prune(db);
+        var aiInventory = await AiInventory.Prune(db);
         if (screenshots > 0)
             await Store.Audit(db, "system", "retention_delete_screenshots", screenshots.ToString());
         if (deleted > 0)
@@ -58,6 +69,10 @@ internal sealed class Retention(Store store, Secrets secrets, ILogger<Retention>
             await Store.Audit(db, "system", "retention_delete_software", software.ToString());
         if (hardware > 0)
             await Store.Audit(db, "system", "retention_delete_hardware", hardware.ToString());
+        if (aiEvents > 0)
+            await Store.Audit(db, "system", "retention_delete_ai", aiEvents.ToString());
+        if (aiInventory > 0)
+            await Store.Audit(db, "system", "retention_delete_ai_inventory", aiInventory.ToString());
         await tx.CommitAsync(token);
     }
 }

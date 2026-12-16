@@ -76,6 +76,8 @@ internal sealed class AgentContext : ApplicationContext
     private readonly EventCollector collector;
     private readonly InventoryDelivery<SoftwareInventory.Snapshot> softwareInventory;
     private readonly InventoryDelivery<HardwareInventory.Snapshot> hardwareInventory;
+    private readonly InventoryDelivery<AiInventory.Snapshot> aiInventory;
+    private readonly AiMonitor aiMonitor;
     private RegisteredClient? registeredClient;
     private RegisteredClient? pendingRegistration;
     private CachedPolicy? cachedPolicy;
@@ -114,6 +116,7 @@ internal sealed class AgentContext : ApplicationContext
         collector = new EventCollector(storage, account);
         softwareInventory = SoftwareInventory.CreateDelivery(storage);
         hardwareInventory = HardwareInventory.CreateDelivery(storage);
+        aiInventory = AiInventory.CreateDelivery(storage);
 
         icon = new NotifyIcon
         {
@@ -124,6 +127,12 @@ internal sealed class AgentContext : ApplicationContext
 
         session = new SessionMonitor((category, action, at, fields) => Record(category, "windows-session", action, fields, at));
         keyboard = new KeyboardMonitor((category, action, at, fields) => Record(category, "windows-keyboard", action, fields, at));
+        aiMonitor = new AiMonitor((action, fields) => Record("ai", "windows-ai", action, fields), () =>
+        {
+            if (ActivePolicy is { } policy && CaptureAllowed && !policy.Allows("screen-continuous") &&
+                Elapsed(ref lastEventCapture, policy.ScreenEventDelaySeconds * 1000L))
+                CaptureScreen();
+        });
         _ = GetOrigin();
         UpdateTray();
 
@@ -133,6 +142,7 @@ internal sealed class AgentContext : ApplicationContext
             session.Observe(ActivePolicy);
             keyboard.Observe(ActivePolicy);
             keyboard.FlushDue();
+            aiMonitor.Observe(ActivePolicy);
             var foreground = session.ForegroundWindow;
             if (foreground != lastWindow)
             {
@@ -292,10 +302,13 @@ internal sealed class AgentContext : ApplicationContext
                         await softwareInventory.SyncAsync(inventoryPolicy, registered.Credentials, server, stop.Token);
                     sourceStatus[HardwareInventory.Category] =
                         await hardwareInventory.SyncAsync(inventoryPolicy, registered.Credentials, server, stop.Token);
+                    sourceStatus["ai-inventory"] =
+                        await aiInventory.SyncAsync(inventoryPolicy, registered.Credentials, server, stop.Token);
                 }
                 sourceStatus["session"] = ActivePolicy?.Allows("session") == true ? session.SessionStatus : "disabled";
                 sourceStatus["focus"] = ActivePolicy?.Allows("application") == true ? session.FocusStatus : "disabled";
                 sourceStatus["keyboard"] = ActivePolicy?.Allows("keyboard") == true ? keyboard.Status : "disabled";
+                sourceStatus["ai"] = ActivePolicy?.Allows("ai") == true ? aiMonitor.Status : "disabled";
                 sourceStatus["screen"] = CaptureAllowed ?
                     (storage.CaptureCount > 0 ? "capture-pending" : screenStatus) : "disabled";
                 var reportedGap = sourceStatus["session"] == "sampling-gap" || sourceStatus["focus"] == "sampling-gap"

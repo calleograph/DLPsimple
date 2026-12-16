@@ -8,7 +8,7 @@ export const commonCategories = {
   administration: 'Администрирование', diagnostic: 'Диагностика', browser: 'Браузер', directory: 'Каталог',
   corporate: 'Корпоративный источник', security: 'Безопасность', 'test-screenshot': 'Тестовый снимок',
   file: 'Файлы и передача', print: 'Печать Windows', usb: 'USB-накопители',
-  keyboard: 'Ввод с клавиатуры', screen: 'Снимки экрана',
+  keyboard: 'Ввод с клавиатуры', screen: 'Снимки экрана', ai: 'Контроль ИИ',
 };
 const policyCategories = { ...commonCategories, screen: 'Периодические снимки экрана',
   'screen-events': 'Снимки при смене окна или вкладки', 'screen-continuous': 'Непрерывная запись экрана (1 кадр/с)',
@@ -20,6 +20,7 @@ const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журн�
   'document-gateway': 'Документный шлюз', 'windows-print': 'Журнал печати Windows',
   'windows-keyboard': 'Ввод с клавиатуры Windows', 'windows-screen': 'Снимки экрана Windows',
   'windows-file-audit': 'Доступ к файлам Windows', 'windows-usb-audit': 'USB-накопители Windows',
+  'windows-ai': 'Контроль ИИ Windows',
   'nextcloud-talk': 'Сообщения Nextcloud Talk', 'nextcloud-files-search': 'Поиск Nextcloud Files',
   'postfix-delivery': 'Доставка почты Postfix', 'postfix-milter': 'Проверка вложений Postfix',
   security: 'Система безопасности' };
@@ -28,6 +29,8 @@ export const categoryName = (value) => policyCategories[value] || val(value);
 const number = (value) => typeof value === 'number' ? value.toLocaleString('ru-RU') : val(value);
 const bytes = (value) => Number.isFinite(value) ? `${(value / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ` : '—';
 const groupLabel = (group) => group || 'Общая политика';
+const defaultAiClients = ['chatgpt.exe', 'claude.exe', 'cursor.exe', 'windsurf.exe', 'codex.exe',
+  'opencode.exe', 'ollama.exe', 'lm studio.exe', 'jan.exe', 'gemini.exe'];
 
 export function deviceGroupForm(item, refresh) {
   return form([field('Группа', 'group', { value: item.group || '', maxlength: 80,
@@ -574,6 +577,7 @@ const sourceLabels = {
   browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности', exchange: 'Exchange', keycloak: 'Keycloak Admin Events',
   'document-gateway': 'Документный шлюз S3', 'postfix-milter': 'Проверка вложений Postfix',
   'windows-keyboard': 'Ввод с клавиатуры Windows', 'windows-screen': 'Снимки экрана Windows',
+  'windows-ai': 'Контроль ИИ Windows',
 };
 const sourceStates = {
   disabled: 'Выключено у источника', ready: 'Доступен по последней проверке', 'access-denied': 'Нет доступа к журналу',
@@ -664,6 +668,13 @@ export async function policies(main, { refresh }) {
       value: current.screenJpegQuality ?? 55 }),
     field('Длинная сторона снимка, пикселей', 'screenMaxSide', { type: 'number', required: true, min: 800, max: 2560,
       value: current.screenMaxSide ?? 1280 }),
+    field('Приложения ИИ, имена процессов', 'aiClients', { type: 'textarea', rows: 3,
+      value: list(current.aiControl?.clients).join('\n') || defaultAiClients.join('\n'),
+      hint: 'По одному имени EXE на строку для категории «Контроль ИИ»: фокус, буфер обмена и инвентаризация. Содержимое промптов и буфера не сохраняется.' }),
+    h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'aiDetectSecrets',
+      checked: current.aiControl?.detectSecrets === true }), 'Проверять буфер обмена на форматы секретов при фокусе ИИ-клиента'),
+    h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'aiCaptureOnFocus',
+      checked: current.aiControl?.captureOnFocus === true }), 'Снимать экран при переходе в ИИ-клиент (нужна категория снимков экрана)'),
     field('Контакт администратора', 'contact', { value: current.contact || '' }),
     contentControl,
     field('Описание', 'description', { type: 'textarea', value: current.description || '', required: true, rows: 3, maxlength: 360 })], 'Опубликовать политику', async (data) => {
@@ -677,6 +688,8 @@ export async function policies(main, { refresh }) {
         screenEventDelaySeconds: Number(data.get('screenEventDelaySeconds')),
         screenJpegQuality: Number(data.get('screenJpegQuality')),
         screenMaxSide: Number(data.get('screenMaxSide')),
+        aiControl: { clients: data.get('aiClients').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+          detectSecrets: data.has('aiDetectSecrets'), captureOnFocus: data.has('aiCaptureOnFocus') },
         applications: data.get('applications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean), contact: data.get('contact'), description: data.get('description') } });
       if (group !== scope) location.hash = navigate(group);
       else await refresh();
@@ -1050,11 +1063,14 @@ export async function settings(main, { session, refresh }) {
     field('Срок хранения событий, дней', 'retentionDays', { type: 'number', required: true, min: 1, max: 3650, value: data.retentionDays }),
     field('Срок хранения снимков экрана, дней', 'screenshotRetentionDays', { type: 'number', required: true, min: 1, max: 3650,
       value: data.screenshotRetentionDays ?? 14, hint: 'Снимки, привязанные к расследованиям, не удаляются автоматически.' }),
+    field('Срок хранения данных контроля ИИ, дней', 'aiRetentionDays', { type: 'number', required: true, min: 1, max: 3650,
+      value: data.aiRetentionDays ?? 30, hint: 'События контроля ИИ и ИИ-инвентарь. Связанные с расследованиями события не удаляются.' }),
     originField,
   ], 'Сохранить настройки', async (values, message) => {
     const body = Object.fromEntries(values);
     body.retentionDays = Number(body.retentionDays);
     body.screenshotRetentionDays = Number(body.screenshotRetentionDays);
+    body.aiRetentionDays = Number(body.aiRetentionDays);
     const updated = await api('/settings', { method: 'PATCH', body });
     savedAddress.textContent = updated.publicOrigin;
     message.replaceChildren(h('p', { class: 'notice success' }, 'Настройки сохранены.'));
