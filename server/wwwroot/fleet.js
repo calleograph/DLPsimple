@@ -2,12 +2,15 @@ import { api, button, confirmAction, copy, date, disclosure, errorMessage, field
   link, list, listDetails, metadata, mono, panel, pill, safeDownload, table, title, val } from './ui.js';
 import { deviceGroupForm } from './pages.js';
 import { timelineHref } from './subject-search.js';
+import { openUpdateDialog, workstation } from './workstation.js';
 
 const deviceStates = { online: ['На связи', 'good'], offline: ['Вне сети', 'warn'],
   pending: ['Ожидает первого сигнала', 'neutral'], revoked: ['Отозвано', 'bad'] };
 const number = (value) => value.toLocaleString('ru-RU');
 
-export async function devices(main, { refresh, canInvestigate }) {
+export async function devices(main, options) {
+  if (options.key) return workstation(main, { deviceId: options.key, refresh: options.refresh, canInvestigate: options.canInvestigate, canViewScreenshots: options.session?.role === 'owner' });
+  const { refresh, canInvestigate } = options;
   const query = new URLSearchParams(location.hash.split('?')[1] || '');
   const [data, hierarchy] = await Promise.all([api(`/fleet/devices?${query}`), api('/fleet/groups')]);
   const parents = new Map(hierarchy.map(item => [item.name, item.parent]));
@@ -73,7 +76,11 @@ export async function devices(main, { refresh, canInvestigate }) {
     main.ownerDocument.getElementById('fleet-feedback')?.append(`Группа изменена у ${number(result.updated)} устройств.`);
   }, { compact: true });
   feedback.id = 'fleet-feedback';
-  const bulk = h('div', { class: 'fleet-bulk', hidden: true }, changeGroup);
+  const bulkUpdate = button('Обновить клиенты', { tone: 'quiet', symbol: 'releases', onclick: () => {
+    const chosen = items.filter(item => selected.has(item.id));
+    void openUpdateDialog({ devices: chosen, refresh });
+  } });
+  const bulk = h('div', { class: 'fleet-bulk', hidden: true }, h('div', { class: 'fleet-bulk-actions' }, changeGroup, bulkUpdate));
   const assignable = items.filter(item => !item.revoked);
   const selectPage = h('input', { type: 'checkbox', 'aria-label': 'Выбрать все действующие устройства на странице',
     disabled: !assignable.length, onchange: () => {
@@ -95,7 +102,7 @@ export async function devices(main, { refresh, canInvestigate }) {
         updateSelection();
       } });
     return [checkbox, h('div', { class: 'cell-stack' }, canInvestigate
-      ? h('a', { class: 'table-link', href: timelineHref({ subjectDeviceId: item.id }) }, val(item.hostname))
+      ? h('a', { class: 'table-link', href: `#devices/${id(item.id)}` }, val(item.hostname))
       : h('strong', {}, val(item.hostname)), h('small', {}, val(item.os))),
       item.group ? groupPath(item.group) : 'Без группы', pill(...(deviceStates[item.status] || [val(item.status), 'neutral'])), mono(item.version),
       date(item.lastSeen), val(item.policyVersion), val(item.queueDepth),
@@ -127,6 +134,10 @@ export async function devices(main, { refresh, canInvestigate }) {
     button('Далее', { symbol: 'arrow', disabled: data.page >= pageCount, onclick: () => goTo(data.page + 1) }));
   updateSelection();
   main.replaceChildren(title('Устройства', 'Найдите рабочую станцию, проверьте связь и назначьте группу политики.',
+    button('Обновить клиенты', { tone: 'quiet', symbol: 'releases', onclick: () => {
+      const chosen = items.filter(item => !selected.size || selected.has(item.id));
+      void openUpdateDialog({ devices: chosen, refresh });
+    } }),
     link('Пакеты Windows', '#releases', { tone: 'quiet', symbol: 'releases' }),
     button('Обновить', { symbol: 'refresh', onclick: refresh })), feedback,
     h('datalist', { id: 'fleet-group-names' }, groups.map(value => h('option', { value }))),

@@ -32,6 +32,13 @@ const icons = {
   operations: 'M3 4h18v6H3z M3 14h18v6H3z M7 7h3 M7 17h3 M17 7h1 M17 17h1',
   check: 'M5 12l4 4 10-10',
   upload: 'M3 15v5h18v-5 M12 15V3 M8 7l4-4 4 4',
+  monitor: 'M3 4h18v12H3z M8 20h8 M12 16v4',
+  keyboard: 'M3 6h18v12H3z M6 10h.01 M10 10h.01 M14 10h.01 M18 10h.01 M7 14h10',
+  browser: 'M3 5h18v14H3z M3 9h18 M7 7h.01 M10 7h.01',
+  image: 'M3 5h18v14H3z M8.5 11.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z M21 15l-4.5-4.5L8 19',
+  calendar: 'M4 6h16v14H4z M4 10h16 M8 3v4 M16 3v4',
+  chip: 'M7 7h10v10H7z M9 3v4 M15 3v4 M9 17v4 M15 17v4 M3 9h4 M3 15h4 M17 9h4 M17 15h4',
+  history: 'M4 12a8 8 0 1 0 2.3-5.6 M4 4v4h4 M12 7v5l3 2',
 };
 
 export function icon(name, size = 20) {

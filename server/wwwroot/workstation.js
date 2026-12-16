@@ -1,0 +1,927 @@
+import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, icon,
+  id, link, list, listDetails, metadata, mono, pill, title, val } from './ui.js';
+import { categoryName } from './pages.js';
+import { timelineHref } from './subject-search.js';
+
+const number = (value) => Number(value || 0).toLocaleString('ru-RU');
+const PAGE = 60;
+const pad = (value) => String(value).padStart(2, '0');
+const dayKey = (value) => `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+const parseDay = (key) => {
+  const [year, month, day] = key.split('-').map(Number);
+  return new Date(year, month - 1, day);
+};
+const startOfDay = (key) => parseDay(key);
+const endOfDay = (key) => {
+  const value = parseDay(key);
+  return new Date(value.getFullYear(), value.getMonth(), value.getDate(), 23, 59, 59, 999);
+};
+const startOfMonth = (value) => new Date(value.getFullYear(), value.getMonth(), 1);
+const monthKey = (value) => `${value.getFullYear()}-${pad(value.getMonth() + 1)}`;
+const capitalize = (value) => value.charAt(0).toLocaleUpperCase('ru') + value.slice(1);
+const timeFormat = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+const dayFormat = new Intl.DateTimeFormat('ru-RU', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const monthFormat = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric' });
+const shortDayFormat = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' });
+const weekdayShort = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+const todayKey = dayKey(new Date());
+
+const categoryLabels = {
+  keyboard: 'Ввод с клавиатуры', screen: 'Снимки экрана', browser: 'Браузер', application: 'Приложения',
+  session: 'Сеансы', file: 'Файлы и передача', print: 'Печать', usb: 'USB-накопители', security: 'Безопасность',
+  powershell: 'PowerShell', administration: 'Администрирование', diagnostic: 'Диагностика',
+  'test-screenshot': 'Тестовый снимок', directory: 'Каталог', corporate: 'Корпоративный источник',
+};
+const categoryOrder = ['keyboard', 'screen', 'browser', 'application', 'session', 'file', 'print', 'usb',
+  'security', 'powershell', 'administration', 'diagnostic', 'test-screenshot', 'directory', 'corporate'];
+const categoryIcons = {
+  keyboard: 'keyboard', screen: 'image', browser: 'browser', application: 'monitor', session: 'history',
+  file: 'document', print: 'operations', usb: 'chip', security: 'lock', powershell: 'rules',
+  administration: 'settings', diagnostic: 'diagnostics',
+};
+const labelForCategory = (key) => categoryLabels[key] || categoryName(key);
+
+const sourceLabels = {
+  session: 'Сеансы Windows', focus: 'Фокус приложений', 'windows-security': 'Процессы Windows Security',
+  'windows-session-audit': 'Сеансы Windows Security', 'windows-administration': 'Администрирование Windows Security',
+  'windows-file-audit': 'Доступ к файлам Windows', 'windows-usb-audit': 'Распознавание USB-накопителей',
+  'windows-print': 'Журнал печати Windows', 'windows-powershell': 'Windows PowerShell', 'powershell-7': 'PowerShell 7',
+  'windows-events': 'Прочие события Windows', browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности',
+  exchange: 'Exchange', keycloak: 'Keycloak Admin Events', 'document-gateway': 'Документный шлюз S3',
+  'postfix-milter': 'Проверка вложений Postfix', 'windows-keyboard': 'Ввод с клавиатуры Windows',
+  'windows-screen': 'Снимки экрана Windows',
+};
+const statusLabels = {
+  disabled: 'Выключено у источника', ready: 'Доступен', 'access-denied': 'Нет доступа к журналу',
+  'not-installed': 'Журнал не установлен', unavailable: 'Журнал недоступен', 'bookmark-recovered': 'Позиция восстановлена',
+  'queue-full': 'Очередь заполнена', 'queue-full-events-missed': 'Переполнение очереди', 'waiting-for-sample': 'Ожидается измерение',
+  'sampling-gap': 'Пропуск измерений', 'non-interactive-session': 'Нет интерактивного сеанса',
+  'notifications-unavailable': 'Уведомления недоступны', 'session-state-unavailable': 'Состояние не определено',
+  'session-disconnected': 'Сеанс отключён', 'session-locked': 'Сеанс заблокирован', 'session-logged-off': 'Вход завершён',
+  'input-state-unavailable': 'Нет данных об активности', 'foreground-unavailable': 'Нет активного окна',
+  'outside-application-policy': 'Приложение вне политики', 'event-upload-failed': 'Ошибка доставки событий',
+  'audit-disabled': 'Нативный аудит отключён', 'source-unavailable': 'Нет доступа к источнику',
+  'no-matching-events': 'Подходящих записей нет', 'matching-events-observed': 'Есть записи аудита',
+  'input-desktop-unavailable': 'Рабочий стол недоступен', 'batch-limit': 'Слишком большой период',
+  'policy-rejected-events': 'Часть записей отклонена', 'details-enabled': 'Подробный аудит',
+  'capture-pending': 'Ожидает отправки', ready_text: 'Готов',
+};
+const statusTone = (status) => {
+  if (['ready', 'matching-events-observed', 'bookmark-recovered', 'no-matching-events'].includes(status)) return 'good';
+  if (['disabled', 'waiting-for-sample', 'capture-pending', 'outside-application-policy'].includes(status)) return 'neutral';
+  if (['access-denied', 'unavailable', 'source-unavailable', 'event-upload-failed', 'queue-full'].includes(status)) return 'bad';
+  return 'warn';
+};
+const deviceState = (device) => device.revoked ? ['Отозвано', 'bad']
+  : !device.lastSeen ? ['Ожидает первого сигнала', 'neutral']
+  : Date.now() - Date.parse(device.lastSeen) <= 3 * 60_000 ? ['На связи', 'good'] : ['Вне сети', 'warn'];
+const deviceStatusText = (status) => ({ online: ['На связи', 'good'], offline: ['Вне сети', 'warn'],
+  pending: ['Ожидает первого сигнала', 'neutral'], revoked: ['Отозвано', 'bad'] }[status]
+  || [status || '—', 'neutral']);
+const durationText = (milliseconds) => {
+  const seconds = Math.round(Number(milliseconds || 0) / 100) / 10;
+  if (!Number.isFinite(seconds) || seconds <= 0) return '—';
+  if (seconds < 60) return `${seconds.toLocaleString('ru-RU')} с`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} мин ${Math.floor(seconds % 60)} с`;
+  return `${Math.floor(minutes / 60)} ч ${minutes % 60} мин`;
+};
+const memoryText = (bytes) => Number.isFinite(Number(bytes)) && Number(bytes) > 0
+  ? `${(Number(bytes) / 1024 ** 3).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} ГиБ` : '—';
+const activityLabels = { active: 'Активность', idle: 'Простой', unknown: 'Не определено' };
+const formatAccount = (account) => account || '—';
+const shortAccount = (account) => !account ? '—' : /^S-1-/.test(account) && account.length > 20
+  ? `${account.slice(0, 5)}…${account.slice(-4)}` : account;
+
+function safeUrlParts(value) {
+  try {
+    const url = new URL(value);
+    const path = (url.pathname || '/') + (url.search || '') + (url.hash || '');
+    return { href: url.href, host: url.host, path: path.length > 120 ? path.slice(0, 117) + '…' : path };
+  } catch {
+    return { href: null, host: value || '—', path: '' };
+  }
+}
+
+function sourceListFromCoverage(coverage) {
+  const rows = list(coverage?.sources).filter(item => item.count > 0 || item.revoked
+    || (item.status && item.status !== 'disabled'));
+  return rows.sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0)
+    || (sourceLabels[a.source] || a.name || '').localeCompare(sourceLabels[b.source] || b.name || '', 'ru'));
+}
+
+function accountsFromCoverage(coverage) {
+  const accounts = new Map();
+  for (const row of list(coverage?.observations)) {
+    const key = row.account || 'Сеанс без учётной записи';
+    if (!accounts.has(key)) accounts.set(key, { account: row.account || '', sessions: new Set(), applications: new Map(), duration: 0 });
+    const entry = accounts.get(key);
+    if (row.session) entry.sessions.add(row.session);
+    if (row.application) entry.applications.set(row.application, (entry.applications.get(row.application) || 0) + Number(row.durationMs || 0));
+    entry.duration += Number(row.durationMs || 0);
+  }
+  return [...accounts.values()].sort((a, b) => b.duration - a.duration);
+}
+
+function eventContextRows(event) {
+  const context = event.context || {};
+  const hidden = new Set(['keyboardText', 'screenshotId', 'sha256', 'width', 'height', 'eventId', 'recordId']);
+  const labels = {
+    application: 'Приложение', activityState: 'Активность', durationMs: 'Длительность', windowTitle: 'Заголовок окна',
+    scopeId: 'Область файлов', relativePath: 'Файл', accessMask: 'Права', printer: 'Очередь печати', pages: 'Страниц',
+    processId: 'Процесс', parentProcessId: 'Родительский процесс', commandName: 'Команда', targetSid: 'Целевая запись',
+    wtsSessionId: 'Сеанс WTS', auditChange: 'Изменение аудита', pageUrl: 'Страница', requestUrl: 'Запрос',
+    requestMethod: 'Метод', requestStatus: 'Код', requestType: 'Тип ресурса', requestError: 'Ошибка запроса',
+  };
+  return Object.entries(context).filter(([key, value]) => !hidden.has(key) && value !== '' && value !== null
+    && value !== undefined).slice(0, 7).map(([key, value]) => {
+    const label = labels[key] || key;
+    if (key === 'activityState') return [label, activityLabels[value] || val(value)];
+    if (key === 'durationMs') return [label, durationText(value)];
+    return [label, val(value)];
+  });
+}
+
+function rawDetails(context) {
+  return context && Object.keys(context).length ? disclosure('Технические данные',
+    h('div', { class: 'ws-raw' }, metadata(context))) : null;
+}
+
+function cardMeta(event) {
+  const pieces = [];
+  if (event.account) pieces.push(h('span', { title: event.account }, 'Учётная запись ', mono(shortAccount(event.account))));
+  if (event.session) pieces.push(h('span', {}, 'Сеанс ', mono(event.session)));
+  if (event.eventHostname && event.eventHostname !== event.hostname) pieces.push(h('span', {}, event.eventHostname));
+  return pieces.length ? h('footer', { class: 'ws-card-meta' }, pieces) : null;
+}
+
+function openLightbox(item, device, titleText) {
+  const screenshotId = item.context?.screenshotId;
+  if (!screenshotId) return;
+  const src = apiPath(`/fleet/devices/${id(device.id)}/screenshots/${id(screenshotId)}`);
+  const image = h('img', { class: 'ws-lightbox-img', src, alt: `Снимок экрана за ${timeFormat.format(new Date(item.occurredAt))}` });
+  const status = h('div', { class: 'ws-lightbox-status', role: 'status' });
+  image.addEventListener('error', () => status.replaceChildren(h('p', { class: 'notice error' },
+    'Не удалось загрузить снимок. Возможно, он удалён по сроку хранения.')));
+  image.addEventListener('load', () => status.replaceChildren());
+  const dialog = h('dialog', { class: 'dialog ws-modal ws-lightbox', 'aria-label': 'Снимок экрана' },
+    h('div', { class: 'ws-dialog-shell' },
+      h('header', { class: 'ws-dialog-head' }, h('div', {},
+        h('h2', {}, 'Снимок экрана'),
+        h('p', { class: 'ws-dialog-sub' }, `${capitalize(dayFormat.format(new Date(item.occurredAt)))} · ${timeFormat.format(new Date(item.occurredAt))}`)),
+        button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() })),
+      h('div', { class: 'ws-lightbox-body' }, image, status)));
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function eventCard(item, device, canViewScreenshots) {
+  const at = new Date(item.occurredAt);
+  const time = Number.isNaN(at.valueOf()) ? '—' : timeFormat.format(at);
+  const context = item.context || {};
+  const kind = item.category;
+  const commonHead = (label, symbol, extra) => h('header', { class: 'ws-card-head' },
+    h('time', { class: 'ws-card-time', datetime: item.occurredAt }, time),
+    h('span', { class: 'ws-card-kind' }, symbol && icon(symbol, 14), label),
+    extra || null);
+
+  if (kind === 'keyboard') {
+    const text = typeof context.keyboardText === 'string' ? context.keyboardText : '';
+    const application = context.application || context.processName;
+    return h('article', { class: 'ws-card ws-card-input', 'data-category': kind },
+      commonHead(item.actionLabel || 'Ввод с клавиатуры', 'keyboard',
+        application && h('span', { class: 'ws-tag', title: application }, icon('monitor', 13), application)),
+      text ? h('pre', { class: 'ws-typed', tabindex: '0' }, text)
+        : h('p', { class: 'ws-muted' }, 'Текст ввода не передан версией клиента.'),
+      cardMeta(item));
+  }
+
+  if (kind === 'screen' && context.screenshotId) {
+    if (!canViewScreenshots) {
+      return h('article', { class: 'ws-card ws-card-shot', 'data-category': kind },
+        commonHead('Снимок экрана', 'image'),
+        h('p', { class: 'ws-empty-note ws-shot-locked' }, icon('lock', 18),
+          'Просмотр снимков экрана доступен роли владельца.'),
+        h('div', { class: 'ws-shot-meta' }, h('span', {}, `${context.width || '—'}×${context.height || '—'}`),
+          item.account ? h('span', { title: item.account }, shortAccount(item.account)) : null));
+    }
+    const src = apiPath(`/fleet/devices/${id(device.id)}/screenshots/${id(context.screenshotId)}`);
+    const image = h('img', { src, alt: `Снимок экрана за ${time}`, loading: 'lazy', decoding: 'async' });
+    const viewer = h('button', { type: 'button', class: 'ws-shot-open', 'aria-label': `Открыть снимок экрана за ${time}`,
+      onclick: () => openLightbox(item, device) }, image);
+    image.addEventListener('error', () => {
+      viewer.classList.add('is-failed');
+      viewer.replaceChildren(h('span', { class: 'ws-shot-fail' }, icon('image', 24), 'Снимок недоступен'));
+    });
+    const dimensions = context.width && context.height ? `${context.width}×${context.height}` : 'JPEG';
+    return h('article', { class: 'ws-card ws-card-shot', 'data-category': kind },
+      commonHead('Снимок экрана', 'image'),
+      viewer,
+      h('div', { class: 'ws-shot-meta' }, h('span', {}, dimensions), item.account ? h('span', { title: item.account }, shortAccount(item.account)) : null));
+  }
+
+  if (kind === 'browser' && item.action === 'page-opened' && context.pageUrl) {
+    const parts = safeUrlParts(context.pageUrl);
+    return h('article', { class: 'ws-card ws-card-page', 'data-category': kind },
+      commonHead(item.actionLabel || 'Открыта страница', 'browser'),
+      parts.href ? h('a', { class: 'ws-url', href: parts.href, target: '_blank', rel: 'noopener noreferrer', title: parts.href },
+        h('strong', {}, parts.host), parts.path && h('span', {}, parts.path))
+        : h('span', { class: 'ws-url' }, parts.host),
+      cardMeta(item));
+  }
+
+  if (kind === 'browser' && item.action === 'request-completed' && context.requestUrl) {
+    const parts = safeUrlParts(context.requestUrl);
+    const statusCode = String(context.requestStatus || '');
+    const status = /^2/.test(statusCode) ? 'good' : /^3/.test(statusCode) ? 'info'
+      : /^[45]/.test(statusCode) ? 'bad' : 'neutral';
+    return h('article', { class: 'ws-card ws-card-request', 'data-category': kind },
+      commonHead(item.actionLabel || 'Завершён запрос браузера', 'browser', h('span', { class: 'ws-tags' },
+        context.requestMethod && h('span', { class: 'ws-tag' }, context.requestMethod),
+        statusCode && pill(statusCode, status),
+        context.requestType && h('span', { class: 'ws-tag' }, context.requestType))),
+      parts.href ? h('a', { class: 'ws-url', href: parts.href, target: '_blank', rel: 'noopener noreferrer', title: parts.href },
+        h('strong', {}, parts.host), parts.path && h('span', {}, parts.path))
+        : h('span', { class: 'ws-url' }, parts.host),
+      context.requestError && h('p', { class: 'ws-error-line' }, context.requestError),
+      cardMeta(item));
+  }
+
+  if (kind === 'application') {
+    const app = context.application || context.processName;
+    return h('article', { class: 'ws-card ws-card-app', 'data-category': kind },
+      commonHead(item.actionLabel || 'Приложение', 'monitor'),
+      h('h3', { class: 'ws-card-title' }, val(app)),
+      (context.durationMs || context.activityState) && h('p', { class: 'ws-line' },
+        [
+          context.activityState && (activityLabels[context.activityState] || context.activityState),
+          context.durationMs && durationText(context.durationMs),
+        ].filter(Boolean).join(' · ')),
+      cardMeta(item));
+  }
+
+  const rows = eventContextRows(item);
+  const isObservation = item.action === 'session-observed' || item.action === 'foreground-observed';
+  return h('article', { class: `ws-card ws-card-generic${isObservation ? ' ws-card-quiet' : ''}`, 'data-category': kind },
+    commonHead(item.actionLabel || item.action || labelForCategory(kind), categoryIcons[kind] || 'document'),
+    !isObservation && h('h3', { class: 'ws-card-title' }, item.actionLabel || item.action || labelForCategory(kind)),
+    rows.length > 0 && listDetails(rows),
+    item.result && !['observed', 'reported', 'success'].includes(item.result) && h('p', { class: 'ws-line' }, item.resultLabel || item.result),
+    rawDetails(item.context),
+    cardMeta(item));
+}
+
+export async function openUpdateDialog({ device = null, devices = [], refresh = null } = {}) {
+  const selected = device ? [device] : list(devices);
+  let packages = [];
+  let groups = [];
+  try {
+    [packages, groups] = await Promise.all([api('/client-releases'), api('/fleet/groups')]);
+  } catch (error) {
+    const failed = h('dialog', { class: 'dialog ws-modal ws-update-dialog' });
+    failed.append(h('div', { class: 'ws-dialog-shell' }, h('header', { class: 'ws-dialog-head' },
+      h('h2', {}, 'Обновление клиентов'), button('Закрыть', { tone: 'quiet', onclick: () => failed.close() })),
+    errorMessage(error)));
+    failed.addEventListener('close', () => failed.remove(), { once: true });
+    document.body.append(failed);
+    failed.showModal();
+    return;
+  }
+  const sortedPackages = [...list(packages)].sort((a, b) => {
+    const byDate = new Date(b.releasedAt || 0) - new Date(a.releasedAt || 0);
+    return byDate || String(b.version || '').localeCompare(String(a.version || ''), 'ru', { numeric: true });
+  });
+  const groupNames = [...new Set([...list(groups).map(item => item.name), ...selected.map(item => item.group)]
+    .filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+  const selectedGroups = [...new Set(selected.map(item => item.group).filter(Boolean))];
+  const preferredGroup = selectedGroups.length === 1 ? selectedGroups[0] : '';
+  const currentVersions = [...new Set(selected.map(item => item.version || '—'))];
+  const body = h('div', { class: 'ws-dialog-body stack' });
+  const close = button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() });
+  const dialog = h('dialog', { class: 'dialog ws-modal ws-update-dialog', 'aria-labelledby': 'ws-update-title' },
+    h('div', { class: 'ws-dialog-shell' },
+      h('header', { class: 'ws-dialog-head' }, h('div', {},
+        h('h2', { id: 'ws-update-title' }, 'Обновление клиентов'),
+        h('p', { class: 'ws-dialog-sub' }, device ? device.hostname
+          : selected.length ? `Выбрано станций: ${number(selected.length)}` : 'Массовое обновление группы')),
+        close),
+      body));
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+
+  const one = device || (selected.length === 1 ? selected[0] : null);
+  const versionSummary = selected.length
+    ? `${one ? `Текущая версия клиента ${one.hostname}: ` : 'Версии выбранных станций: '}${currentVersions.join(', ')}${preferredGroup ? ` · группа «${preferredGroup}»` : ''}`
+    : 'Выберите подготовленный пакет и группу станций.';
+  body.append(h('p', { class: 'ws-dialog-lead' }, `Обновление назначается группе целиком: станции получат подготовленный пакет через задачу Windows. ${versionSummary}`));
+  if (!sortedPackages.length) {
+    body.append(h('p', { class: 'notice' }, 'На сервере нет подготовленных пакетов Windows. ',
+      link('Сформировать пакет в разделе «Пакеты Windows»', '#releases')));
+    return;
+  }
+  if (!groupNames.length) {
+    body.append(h('p', { class: 'notice' }, 'Нет именованных групп. Назначьте станции группу в разделе «Устройства», затем вернитесь к обновлению.'));
+    return;
+  }
+  const packageChoices = Object.fromEntries(sortedPackages.map(item => [item.name,
+    `${item.version} · ${item.name}${item.size ? ` · ${(item.size / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} МБ` : ''}`]));
+  const groupChoices = Object.fromEntries(groupNames.map(name => [name, name]));
+  const formElement = form([
+    field('Подготовленный пакет', 'packageName', { choices: packageChoices, value: sortedPackages[0].name, required: true }),
+    field('Группа рабочих станций', 'group', { choices: groupChoices, value: preferredGroup || groupNames[0], required: true,
+      hint: 'Обновление получат все станции выбранной группы, у которых выдан ключ обновления.' }),
+    field('Начать не раньше (необязательно)', 'startsAt', { type: 'datetime-local',
+      hint: 'Время браузера. Пустое поле запускает выдачу задания сразу.' }),
+  ], 'Назначить обновление', async (values, message) => {
+    const starts = values.get('startsAt');
+    if (starts && !Number.isFinite(new Date(starts).valueOf())) throw new Error('Укажите корректные дату и время.');
+    if (!await confirmAction('Назначить обновление клиентов?',
+      `Группа «${values.get('group')}». Пакет ${values.get('packageName')}.`, 'Назначить обновление')) return;
+    const result = await api('/fleet/windows-rollouts', { method: 'POST', body: {
+      group: values.get('group'), packageName: values.get('packageName'),
+      startsAt: starts ? new Date(starts).toISOString() : undefined,
+    } });
+    message.replaceChildren(h('div', { class: 'notice success', role: 'status' },
+      h('p', {}, 'Обновление назначено группе. Станции получат пакет через задачу Windows.'),
+      h('div', { class: 'actions' }, link('Проверить в «Пакетах Windows»', '#releases', { symbol: 'releases' }),
+        button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() }))));
+    if (refresh) void refresh();
+  });
+  body.append(formElement);
+
+  if (selected.length === 1 || device) {
+    const target = device || selected[0];
+    const keyBox = h('div', { class: 'ws-key-box' });
+    const keyButton = button(target.updateKeyIssued ? 'Перевыпустить ключ обновления станции' : 'Выдать ключ обновления станции',
+      { tone: 'quiet', symbol: 'lock', onclick: async () => {
+        if (target.updateKeyIssued && !await confirmAction('Перевыпустить ключ обновления?',
+          'Прежний ключ станции перестанет действовать для новых заданий обновления.', 'Перевыпустить')) return;
+        keyButton.disabled = true;
+        try {
+          const result = await api('/fleet/windows-rollouts/key', { method: 'POST', body: { deviceId: target.id } });
+          target.updateKeyIssued = true;
+          keyButton.textContent = 'Перевыпустить ключ обновления станции';
+          const copied = h('small', { role: 'status' });
+          keyBox.replaceChildren(h('div', { class: 'notice success' }, h('p', {}, `Ключ обновления ${target.hostname}.`),
+            h('p', { class: 'mfa-value' }, mono(result.token)),
+            button('Скопировать ключ', { onclick: () => copy(result.token, copied) }), copied,
+            h('p', { class: 'ws-muted' }, 'Передайте ключ в защищённой конфигурации задачи Windows этой станции.')));
+        } catch (error) {
+          keyBox.replaceChildren(errorMessage(error));
+        } finally { keyButton.disabled = false; }
+      } });
+    keyBox.append(h('p', { class: 'ws-muted' }, 'Чтобы станция получала задания обновления, ей нужен ключ обновления.'));
+    keyBox.append(keyButton);
+    body.append(keyBox);
+  }
+}
+
+export async function workstation(main, { deviceId, refresh, canViewScreenshots = true }) {
+  let device;
+  try {
+    device = await api(`/fleet/devices/${id(deviceId)}`);
+  } catch (error) {
+    main.replaceChildren(title('Компьютер', ''), errorMessage(error), link('Вернуться к устройствам', '#devices'));
+    return;
+  }
+
+  main.classList.add('workstation-page');
+  let selectedDay = todayKey;
+  let month = startOfMonth(parseDay(selectedDay));
+  let selectedCategory = null;
+  let monthActivity = new Map();
+  let dayEvents = [];
+  let dayLoading = false;
+  let dayLoadingMore = false;
+  let dayError = null;
+  let dayEnd = false;
+  let dayRequest = 0;
+  let monthRequest = 0;
+  let monthLoading = false;
+
+  const calendarMount = h('div', { class: 'ws-calendar' });
+  const dayTitle = h('h2', { id: 'ws-day-title' }, '');
+  const daySummary = h('p', { class: 'ws-day-summary' }, '');
+  const dayNav = h('div', { class: 'actions ws-day-nav' });
+  const chipsMount = h('div', { class: 'ws-chips', role: 'group', 'aria-label': 'Типы событий за день' });
+  const feedback = h('div', { class: 'ws-feedback', role: 'status' });
+  const feed = h('div', { class: 'ws-feed' });
+  const moreMount = h('div', { class: 'ws-more' });
+
+  async function fetchMonth(targetMonth) {
+    const start = new Date(targetMonth.getFullYear(), targetMonth.getMonth(), 1, 0, 0, 0, 0);
+    const end = new Date(targetMonth.getFullYear(), targetMonth.getMonth() + 1, 0, 23, 59, 59, 999);
+    const query = new URLSearchParams({ subjectDeviceId: device.id, from: start.toISOString(),
+      to: end.toISOString(), tz: zone });
+    const rows = list(await api(`/events/activity?${query}`));
+    const map = new Map();
+    for (const row of rows) {
+      const key = String(row.day).slice(0, 10);
+      if (!map.has(key)) map.set(key, new Map());
+      map.get(key).set(row.category, Number(row.count) || 0);
+    }
+    return map;
+  }
+
+  const dayTotalMap = (key) => {
+    const values = monthActivity.get(key);
+    return values ? [...values.values()].reduce((sum, value) => sum + value, 0) : 0;
+  };
+  const dayCategoryMap = (key) => monthActivity.get(key) || new Map();
+
+  function renderCalendar() {
+    const year = month.getFullYear();
+    const monthIndex = month.getMonth();
+    const first = new Date(year, monthIndex, 1);
+    const daysInMonth = new Date(year, monthIndex + 1, 0).getDate();
+    const offset = (first.getDay() + 6) % 7;
+    const previous = new Date(year, monthIndex - 1, 1);
+    const next = new Date(year, monthIndex + 1, 1);
+    const navButton = (symbol, label, target, disabled) => h('button', { type: 'button', class: 'button quiet ws-cal-nav',
+      'aria-label': label, disabled, onclick: () => changeMonth(target) }, icon(symbol, 16));
+    const rows = [];
+    for (let week = 0; week < Math.ceil((offset + daysInMonth) / 7); week++) {
+      const cells = [];
+      for (let weekday = 0; weekday < 7; weekday++) {
+        const dayNumber = week * 7 + weekday - offset + 1;
+        if (dayNumber < 1 || dayNumber > daysInMonth) { cells.push(h('td', { 'aria-hidden': 'true' })); continue; }
+        const dateValue = new Date(year, monthIndex, dayNumber);
+        const key = dayKey(dateValue);
+        const total = dayTotalMap(key);
+        const categories = dayCategoryMap(key);
+        const selected = key === selectedDay;
+        const isToday = key === todayKey;
+        const details = [...categories.entries()].map(([category, count]) => `${labelForCategory(category)}: ${count}`).join(', ');
+        cells.push(h('td', {}, h('button', { type: 'button',
+          class: `ws-day${total ? ' has-events' : ''}${selected ? ' is-selected' : ''}${isToday ? ' is-today' : ''}`,
+          'data-day': key, 'aria-pressed': String(selected),
+          'aria-label': `${capitalize(dayFormat.format(dateValue))}. Событий: ${total}${details ? '. ' + details : ''}`,
+          title: `${capitalize(dayFormat.format(dateValue))}${total ? ` · ${total} событий` : ''}`,
+          onclick: () => chooseDay(key) },
+          h('strong', {}, String(dayNumber)), total > 0 ? h('small', {}, number(total)) : null)));
+      }
+      rows.push(h('tr', {}, cells));
+    }
+    calendarMount.replaceChildren(
+      h('div', { class: 'ws-cal-head' },
+        navButton('back', 'Предыдущий месяц', previous, false),
+        h('h2', { class: 'ws-cal-title', tabindex: '-1' }, capitalize(monthFormat.format(month))),
+        navButton('arrow', 'Следующий месяц', next, monthKey(next) > monthKey(new Date()))),
+      h('table', { class: 'ws-cal-table' },
+        h('caption', { class: 'sr-only' }, `Календарь событий за ${monthFormat.format(month)}`),
+        h('thead', {}, h('tr', {}, weekdayShort.map(name => h('th', { scope: 'col' }, name)))),
+        h('tbody', {}, rows)),
+      h('p', { class: 'ws-cal-note' }, monthLoading ? 'Загрузка календаря…' : `Числа — все события за день · ${zone}`));
+  }
+
+  async function loadMonth(targetMonth, { keepSelection = false } = {}) {
+    const request = ++monthRequest;
+    monthLoading = true;
+    renderCalendar();
+    try {
+      const map = await fetchMonth(targetMonth);
+      if (request !== monthRequest) return;
+      monthActivity = map;
+      monthLoading = false;
+      if (!keepSelection) {
+        const selectedInMonth = monthKey(parseDay(selectedDay)) === monthKey(targetMonth);
+        if (!selectedInMonth) {
+          const currentMonth = monthKey(targetMonth) === monthKey(new Date());
+          if (currentMonth && map.has(todayKey)) selectedDay = todayKey;
+          else {
+            const daysWithEvents = [...map.keys()].filter(key => dayTotalMap(key) > 0).sort();
+            selectedDay = daysWithEvents.length ? daysWithEvents.at(-1) : dayKey(targetMonth);
+          }
+        }
+      }
+    } catch (error) {
+      if (request !== monthRequest) return;
+      monthLoading = false;
+      calendarMount.replaceChildren(h('div', { class: 'ws-cal-error' }, errorMessage(error),
+        button('Повторить', { tone: 'quiet', onclick: () => changeMonth(month) })));
+      return;
+    }
+    renderCalendar();
+    renderDayHeader();
+  }
+
+  async function changeMonth(targetMonth) {
+    month = startOfMonth(targetMonth);
+    await loadMonth(month);
+    await loadDay(true);
+  }
+
+  async function chooseDay(key) {
+    if (key === selectedDay && !dayError && dayEvents.length) return;
+    selectedDay = key;
+    selectedCategory = null;
+    const targetMonth = startOfMonth(parseDay(key));
+    if (monthKey(targetMonth) !== monthKey(month)) {
+      month = targetMonth;
+      renderCalendar();
+      await loadMonth(month, { keepSelection: true });
+    }
+    renderCalendar();
+    renderDayHeader();
+    await loadDay(true);
+  }
+
+  async function moveDay(delta) {
+    const value = parseDay(selectedDay);
+    const next = new Date(value.getFullYear(), value.getMonth(), value.getDate() + delta);
+    await chooseDay(dayKey(next));
+  }
+
+  function renderDayHeader() {
+    const selectedDate = parseDay(selectedDay);
+    dayTitle.textContent = capitalize(dayFormat.format(selectedDate));
+    const categories = dayCategoryMap(selectedDay);
+    const total = dayTotalMap(selectedDay);
+    const shown = selectedCategory ? (categories.get(selectedCategory) || 0) : total;
+    daySummary.textContent = total ? `Событий за день: ${number(total)}${selectedCategory ? ` · выбрано: ${labelForCategory(selectedCategory)} (${number(shown)})` : ''}`
+      : 'В этот день событий нет';
+    dayNav.replaceChildren(
+      button('', { symbol: 'back', title: 'Предыдущий день', 'aria-label': 'Предыдущий день', tone: 'quiet',
+        onclick: () => moveDay(-1) }),
+      button('Сегодня', { tone: 'quiet', disabled: selectedDay === todayKey, onclick: () => chooseDay(todayKey) }),
+      button('', { symbol: 'arrow', title: 'Следующий день', 'aria-label': 'Следующий день', tone: 'quiet',
+        onclick: () => moveDay(1) }));
+    const chips = [];
+    const allChip = h('button', { type: 'button', class: 'ws-chip', 'aria-pressed': String(selectedCategory === null),
+      onclick: () => selectCategory(null) }, h('span', {}, 'Все'), h('small', {}, number(total)));
+    chips.push(allChip);
+    const keys = [...categories.keys()].sort((a, b) => {
+      const first = categoryOrder.indexOf(a), second = categoryOrder.indexOf(b);
+      return (first < 0 ? 999 : first) - (second < 0 ? 999 : second) || a.localeCompare(b);
+    });
+    for (const key of keys) {
+      chips.push(h('button', { type: 'button', class: 'ws-chip', 'aria-pressed': String(selectedCategory === key),
+        onclick: () => selectCategory(key) },
+        categoryIcons[key] && icon(categoryIcons[key], 13), h('span', {}, labelForCategory(key)),
+        h('small', {}, number(categories.get(key) || 0))));
+    }
+    chipsMount.replaceChildren(...chips);
+  }
+
+  async function selectCategory(category) {
+    selectedCategory = category;
+    renderDayHeader();
+    await loadDay(true);
+  }
+
+  function renderMore(total) {
+    if (dayLoading || dayLoadingMore || dayError) { moreMount.replaceChildren(); return; }
+    if (dayEnd || !dayEvents.length) { moreMount.replaceChildren(); return; }
+    const remaining = Math.max(0, total - dayEvents.length);
+    moreMount.replaceChildren(button(dayLoadingMore ? 'Загрузка…' : remaining > 0 ? `Показать ещё (${number(remaining)})` : 'Показать ещё',
+      { symbol: 'arrow', disabled: dayLoadingMore, onclick: () => loadDay(false) }));
+  }
+
+  function renderFeed() {
+    const total = selectedCategory ? (dayCategoryMap(selectedDay).get(selectedCategory) || 0) : dayTotalMap(selectedDay);
+    if (dayLoading && !dayEvents.length) {
+      feed.replaceChildren(h('div', { class: 'loading', role: 'status' }, 'Загрузка событий…'));
+      renderMore(total);
+      return;
+    }
+    if (dayError) {
+      feed.replaceChildren(errorMessage(dayError), button('Повторить запрос', { symbol: 'refresh', onclick: () => loadDay(true) }));
+      renderMore(total);
+      return;
+    }
+    if (!dayEvents.length) {
+      feed.replaceChildren(h('p', { class: 'empty' }, selectedCategory
+        ? `За ${capitalize(dayFormat.format(parseDay(selectedDay)))} событий типа «${labelForCategory(selectedCategory)}» нет. Снимите фильтр или выберите другой день.`
+        : `За ${capitalize(dayFormat.format(parseDay(selectedDay)))} событий нет. Выберите день с числом в календаре или нажмите «Сегодня».`));
+      renderMore(total);
+      return;
+    }
+    feed.replaceChildren(...dayEvents.map(item => {
+      const card = eventCard(item, device, canViewScreenshots);
+      card.dataset.eventId = item.id;
+      return card;
+    }));
+    renderMore(total);
+  }
+
+  async function loadDay(reset) {
+    if (dayLoadingMore) return;
+    const request = ++dayRequest;
+    if (reset) {
+      dayEvents = [];
+      dayEnd = false;
+      dayError = null;
+      dayLoading = true;
+    } else {
+      dayLoadingMore = true;
+      renderMore(selectedCategory ? (dayCategoryMap(selectedDay).get(selectedCategory) || 0) : dayTotalMap(selectedDay));
+    }
+    if (reset) {
+      feedback.replaceChildren();
+      renderFeed();
+    }
+    syncMoreButton();
+    try {
+      const query = new URLSearchParams({ subjectDeviceId: device.id,
+        from: startOfDay(selectedDay).toISOString(), to: endOfDay(selectedDay).toISOString(), limit: String(PAGE) });
+      if (selectedCategory) query.set('category', selectedCategory);
+      if (!reset && dayEvents.length) query.set('before', dayEvents.at(-1).id);
+      const items = list(await api(`/events?${query}`));
+      if (request !== dayRequest) return;
+      if (reset) dayEvents = items;
+      else {
+        const known = new Set(dayEvents.map(item => item.id));
+        dayEvents = [...dayEvents, ...items.filter(item => !known.has(item.id))];
+      }
+      dayEnd = items.length < PAGE;
+      dayLoading = false;
+      dayLoadingMore = false;
+      if (reset) renderFeed();
+      else appendCards(items);
+      renderMore(selectedCategory ? (dayCategoryMap(selectedDay).get(selectedCategory) || 0) : dayTotalMap(selectedDay));
+    } catch (error) {
+      if (request !== dayRequest) return;
+      dayLoading = false;
+      dayLoadingMore = false;
+      dayError = error;
+      renderFeed();
+    }
+  }
+
+  function appendCards(items) {
+    const knownIds = new Set([...feed.querySelectorAll('[data-event-id]')].map(node => node.dataset.eventId));
+    const fragment = document.createDocumentFragment();
+    for (const item of items) {
+      if (knownIds.has(item.id)) continue;
+      const card = eventCard(item, device, canViewScreenshots);
+      card.dataset.eventId = item.id;
+      fragment.append(card);
+    }
+    feed.append(fragment);
+  }
+
+  function syncMoreButton() {
+    const total = selectedCategory ? (dayCategoryMap(selectedDay).get(selectedCategory) || 0) : dayTotalMap(selectedDay);
+    renderMore(total);
+  }
+
+  function groupDialog() {
+    const dialog = h('dialog', { class: 'dialog ws-modal ws-group-dialog', 'aria-labelledby': 'ws-group-title' });
+    const body = h('div', { class: 'ws-dialog-body stack' });
+    const close = button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() });
+    dialog.append(h('div', { class: 'ws-dialog-shell' }, h('header', { class: 'ws-dialog-head' },
+      h('div', {}, h('h2', { id: 'ws-group-title' }, 'Группа компьютера'),
+        h('p', { class: 'ws-dialog-sub' }, `${device.hostname} · сейчас: ${device.group || 'без группы'}`)), close), body));
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+    body.append(h('div', { class: 'loading', role: 'status' }, 'Загрузка групп…'));
+    void api('/fleet/groups').then(hierarchy => {
+      const parents = new Map(list(hierarchy).map(item => [item.name, item.parent]));
+      const path = (name) => {
+        const names = [name];
+        for (let parent = parents.get(name); parent && !names.includes(parent); parent = parents.get(parent)) names.unshift(parent);
+        return names.join(' › ');
+      };
+      const names = [...new Set([...list(hierarchy).map(item => item.name), device.group].filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+      const choices = { '': 'Без группы', ...Object.fromEntries(names.map(name => [name, path(name)])) };
+      const edit = form([field('Группа компьютера', 'group', { choices, value: device.group || '',
+        hint: 'Группа без собственной версии политики наследует родительскую, затем общую.' })], 'Сохранить группу', async values => {
+        await api(`/devices/${id(device.id)}/group`, { method: 'PATCH', body: { group: values.get('group').trim() } });
+        dialog.close();
+        if (refresh) await refresh();
+      }, { compact: true });
+      body.replaceChildren(h('p', { class: 'ws-dialog-lead' }, 'Группа определяет политику сбора и массовые операции обновления.'), edit);
+    }).catch(error => {
+      body.replaceChildren(errorMessage(error), button('Повторить', { tone: 'quiet', onclick: () => {
+        dialog.close();
+        groupDialog();
+      } }));
+    });
+  }
+
+  function openInfoDialog() {
+    const dialog = h('dialog', { class: 'dialog ws-modal ws-info-dialog', 'aria-labelledby': 'ws-info-title' });
+    const overviewPanel = h('section', { id: 'ws-info-panel-overview', class: 'ws-dialog-body', role: 'tabpanel', 'aria-labelledby': 'ws-tab-overview' });
+    const appsPanel = h('section', { id: 'ws-info-panel-apps', class: 'ws-dialog-body', role: 'tabpanel', 'aria-labelledby': 'ws-tab-apps', hidden: true });
+    const close = button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() });
+    const state = { overviewLoaded: false, overviewError: null, coverage: null, inventory: null,
+      apps: null, appQuery: '', appPage: 1, appLoading: false, appError: null };
+    const overviewContent = h('div', { class: 'ws-info-content' });
+    const appsContent = h('div', { class: 'ws-info-content' });
+    overviewPanel.append(overviewContent);
+    const tabOverview = h('button', { type: 'button', class: 'ws-tab', id: 'ws-tab-overview', role: 'tab',
+      'aria-selected': 'true', 'aria-controls': 'ws-info-panel-overview' }, 'Компьютер и пользователи');
+    const tabApps = h('button', { type: 'button', class: 'ws-tab', id: 'ws-tab-apps', role: 'tab',
+      'aria-selected': 'false', 'aria-controls': 'ws-info-panel-apps' }, 'Установленные приложения');
+    const tabs = h('div', { class: 'ws-tabs', role: 'tablist', 'aria-label': 'Сведения о компьютере' }, tabOverview, tabApps);
+    const showTab = (name) => {
+      const overview = name === 'overview';
+      tabOverview.setAttribute('aria-selected', String(overview));
+      tabApps.setAttribute('aria-selected', String(!overview));
+      overviewPanel.hidden = !overview;
+      appsPanel.hidden = overview;
+    };
+    tabOverview.addEventListener('click', () => showTab('overview'));
+    tabApps.addEventListener('click', () => showTab('apps'));
+    tabs.addEventListener('keydown', event => {
+      if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+      event.preventDefault();
+      showTab(tabOverview.getAttribute('aria-selected') === 'true' ? 'apps' : 'overview');
+      (tabOverview.getAttribute('aria-selected') === 'true' ? tabOverview : tabApps).focus();
+    });
+    appsPanel.append(appsContent);
+    dialog.append(h('div', { class: 'ws-dialog-shell' },
+      h('header', { class: 'ws-dialog-head' }, h('div', {},
+        h('h2', { id: 'ws-info-title' }, 'Сведения о компьютере'),
+        h('p', { class: 'ws-dialog-sub' }, `${device.hostname} · ${device.os} · клиент ${device.version}${device.group ? ` · группа «${device.group}»` : ''}`)), close),
+      tabs, overviewPanel, appsPanel));
+    dialog.addEventListener('close', () => dialog.remove(), { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+
+    function renderOverview() {
+      if (state.overviewError) {
+        overviewContent.replaceChildren(errorMessage(state.overviewError),
+          button('Повторить запрос', { tone: 'quiet', onclick: () => loadOverview() }));
+        return;
+      }
+      if (!state.overviewLoaded) {
+        overviewContent.replaceChildren(h('div', { class: 'loading', role: 'status' }, 'Загрузка сведений о компьютере…'));
+        return;
+      }
+      const hardware = state.inventory?.hardware;
+      const inventory = state.inventory?.inventory;
+      const accounts = accountsFromCoverage(state.coverage);
+      const sources = sourceListFromCoverage(state.coverage);
+      const hardwareBlock = hardware ? listDetails([
+        ['Архитектура', hardware.architecture || '—'],
+        ['Логические процессоры', number(hardware.logicalCpuCount)],
+        ['Установленная память', memoryText(hardware.memoryBytes)],
+        ['Снимок оборудования', hardware.collectedAt ? date(hardware.collectedAt) : '—'],
+      ]) : h('p', { class: 'ws-empty-note' }, 'Снимок оборудования ещё не поступал. Включите категорию «Оборудование Windows» в политике.');
+      const accountsBlock = accounts.length ? h('ul', { class: 'ws-people' }, accounts.slice(0, 12).map(item => {
+        const apps = [...item.applications.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => name);
+        return h('li', {},
+          h('span', { class: 'ws-avatar', 'aria-hidden': 'true' }, icon('users', 16)),
+          h('div', { class: 'ws-person-main' }, h('strong', { title: item.account }, formatAccount(item.account)),
+            h('small', {}, [
+              item.sessions.size ? `Сеансы: ${[...item.sessions].join(', ')}` : '',
+              item.duration ? `наблюдалось ${durationText(item.duration)}` : '',
+              apps.length ? `приложения: ${apps.join(', ')}` : '',
+            ].filter(Boolean).join(' · '))));
+      })) : h('p', { class: 'ws-empty-note' }, 'Учётные записи появятся после событий сеансов или измерений приложений.');
+      const sourcesBlock = sources.length ? h('ul', { class: 'ws-sources' }, sources.slice(0, 30).map(item => {
+        const status = item.status || (item.revoked ? 'revoked' : item.currentBinding ? 'ready' : '');
+        return h('li', {}, h('div', { class: 'ws-source-name' }, h('strong', {}, sourceLabels[item.source] || item.name || item.source),
+          item.count > 0 ? h('small', {}, `Событий: ${number(item.count)}`) : null),
+        h('span', { class: 'ws-source-state' }, pill(statusLabels[status] || status || '—', statusTone(status))));
+      })) : h('p', { class: 'ws-empty-note' }, 'Диагностика источников ещё не поступала.');
+      overviewContent.replaceChildren(
+        h('div', { class: 'ws-info-grid' },
+          h('section', { class: 'ws-info-section' }, h('h3', {}, 'Оборудование'), hardwareBlock),
+          h('section', { class: 'ws-info-section' }, h('h3', {}, 'Пользователи'),
+            h('p', { class: 'ws-section-note' }, `По наблюдениям за последние 30 дней · ${zone}`), accountsBlock)),
+        h('section', { class: 'ws-info-section' }, h('h3', {}, 'Источники и состояние сбора'), sourcesBlock),
+        h('div', { class: 'ws-info-links' },
+          h('p', { class: 'ws-muted' }, `Снимок ПО: ${inventory?.softwareAt ? date(inventory.softwareAt) : 'ещё не поступал'}${inventory?.softwareCount != null ? ` · приложений: ${number(inventory.softwareCount)}` : ''}.`),
+          button('Открыть приложения', { tone: 'quiet', symbol: 'software', onclick: () => { showTab('apps'); tabApps.focus(); } })));
+    }
+
+    async function loadOverview() {
+      state.overviewLoaded = false;
+      state.overviewError = null;
+      renderOverview();
+      try {
+        const now = new Date();
+        const from = new Date(now.valueOf() - 30 * 86_400_000);
+        const [inventory, coverage] = await Promise.all([
+          api(`/events/workstations/${id(device.id)}?${new URLSearchParams({ q: state.appQuery, page: String(state.appPage) })}`),
+          api(`/events/coverage/${id(device.id)}?${new URLSearchParams({ from: from.toISOString(), to: now.toISOString() })}`),
+        ]);
+        state.inventory = inventory;
+        state.coverage = coverage;
+        state.overviewLoaded = true;
+      } catch (error) { state.overviewError = error; }
+      renderOverview();
+    }
+
+    function renderApps() {
+      if (state.appError) {
+        appsContent.replaceChildren(errorMessage(state.appError),
+          button('Повторить запрос', { tone: 'quiet', onclick: () => loadApps(state.appQuery, state.appPage) }));
+        return;
+      }
+      if (state.appLoading) {
+        appsContent.replaceChildren(h('div', { class: 'loading', role: 'status' }, 'Загрузка установленных приложений…'));
+        return;
+      }
+      const inventory = state.apps?.inventory;
+      if (!inventory) { appsContent.replaceChildren(h('p', { class: 'ws-empty-note' }, 'Сведений о приложениях пока нет.')); return; }
+      const search = form([field('Поиск по названию приложения', 'q', { type: 'search', maxlength: 180,
+        value: state.appQuery, placeholder: 'Например, браузер или офис' })], 'Найти', async values => {
+        state.appQuery = values.get('q').trim();
+        state.appPage = 1;
+        await loadApps(state.appQuery, 1);
+      }, { compact: true });
+      search.classList.add('ws-app-search');
+      const rows = list(inventory.software);
+      const listBlock = !inventory.softwareAt
+        ? h('p', { class: 'ws-empty-note' }, 'Снимок инвентаризации ещё не поступал. Включите категорию «Установленные приложения Windows» в политике.')
+        : rows.length ? h('ul', { class: 'ws-apps-list' }, rows.map(app => h('li', {},
+          h('div', { class: 'ws-app-main' }, h('strong', { class: 'ws-app-name' }, val(app.name)),
+            app.publisher && h('small', { class: 'ws-app-pub' }, app.publisher)),
+          h('span', { class: 'ws-app-ver' }, val(app.version)))))
+          : h('p', { class: 'ws-empty-note' }, state.appQuery ? 'По запросу приложений не найдено. Уточните название.' : 'Установленные приложения не найдены.');
+      const pageCount = Math.max(1, Math.ceil((inventory.softwareCount || 0) / 50));
+      const pager = inventory.softwareCount > 50 ? h('div', { class: 'ws-pager' },
+        button('Назад', { symbol: 'back', disabled: inventory.page <= 1, onclick: () => loadApps(state.appQuery, inventory.page - 1) }),
+        h('span', {}, `Страница ${number(inventory.page)} из ${number(pageCount)}`),
+        button('Далее', { symbol: 'arrow', disabled: inventory.page >= pageCount, onclick: () => loadApps(state.appQuery, inventory.page + 1) })) : null;
+      appsContent.replaceChildren(
+        h('p', { class: 'ws-muted' }, `Снимок ПО: ${inventory.softwareAt ? date(inventory.softwareAt) : '—'} · приложений: ${number(inventory.softwareCount || 0)}${state.appQuery ? ` · найдено: ${number(inventory.softwareCount || 0)}` : ''}`),
+        search, listBlock, pager);
+    }
+
+    async function loadApps(query, page) {
+      state.appLoading = true;
+      state.appError = null;
+      state.appQuery = query || '';
+      state.appPage = page || 1;
+      renderApps();
+      try {
+        const data = await api(`/events/workstations/${id(device.id)}?${new URLSearchParams({ q: state.appQuery, page: String(state.appPage) })}`);
+        state.apps = data;
+        if (!state.inventory) state.inventory = data;
+      } catch (error) { state.appError = error; }
+      state.appLoading = false;
+      renderApps();
+    }
+
+    renderOverview();
+    renderApps();
+    void loadOverview();
+    void loadApps('', 1);
+  }
+
+  const status = deviceState(device);
+  const actionButtons = h('div', { class: 'actions ws-actions' },
+    button('Сведения о компьютере', { tone: 'primary', symbol: 'monitor', onclick: () => openInfoDialog() }),
+    button('Обновить клиент', { symbol: 'releases', onclick: () => void openUpdateDialog({ device, refresh }) }),
+    button('Группа', { symbol: 'settings', tone: 'quiet', onclick: () => groupDialog() }),
+    link('Хронология', timelineHref({ subjectDeviceId: device.id }), { tone: 'quiet', symbol: 'history' }),
+    button('', { symbol: 'refresh', tone: 'quiet', title: 'Обновить сведения', 'aria-label': 'Обновить сведения',
+      onclick: () => refresh ? refresh() : location.reload() }));
+  const summaryCells = [
+    ['Клиент', mono(device.version), 'Версия агента'],
+    ['Последний сигнал', device.lastSeen ? date(device.lastSeen) : '—', status[0]],
+    ['Политика', `v${device.policyVersion ?? 0}`, device.group ? 'Группа: ' + device.group : 'Общая политика'],
+    ['Очередь', number(device.queueDepth || 0), 'Событий к отправке'],
+    ['Зарегистрирован', date(device.registeredAt), device.revoked ? 'Регистрация отозвана' : 'Действующая регистрация'],
+  ];
+  const hero = h('section', { class: 'ws-hero', 'aria-labelledby': 'ws-hostname' },
+    h('div', { class: 'ws-hero-main' },
+      h('div', { class: 'ws-crumb' }, link('Устройства', '#devices', { tone: 'quiet', symbol: 'back' })),
+      h('div', { class: 'ws-title-line' }, h('h1', { id: 'ws-hostname', tabindex: '-1' }, device.hostname),
+        pill(...status)),
+      h('p', { class: 'ws-hero-sub' }, `${device.os || 'Операционная система не указана'} · ${device.group ? `группа «${device.group}»` : 'без группы'}`),
+      device.error && h('p', { class: 'ws-error-line' }, `Ошибка на станции: ${device.error}`)),
+    actionButtons);
+  const metrics = h('dl', { class: 'ws-summary-grid' }, summaryCells.map(([label, value, hint]) =>
+    h('div', { class: 'ws-summary-item' }, h('dt', {}, label), h('dd', {}, value), h('small', {}, hint))));
+
+  const telemetry = h('section', { class: 'panel ws-telemetry', 'aria-labelledby': 'ws-telemetry-title' },
+    h('header', { class: 'panel-header ws-telemetry-head' },
+      h('div', {}, h('h2', { id: 'ws-telemetry-title' }, 'Телеметрия'),
+        h('p', { class: 'ws-telemetry-sub' }, 'Ввод, снимки экрана, страницы и события — по дням.')),
+      h('span', { class: 'count' }, 'Время в вашем часовом поясе')),
+    h('div', { class: 'ws-telemetry-body' },
+      h('aside', { class: 'ws-side' }, calendarMount),
+      h('div', { class: 'ws-main' },
+        h('header', { class: 'ws-day-head' },
+          h('div', { class: 'ws-day-title' }, dayTitle, daySummary),
+          dayNav),
+        chipsMount,
+        feedback,
+        feed,
+        moreMount)));
+
+  main.replaceChildren(hero, metrics, telemetry);
+  renderCalendar();
+  renderDayHeader();
+  renderFeed();
+  await loadMonth(month, { keepSelection: true });
+  if (!dayTotalMap(selectedDay)) {
+    const activeDays = [...monthActivity.keys()].filter(key => dayTotalMap(key) > 0).sort();
+    if (activeDays.length) {
+      selectedDay = activeDays.at(-1);
+      renderCalendar();
+    }
+  }
+  dayTitle.textContent = capitalize(dayFormat.format(parseDay(selectedDay)));
+  renderDayHeader();
+  await loadDay(true);
+}

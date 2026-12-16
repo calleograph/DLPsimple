@@ -12,6 +12,7 @@ internal static partial class ScreenCapture
     {
         api.MapPost("/device/screenshots/{id:guid}", Submit).RequireRateLimiting("capture");
         api.MapGet("/screenshots/{id:guid}", Read).RequireAuthorization("owner");
+        api.MapGet("/fleet/devices/{deviceId:guid}/screenshots/{id:guid}", ReadForDevice).RequireAuthorization("owner");
     }
 
     private const int MaxScreenshot = 4 * 1024 * 1024;
@@ -91,6 +92,29 @@ internal static partial class ScreenCapture
         await Store.Execute(db, "UPDATE devices SET last_seen=now(),last_event_received_at=now() WHERE id=$1", device);
         await tx.CommitAsync(token);
         return Results.NoContent();
+    }
+
+    private static async Task<IResult> ReadForDevice(Guid deviceId, Guid id, HttpContext http, Store store, Secrets secrets)
+    {
+        await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        await using var command = Store.Command(db, """
+            SELECT content_protected,sha256 FROM screenshots WHERE id=$1 AND device_id=$2
+            """, id, deviceId);
+        byte[] bytes;
+        string hash;
+        await using (var row = await command.ExecuteReaderAsync())
+        {
+            if (!await row.ReadAsync())
+                throw new RequestError("Снимок экрана не найден.", 404);
+            bytes = secrets.Unprotect(row.GetFieldValue<byte[]>(0), $"screenshot:{id}");
+            hash = row.GetString(1);
+        }
+        if (!Convert.ToHexStringLower(SHA256.HashData(bytes)).Equals(hash, StringComparison.Ordinal))
+            throw new RequestError("Нарушена целостность снимка экрана.", 409);
+        await Store.Audit(db, Accounts.Actor(http), "view_screenshot", $"{deviceId:D}:{id:D}");
+        await tx.CommitAsync();
+        return Results.File(bytes, "image/jpeg");
     }
 
     private static async Task<IResult> Read(Guid id, Guid? caseId, HttpContext http, Store store, Secrets secrets)

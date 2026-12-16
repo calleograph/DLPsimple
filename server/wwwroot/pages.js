@@ -71,7 +71,7 @@ function eventDetail(event, { caseId, forSubject, canReadScreenshots } = {}) {
     h('ul', { class: 'event-materials' }, materials), event.moreMaterials && h('a', { href: `#cases/${id(caseId)}` }, 'Открыть все материалы дела')),
   canReadScreenshots && caseId && event.context?.screenshotId && h('div', { class: 'actions' },
     link('Открыть снимок экрана', apiPath(`/screenshots/${id(event.context.screenshotId)}?caseId=${id(caseId)}`), { symbol: 'images' })),
-  event.context && h('section', { class: 'context' }, h('h3', {}, 'Контекст'), metadata(event.context))];
+  event.context && disclosure('Технический контекст', h('div', { class: 'context' }, metadata(event.context)))];
 }
 
 function openEventDetail(event, options) {
@@ -85,7 +85,7 @@ function openEventDetail(event, options) {
   close.focus();
 }
 
-const eventDescription = (event, options) => disclosure('Подробнее', eventDetail(event, options));
+const eventDescription = (event, options) => disclosure('Сведения о событии', eventDetail(event, options));
 
 export function eventsTable(items, options) {
   return table('События', ['Время', 'Действие', 'Компьютер и доставка', 'Учётная запись', 'Источник', 'Контекст'], items.map((item) => [
@@ -262,15 +262,34 @@ export async function events(main, { key, session }) {
   }));
   const head = caseId ? title('Хронология дела', 'Связанные события и подтверждающие материалы.',
     link('К расследованию', `#cases/${id(caseId)}`, { tone: 'quiet', symbol: 'back' }))
-    : title('Хронология', 'События рабочих станций и подключённых источников аудита.');
+    : title('Хронология', hasSubject ? '' : 'События рабочих станций и подключённых источников аудита.');
   const workstation = subject.subjectDeviceId && !caseId && workstationDetails(subject.subjectDeviceId);
   const coverage = !caseId && (subject.subjectDeviceId || subject.deviceId)
     ? sourceCoverage(subject.subjectDeviceId || subject.deviceId) : null;
   const related = !caseId && hasSubject ? subjectEvidence(subject) : null;
-  main.replaceChildren(...[head, scope, subjectPanel, coverage?.section, related?.section, workstation,
-    h('section', { class: 'surface filters', 'aria-label': 'Фильтры событий' }, controls),
-    panel('События', [h('div', { class: 'chronology-toolbar' }, modes), progress, rendered], count),
-    activityPanel].filter(Boolean));
+  main.classList.add('chronology-page');
+  const filterLabel = h('span', {}, 'Фильтры');
+  const filtersPanel = disclosure(filterLabel, controls);
+  const extra = [coverage?.section, related?.section, workstation].filter(Boolean);
+  const tools = h('div', { class: 'chronology-tools' }, filtersPanel,
+    extra.length > 0 && disclosure('Сведения об объекте', extra));
+  const eventsPanel = panel('События', [progress, rendered], count);
+  eventsPanel.querySelector('.panel-header').insertBefore(modes, count);
+  main.replaceChildren(...[head, scope, subjectPanel, tools, eventsPanel, activityPanel].filter(Boolean));
+
+  function updateFilters(values, start, end) {
+    const labels = ['origin', 'category', 'material'].map(name => {
+      const field = controls.elements.namedItem(name);
+      return values[name] && [...(field?.options || [])].find(option => option.value === values[name])?.text;
+    }).filter(Boolean);
+    if (values.q) labels.push('«' + values.q + '»');
+    const period = values.from || values.to ? date(start) + ' – ' + date(end) : 'Последние 7 дней';
+    filterLabel.textContent = ['Фильтры', period, ...labels].join(' · ');
+    if (filtersPanel.open) {
+      filtersPanel.open = false;
+      filtersPanel.querySelector('summary').focus();
+    }
+  }
 
   function currentPeriod() {
     if (!state) return {};
@@ -318,8 +337,8 @@ export async function events(main, { key, session }) {
       Object.entries(filters).map(([category, name]) =>
         h('a', { class: 'button quiet', 'aria-current': category === current ? 'page' : null,
           href: forSubject({ ...subject, category, origin: '', q: '', material: '' }) }, name)));
-    scope.replaceChildren(h('div', {}, h('strong', {}, 'Выбранный объект'), h('p', {}, label)),
-      h('div', { class: 'actions' }, change, link('Все объекты', forSubject({}), { tone: 'quiet' })), shortcuts);
+    scope.replaceChildren(h('strong', {}, label),
+      h('div', { class: 'actions' }, change, link('Все объекты', forSubject({}), { tone: 'quiet' })), disclosure('Разделы объекта', shortcuts));
   }
   function render() {
     if (!state) return;
@@ -416,6 +435,7 @@ export async function events(main, { key, session }) {
       state = { pages: [items], from, to, values: filter, range: { start, end }, month: monthStart(end) };
       selected = null;
       if (remember) history.replaceState(null, '', timelineHref({ ...filter, from: values.from && from, to: values.to && to }));
+      updateFilters(filter, start, end);
       showScope(items);
       render();
       coverage?.select(state);

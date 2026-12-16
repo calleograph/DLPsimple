@@ -49,6 +49,7 @@ internal static partial class Devices
         api.MapPost("/devices/{id:guid}/revoke", Revoke).RequireAuthorization("manage");
         api.MapPatch("/devices/{id:guid}/group", ChangeGroup).RequireAuthorization("manage");
         api.MapGet("/fleet/devices", Fleet).RequireAuthorization("manage");
+        api.MapGet("/fleet/devices/{id:guid}", DeviceDetails).RequireAuthorization("manage");
         api.MapPatch("/fleet/devices/group", ChangeFleetGroup).RequireAuthorization("manage");
         api.MapGet("/fleet/versions", FleetVersions).RequireAuthorization("manage");
         api.MapGet("/events", Timeline).RequireAuthorization("investigate");
@@ -116,6 +117,24 @@ internal static partial class Devices
                 'items', coalesce((SELECT jsonb_agg(entry ORDER BY {ordering}) FROM directory),'[]'::jsonb))::text
             """, term, group is null, groupName, state, clientVersion, (currentPage - 1) * pageSize, pageSize, currentPage,
             includeDescendants == true));
+    }
+
+    private static async Task<IResult> DeviceDetails(Guid id, Store store)
+    {
+        await using var db = await store.Open();
+        var data = await Store.Json(db, """
+            SELECT jsonb_build_object('id',id,'hostname',hostname,'os',os,'version',version,
+                'registeredAt',registered_at,'lastSeen',last_seen,'policyVersion',policy_version,
+                'queueDepth',queue_depth,'error',error,'sourceStatus',source_status,'status',state,
+                'revoked',revoked,'group',group_name,'sourceKind',source_kind,
+                'updateKeyIssued',EXISTS(SELECT 1 FROM windows_deployment_keys k WHERE k.device_id=devices.id))::text
+            FROM (SELECT *, CASE WHEN revoked THEN 'revoked' WHEN last_seen IS NULL THEN 'pending'
+                WHEN last_seen >= now() - interval '3 minutes' THEN 'online' ELSE 'offline' END state
+                FROM devices WHERE id=$1 AND source_kind='windows') devices
+            """, id);
+        if (data.ValueKind != JsonValueKind.Object)
+            throw new RequestError("Рабочая станция не найдена.", 404);
+        return Results.Ok(data);
     }
 
     private static async Task<IResult> ChangeFleetGroup(FleetGroupInput input, HttpContext http, Store store)

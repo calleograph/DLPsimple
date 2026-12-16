@@ -181,22 +181,32 @@ internal static partial class Devices
 
     private static async Task<IResult> Activity(HttpContext http, Store store, DateTimeOffset? from, DateTimeOffset? to,
         Guid? deviceId, string? account, string? category, string? q, string? origin, Guid? caseId, string? material,
-        Guid? subjectDeviceId, string? configuredAccount)
+        Guid? subjectDeviceId, string? configuredAccount, string? tz = null)
     {
         var (filters, _) = TimelineFilters(from, to, category, deviceId, q, account, origin, caseId, material,
             subjectDeviceId, configuredAccount);
+        var zone = "";
+        if (!string.IsNullOrWhiteSpace(tz))
+        {
+            zone = Store.Require(tz, "Часовой пояс", 100);
+            try { _ = TimeZoneInfo.FindSystemTimeZoneById(zone); }
+            catch (Exception error) when (error is TimeZoneNotFoundException or InvalidTimeZoneException)
+            {
+                throw new RequestError("Неизвестный часовой пояс.");
+            }
+        }
         await using var db = await store.Open();
         await using var access = caseId is null ? null : await db.BeginTransactionAsync(http.RequestAborted);
         if (caseId is Guid caseKey)
             await Investigations.RequireAccess(db, caseKey, Accounts.UserId(http));
         var data = await Store.Json(db, $$"""
             SELECT coalesce(jsonb_agg(s ORDER BY s->>'day'),'[]')::text FROM (
-              SELECT jsonb_build_object('day',(e.occurred_at AT TIME ZONE 'UTC')::date,
+              SELECT jsonb_build_object('day',(e.occurred_at AT TIME ZONE (CASE WHEN $12='' THEN 'UTC' ELSE $12 END))::date,
                        'category',e.category,'count',count(*)) s
               FROM events e JOIN devices d ON d.id=e.device_id
               {{TimelineWhere}}
-              GROUP BY (e.occurred_at AT TIME ZONE 'UTC')::date,e.category) x
-            """, filters);
+              GROUP BY (e.occurred_at AT TIME ZONE (CASE WHEN $12='' THEN 'UTC' ELSE $12 END))::date,e.category) x
+            """, [.. filters, zone]);
         await Store.Audit(db, Accounts.Actor(http), "view_activity", (caseId ?? deviceId ?? subjectDeviceId)?.ToString() ?? "all");
         if (access is not null)
             await access.CommitAsync(http.RequestAborted);
