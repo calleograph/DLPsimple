@@ -263,8 +263,7 @@ internal static partial class Devices
 
     private static async Task<IResult> ClientKit(KitInput input, HttpContext http, Store store)
     {
-        var minutes = input.Minutes ?? 60;
-        if (minutes is < 1 or > 120)
+        if (input.Minutes is { } supplied && (supplied is < 1 or > 120))
             throw new RequestError("Срок действия кода должен составлять от 1 до 120 минут.");
         var group = Store.Require(input.Group, "Группа", 80, 0);
         var releases = (await Administration.ReadReleases()).Where(item =>
@@ -285,17 +284,18 @@ internal static partial class Devices
         var origin = await Store.Scalar<string>(db, "SELECT public_origin FROM settings WHERE singleton");
         if (string.IsNullOrWhiteSpace(origin)) origin = Store.Setting("DLP_PUBLIC_ORIGIN");
         origin = Store.Origin(origin.Length > 0 ? origin : "https://" + http.Request.Host);
+        // The package is shared by all workstations: no per-computer codes are issued.
         var token = Secrets.NewToken();
-        var expiresAt = DateTime.UtcNow.AddMinutes(minutes);
+        var expiresAt = DateTime.UtcNow.AddYears(10);
         var hash = Secrets.Digest(token);
         await using var tx = await db.BeginTransactionAsync();
         await Store.Execute(db, """
-            INSERT INTO enrollment_tokens(digest,expires_at,issued_by,group_name) VALUES($1,$2,$3,$4)
+            INSERT INTO enrollment_tokens(digest,expires_at,issued_by,group_name,reusable) VALUES($1,$2,$3,$4,true)
             """, hash, expiresAt, Accounts.UserId(http), group);
-        await Store.Audit(db, Accounts.Actor(http), "issue_enrollment", Convert.ToHexStringLower(hash)[..12]);
+        await Store.Audit(db, Accounts.Actor(http), "create_agent_package", $"{item.Version}:{Convert.ToHexStringLower(hash)[..12]}");
         await tx.CommitAsync();
 
-        var temp = Path.Combine(Path.GetTempPath(), $"dlpsimple-kit-{Guid.NewGuid():N}.zip");
+        var temp = Path.Combine(Path.GetTempPath(), $"dlpsimple-package-{Guid.NewGuid():N}.zip");
         try
         {
             using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
@@ -306,22 +306,21 @@ internal static partial class Devices
                     await source.CopyToAsync(target, http.RequestAborted);
                 await WriteEntry(archive, "client.json", JsonSerializer.Serialize(new
                 {
-                    serverUrl = origin + "/", managedUi = true, hidden = false
+                    serverUrl = origin + "/", managedUi = true, hidden = false, enrollmentKey = token
                 }, JsonSerializerOptions.Web), http.RequestAborted);
-                await WriteEntry(archive, "enroll.token", token, http.RequestAborted);
                 await WriteEntry(archive, "README.txt", $"""
-                    DLPsimple · комплект установки Windows-клиента {item.Version}
+                    DLPsimple · пакет установки агента Windows {item.Version}
 
-                    В архиве: установщик {item.Name}, настройка client.json для {origin} и одноразовый ключ enroll.token.
-                    1. Скопируйте папку целиком на рабочую станцию Windows, сохранив файлы рядом с установщиком.
-                    2. Запустите установщик. Настройки и ключ регистрации применяются автоматически.
-                    3. Войдите в профиль пользователя или запустите DLPsimple.Client.exe — агент зарегистрируется и начнёт отправлять сигнал.
-                    Ключ действует до {expiresAt:yyyy-MM-dd HH:mm} UTC. Если он истёк, скачайте новый комплект на сервере.
+                    В архиве: установщик {item.Name} и настройка client.json для {origin}.
+                    Один и тот же пакет подходит для всех компьютеров; персональные ключи не требуются.
+                    1. Не распаковывайте архив при использовании утилиты удалённой установки — выберите его как пакет.
+                    2. Для локальной установки распакуйте архив на рабочей станции и запустите установщик рядом с client.json.
+                    3. Агент сам подключится к серверу при первом запуске в профиле пользователя. Имя компьютера берётся из Windows.
                     """, http.RequestAborted);
             }
             var stream = new FileStream(temp, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.DeleteOnClose);
             await Store.Audit(db, Accounts.Actor(http), "download_client_kit", $"{item.Name}:{item.Version}");
-            return Results.File(stream, "application/zip", $"DLPsimple-Setup-kit-v{item.Version}-win-x64.zip");
+            return Results.File(stream, "application/zip", $"DLPsimple-Agent-Package-v{item.Version}-win-x64.zip");
         }
         catch
         {
@@ -347,9 +346,14 @@ internal static partial class Devices
         var id = Guid.NewGuid();
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
+        var digest = Secrets.Digest(token);
         var group = await Store.Scalar<string>(db, """
-            DELETE FROM enrollment_tokens WHERE digest=$1 AND expires_at>now() RETURNING group_name
-            """, Secrets.Digest(token));
+            DELETE FROM enrollment_tokens WHERE digest=$1 AND expires_at>now() AND NOT reusable RETURNING group_name
+            """, digest);
+        if (group is null)
+            group = await Store.Scalar<string>(db, """
+                SELECT group_name FROM enrollment_tokens WHERE digest=$1 AND expires_at>now() AND reusable
+                """, digest);
         if (group is null)
             throw new RequestError("Код регистрации недействителен, истёк или уже использован.", 401);
         await Store.Execute(db, """
@@ -409,6 +413,7 @@ internal static partial class Devices
                 x.Name.Length > 64 || x.Value.ValueKind != JsonValueKind.String ||
                 x.Value.GetString()!.Length > 240)))
             throw new RequestError("Недопустимый формат состояния источников.");
+        var hostname = Store.Require(input.Hostname, "Имя компьютера", 128, 0);
         var hostDomain = Store.Require(input.HostDomain, "Домен", 253, 0);
         var activeAccount = Store.Require(input.ActiveAccount, "Активная учётная запись", 160, 0);
         if (input.IpAddresses is { Length: > 16 } || input.IpAddresses?.Any(value =>
@@ -423,9 +428,10 @@ internal static partial class Devices
               host_domain=COALESCE(NULLIF($7,''),host_domain),
               ip_addresses=COALESCE(NULLIF($8::jsonb,'[]'::jsonb),ip_addresses),
               active_account=COALESCE(NULLIF($9,''),active_account),
+              hostname=COALESCE(NULLIF($10,''),hostname),
               last_seen=now(),last_heartbeat_at=now() WHERE id=$1 AND NOT revoked
             """, id, version, input.PolicyVersion, input.QueueDepth, error,
-            state.ValueKind == JsonValueKind.Object ? state.GetRawText() : "{}", hostDomain, ipJson, activeAccount);
+            state.ValueKind == JsonValueKind.Object ? state.GetRawText() : "{}", hostDomain, ipJson, activeAccount, hostname);
         return updated == 1 ? Results.NoContent() : Results.Unauthorized();
     }
 
@@ -1059,7 +1065,8 @@ internal static partial class Devices
     internal sealed record KitInput(string? Package, int? Minutes, string? Group);
     internal sealed record EnrollInput(string? Token, string? Hostname, string? Os, string? Version);
     internal sealed record HeartbeatInput(string? Version, int PolicyVersion, int QueueDepth, string? Error,
-        JsonElement SourceStatus, string? HostDomain = null, string[]? IpAddresses = null, string? ActiveAccount = null);
+        JsonElement SourceStatus, string? HostDomain = null, string[]? IpAddresses = null, string? ActiveAccount = null,
+        string? Hostname = null);
     internal sealed record Batch(EventInput?[]? Events);
     internal sealed record EventInput(Guid Id, DateTimeOffset OccurredAt, string? Category, string? Source,
         string? Account, string? Session, string? Action, string? Result, JsonElement Context);

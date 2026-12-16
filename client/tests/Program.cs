@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.IO.Compression;
 using System.Text;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -34,6 +35,51 @@ if (args is ["--windows-rollout", var installer, var sha256, var signer])
 }
 
 await ConnectionHealthSmoke.VerifyAsync();
+#pragma warning disable CA1416
+var configPath = Path.Combine(Path.GetTempPath(), $"dlp-client-config-{Guid.NewGuid():N}.json");
+try
+{
+    var key = new string('a', 64);
+    File.WriteAllText(configPath, "{\"serverUrl\":\"https://dlp.example.test/\",\"managedUi\":false,\"hidden\":false,\"enrollmentKey\":\"" + key + "\"}");
+    var parsedConfig = ClientConfiguration.Read(configPath);
+    Require(parsedConfig.EnrollmentKey == key, "automatic enrollment key was not read from client configuration");
+    File.WriteAllText(configPath, "{\"serverUrl\":\"https://dlp.example.test/\",\"managedUi\":false,\"hidden\":false,\"enrollmentKey\":\"short\"}");
+    var rejected = false;
+    try { _ = ClientConfiguration.Read(configPath); }
+    catch (InvalidDataException) { rejected = true; }
+    Require(rejected, "malformed automatic enrollment key was accepted");
+}
+finally { File.Delete(configPath); }
+#pragma warning restore CA1416
+var packageDir = Path.Combine(Path.GetTempPath(), $"dlp-package-test-{Guid.NewGuid():N}");
+Directory.CreateDirectory(packageDir);
+try
+{
+    var packageZip = Path.Combine(packageDir, "package.zip");
+    var packageKey = new string('b', 64);
+    using (var archive = ZipFile.Open(packageZip, ZipArchiveMode.Create))
+    {
+        using (var writer = new StreamWriter(archive.CreateEntry("client.json").Open(), new UTF8Encoding(false)))
+            writer.Write("{\"serverUrl\":\"https://dlp.example.test/\",\"managedUi\":true,\"hidden\":false,\"enrollmentKey\":\"" + packageKey + "\"}");
+        using (var stream = archive.CreateEntry("DLPsimple-Setup-v0.15.0-win-x64.exe").Open()) stream.WriteByte(0);
+    }
+    using var loadedPackage = PackageLoader.Load(packageZip);
+    Require(loadedPackage.ServerOrigin == "https://dlp.example.test/" && loadedPackage.Version == "0.15.0" &&
+            Path.GetFileName(loadedPackage.InstallerPath) == "DLPsimple-Setup-v0.15.0-win-x64.exe",
+            "formed agent package was not parsed");
+    var badZip = Path.Combine(packageDir, "bad.zip");
+    using (var archive = ZipFile.Open(badZip, ZipArchiveMode.Create))
+    {
+        using (var writer = new StreamWriter(archive.CreateEntry("client.json").Open(), new UTF8Encoding(false)))
+            writer.Write("{\"serverUrl\":\"https://dlp.example.test/\",\"managedUi\":true,\"hidden\":false}");
+        archive.CreateEntry("setup.exe").Open().Dispose();
+    }
+    var rejectedPackage = false;
+    try { _ = PackageLoader.Load(badZip); }
+    catch (InvalidOperationException) { rejectedPackage = true; }
+    Require(rejectedPackage, "package without automatic enrollment settings was accepted");
+}
+finally { Directory.Delete(packageDir, recursive: true); }
 var installerNames = TargetParser.ParseNames("PC-01, pc-02; PC-01\n192.168.1.5");
 Require(installerNames.SequenceEqual(["PC-01", "pc-02", "192.168.1.5"]), "installer tool target parsing failed");
 Require(TargetParser.Expand("192.168.1.10-192.168.1.12").SequenceEqual(["192.168.1.10", "192.168.1.11", "192.168.1.12"]),

@@ -6,7 +6,7 @@ using System.Text.Json;
 namespace DLPsimple.Client;
 
 [SupportedOSPlatform("windows")]
-internal sealed record ClientConfiguration(Uri Origin, bool ManagedUi, bool Hidden)
+internal sealed record ClientConfiguration(Uri Origin, bool ManagedUi, bool Hidden, string? EnrollmentKey = null)
 {
     private static readonly SecurityIdentifier TrustedInstaller = new("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
 
@@ -38,7 +38,15 @@ internal sealed record ClientConfiguration(Uri Origin, bool ManagedUi, bool Hidd
             address.Scheme != Uri.UriSchemeHttps || address.UserInfo.Length != 0 ||
             address.Query.Length != 0 || address.Fragment.Length != 0 || address.AbsolutePath != "/")
             throw new InvalidDataException("serverUrl must be an HTTPS origin");
-        return new ClientConfiguration(address, managed, hidden);
+        string? enrollmentKey = null;
+        if (root.TryGetProperty("enrollmentKey", out var keyValue))
+        {
+            var key = keyValue.ValueKind == JsonValueKind.String ? keyValue.GetString() : null;
+            if (key is not { Length: 64 } || !key.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f'))
+                throw new InvalidDataException("enrollmentKey must be 64 lowercase hexadecimal characters");
+            enrollmentKey = key;
+        }
+        return new ClientConfiguration(address, managed, hidden, enrollmentKey);
     }
 
     private static void RequireProtected(FileSystemSecurity security, bool isDirectory)

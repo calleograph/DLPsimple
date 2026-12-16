@@ -87,6 +87,7 @@ internal sealed class AgentContext : ApplicationContext
     private RegisteredClient? pendingRegistration;
     private CachedPolicy? cachedPolicy;
     private Uri? configuredOrigin;
+    private string? configuredEnrollmentKey;
     private Dictionary<string, string> sourceStatus = [];
     private bool syncing;
     private bool registering;
@@ -323,7 +324,7 @@ internal sealed class AgentContext : ApplicationContext
                     ? session.PendingGap : null;
                 await server.HeartbeatAsync(registered.Credentials, Program.Version, cachedPolicy?.Policy.Version ?? 0,
                     storage.Count + storage.CaptureCount, QueueState, sourceStatus, stop.Token,
-                    hostDomain, ipAddresses, activeAccount);
+                    hostDomain, ipAddresses, activeAccount, Environment.MachineName);
                 session.AcknowledgeGap(reportedGap);
             }
         }
@@ -370,6 +371,7 @@ internal sealed class AgentContext : ApplicationContext
             icon.Visible = !hiddenUi;
             var origin = configuration.Origin;
             configuredOrigin = origin;
+            configuredEnrollmentKey = configuration.EnrollmentKey;
             serverMatches = registeredClient is not null && registeredClient.Origin == origin;
             if (!serverMatches)
             {
@@ -389,6 +391,7 @@ internal sealed class AgentContext : ApplicationContext
             keyboard.Boundary(flush: false);
             storage.ClearCaptures();
             screenStatus = "disabled";
+            configuredEnrollmentKey = null;
             fault = "client-configuration-invalid";
             SetMinimalUi(true);
             // A broken configuration fails visible so the deployment problem is diagnosable.
@@ -477,22 +480,69 @@ internal sealed class AgentContext : ApplicationContext
             retryEnrollmentAt = DateTime.UtcNow.AddSeconds(30);
             return;
         }
+        var tokenFromFile = token is not null;
+        token ??= configuredEnrollmentKey;
         if (token is null)
             return;
 
+        FileStream? machineLock = null;
+        if (!tokenFromFile)
+        {
+            try
+            {
+                var shared = MachineRegistration.DirectoryPath;
+                if (Directory.Exists(shared))
+                {
+                    try
+                    {
+                        machineLock = new FileStream(Path.Combine(shared, "registration.lock"),
+                            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                    }
+                    catch (IOException)
+                    {
+                        // Another profile on this computer is enrolling right now.
+                        retryEnrollmentAt = DateTime.UtcNow.AddSeconds(20);
+                        return;
+                    }
+                    if (MachineRegistration.Read() is { } existing && existing.Origin == origin)
+                    {
+                        storage.WriteState("registration", existing);
+                        registeredClient = existing;
+                        enrollmentFault = null;
+                        return;
+                    }
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
+            {
+                // Fall through and let the server enrollment report the actual problem.
+            }
+        }
         try
         {
             await RequestEnrollmentAsync(origin, token);
         }
         catch (HttpRequestException exception) when (exception.StatusCode == HttpStatusCode.Unauthorized)
         {
-            CompleteEnrollmentFile();
-            enrollmentFault ??= "registration-token-rejected";
+            if (tokenFromFile)
+            {
+                CompleteEnrollmentFile();
+                enrollmentFault ??= "registration-token-rejected";
+            }
+            else
+            {
+                enrollmentFault ??= "registration-key-rejected";
+                retryEnrollmentAt = DateTime.UtcNow.AddMinutes(5);
+            }
         }
         catch (Exception exception) when (NetworkFailure(exception) && !stop.IsCancellationRequested)
         {
             enrollmentFault = "enrollment-server-unavailable";
             retryEnrollmentAt = DateTime.UtcNow.AddSeconds(30);
+        }
+        finally
+        {
+            machineLock?.Dispose();
         }
     }
 

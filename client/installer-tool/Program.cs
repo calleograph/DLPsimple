@@ -1,6 +1,6 @@
 using System.ComponentModel;
+using System.IO.Compression;
 using System.Net;
-using System.Net.Http.Headers;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
@@ -25,6 +25,7 @@ internal static class Program
 
     private static bool SelfTest()
     {
+        var temp = Path.Combine(Path.GetTempPath(), $"dlp-tool-selftest-{Guid.NewGuid():N}");
         try
         {
             if (!TargetParser.ParseNames("PC-01, pc-02; PC-01\n192.168.1.5").SequenceEqual(["PC-01", "pc-02", "192.168.1.5"]))
@@ -33,11 +34,31 @@ internal static class Program
                 return false;
             if (TargetParser.Expand("192.168.1.0/30").Count != 4 || !TargetParser.Expand("10.0.0.7/32").SequenceEqual(["10.0.0.7"]))
                 return false;
+            if (RemoteInstaller.SplitUser("PC-01", @".\admin") != ("admin", "PC-01") ||
+                RemoteInstaller.SplitUser("PC-01", "CORP\admin") != ("admin", "CORP") ||
+                RemoteInstaller.SplitUser("PC-01", "admin@corp.test") != ("admin@corp.test", null) ||
+                RemoteInstaller.SplitUser("PC-01", "admin") != ("admin", "PC-01"))
+                return false;
             try { _ = TargetParser.Expand("192.168.1.5-192.168.1.4"); return false; }
             catch (ArgumentException) { }
-            return true;
+            Directory.CreateDirectory(temp);
+            var zip = Path.Combine(temp, "package.zip");
+            var key = new string('a', 64);
+            using (var archive = ZipFile.Open(zip, ZipArchiveMode.Create))
+            {
+                using (var writer = new StreamWriter(archive.CreateEntry("client.json").Open(), new UTF8Encoding(false)))
+                    writer.Write("{\"serverUrl\":\"https://dlp.example.test/\",\"managedUi\":true,\"hidden\":false,\"enrollmentKey\":\"" + key + "\"}");
+                archive.CreateEntry("DLPsimple-Setup-v0.15.0-win-x64.exe").Open().Dispose();
+            }
+            using var package = PackageLoader.Load(zip);
+            return package.ServerOrigin == "https://dlp.example.test/" && package.Version == "0.15.0" &&
+                   Path.GetFileName(package.InstallerPath) == "DLPsimple-Setup-v0.15.0-win-x64.exe";
         }
         catch { return false; }
+        finally
+        {
+            try { Directory.Delete(temp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 }
 
@@ -66,43 +87,22 @@ internal sealed class TargetEntry : INotifyPropertyChanged
     }
 }
 
-internal sealed class PackageItem
-{
-    public required string Label { get; init; }
-    public required string ReleaseName { get; init; }
-    public override string ToString() => Label;
-}
-
 internal sealed class MainForm : Form
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private readonly TextBox serverBox = new() { Width = 240, PlaceholderText = "https://dlp.example.org" };
-    private readonly TextBox loginBox = new() { Width = 140, PlaceholderText = "учётная запись" };
-    private readonly TextBox passwordBox = new() { Width = 140, UseSystemPasswordChar = true };
-    private readonly TextBox totpBox = new() { Width = 72, MaxLength = 6, PlaceholderText = "6 цифр" };
-    private readonly Button loginButton = new() { Text = "Войти", Width = 84 };
-    private readonly Label connectionLabel = new() { AutoSize = true, Text = "Не подключено", Anchor = AnchorStyles.Left | AnchorStyles.Top };
-    private readonly TextBox userBox = new() { Width = 220, PlaceholderText = @"DOMAIN\user или user@domain" };
-    private readonly TextBox installPasswordBox = new() { Width = 150, UseSystemPasswordChar = true };
-    private readonly TextBox groupBox = new() { Width = 130, MaxLength = 80 };
-    private readonly TextBox minutesBox = new() { Width = 54, Text = "90", MaxLength = 3 };
-    private readonly ComboBox packageCombo = new() { Width = 370, DropDownStyle = ComboBoxStyle.DropDownList };
-    private readonly Button refreshPackagesButton = new() { Text = "Пакеты", Width = 86 };
+    private readonly TextBox packagePathBox = new() { Width = 430, ReadOnly = true, PlaceholderText = "Скачайте «Пакет агента» в разделе «Пакеты Windows»" };
+    private readonly Button choosePackageButton = new() { Text = "Выбрать пакет…", Width = 126, Height = 30 };
+    private readonly Label packageInfoLabel = new() { AutoSize = true, Text = "Пакет не выбран", ForeColor = SystemColors.GrayText, Margin = new Padding(4, 7, 2, 2) };
+    private readonly TextBox userBox = new() { Width = 230, PlaceholderText = @"DOMAIN\Администратор или .\Администратор" };
+    private readonly TextBox installPasswordBox = new() { Width = 160, UseSystemPasswordChar = true };
     private readonly BindingList<TargetEntry> targets = [];
     private readonly DataGridView grid = new();
     private readonly Button installButton = new() { Text = "Установить", Width = 110, Height = 32 };
     private readonly Button uninstallButton = new() { Text = "Удалить агент", Width = 130, Height = 32 };
-    private readonly Label statusLabel = new() { AutoSize = true, Text = "Добавьте компьютеры и войдите под учётной записью с правом управления заданиями.", Anchor = AnchorStyles.Left };
+    private readonly Label statusLabel = new() { AutoSize = true, Text = "Выберите пакет агента, добавьте компьютеры и укажите локального администратора.", Anchor = AnchorStyles.Left };
     private readonly TextBox logBox = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = SystemColors.Window };
-    private readonly System.Windows.Forms.Timer pollTimer = new() { Interval = 3000 };
 
-    private HttpClient? http;
-    private bool loggedIn;
+    private AgentPackage? package;
     private bool busy;
-    private bool polling;
-    private Guid? watchedOperation;
-    private List<string> watchedTargets = [];
-    private bool watchedUninstall;
 
     public MainForm()
     {
@@ -111,34 +111,29 @@ internal sealed class MainForm : Form
         Size = new Size(1180, 800);
         StartPosition = FormStartPosition.CenterScreen;
         AutoScaleMode = AutoScaleMode.Dpi;
+        AllowDrop = true;
 
-        serverBox.Text = "https://";
-        loginButton.Click += async (_, _) => await Guard(LoginAsync);
-        passwordBox.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await Guard(LoginAsync); } };
-        totpBox.KeyDown += async (_, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; await Guard(LoginAsync); } };
-        refreshPackagesButton.Click += async (_, _) => await Guard(LoadPackagesAsync);
-        userBox.TextChanged += (_, _) => RefreshAuthColumn();
-        installButton.Click += async (_, _) => await Guard(() => SubmitAsync(install: true));
-        uninstallButton.Click += async (_, _) => await Guard(() => SubmitAsync(install: false));
-        pollTimer.Tick += async (_, _) => await PollSafelyAsync();
-        FormClosing += (_, _) => { pollTimer.Stop(); http?.Dispose(); };
+        choosePackageButton.Click += async (_, _) => await Guard(ChoosePackageAsync);
+        userBox.TextChanged += (_, _) => RefreshTargets();
+        installButton.Click += async (_, _) => await Guard(() => RunOperationAsync(install: true));
+        uninstallButton.Click += async (_, _) => await Guard(() => RunOperationAsync(install: false));
+        FormClosing += (_, _) => package?.Dispose();
 
-        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(10), RowCount = 7 };
+        var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, Padding = new Padding(10), RowCount = 6 };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        for (var i = 0; i < 4; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        for (var i = 0; i < 3; i++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 150));
+        root.RowStyles.Add(new RowStyle(SizeType.Absolute, 170));
 
-        root.Controls.Add(BuildConnection(), 0, 0);
+        root.Controls.Add(BuildPackage(), 0, 0);
         root.Controls.Add(BuildAccount(), 0, 1);
-        root.Controls.Add(BuildPackages(), 0, 2);
-        root.Controls.Add(BuildTargetTools(), 0, 3);
-        root.Controls.Add(BuildGrid(), 0, 4);
-        root.Controls.Add(BuildActions(), 0, 5);
-        root.Controls.Add(BuildLog(), 0, 6);
+        root.Controls.Add(BuildTargetTools(), 0, 2);
+        root.Controls.Add(BuildGrid(), 0, 3);
+        root.Controls.Add(BuildActions(), 0, 4);
+        root.Controls.Add(BuildLog(), 0, 5);
         Controls.Add(root);
-        RefreshAuthColumn();
+        RefreshTargets();
     }
 
     private static GroupBox Group(string title, Control content, int height)
@@ -158,41 +153,31 @@ internal sealed class MainForm : Form
     private static void AddPair(FlowLayoutPanel flow, string label, Control control)
     {
         flow.Controls.Add(new Label { Text = label, AutoSize = true, Margin = new Padding(4, 7, 2, 2) });
-        control.Margin = new Padding(2, 3, 10, 3);
+        control.Margin = new Padding(2, 3, 8, 3);
         flow.Controls.Add(control);
     }
 
-    private Control BuildConnection()
+    private Control BuildPackage()
     {
         var flow = Flow();
-        AddPair(flow, "Сервер", serverBox);
-        AddPair(flow, "Логин", loginBox);
-        AddPair(flow, "Пароль", passwordBox);
-        AddPair(flow, "Код TOTP", totpBox);
-        loginButton.Margin = new Padding(2, 3, 10, 3);
-        flow.Controls.Add(loginButton);
-        flow.Controls.Add(connectionLabel);
-        return Group("Подключение к серверу (данные входа не сохраняются)", flow, 74);
+        AddPair(flow, "Пакет агента", packagePathBox);
+        choosePackageButton.Margin = new Padding(2, 3, 8, 3);
+        flow.Controls.Add(choosePackageButton);
+        flow.Controls.Add(packageInfoLabel);
+        return Group("Сформированный пакет агента (ZIP из раздела «Пакеты Windows»)", flow, 62);
     }
 
     private Control BuildAccount()
     {
         var flow = Flow();
-        AddPair(flow, "Учётная запись установки", userBox);
+        AddPair(flow, "Локальный администратор", userBox);
         AddPair(flow, "Пароль", installPasswordBox);
-        AddPair(flow, "Группа", groupBox);
-        AddPair(flow, "Срок кодов, мин", minutesBox);
-        flow.Controls.Add(new Label { Text = "Пароль вводится перед каждым заданием", AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(4, 7, 2, 2) });
-        return Group("Учётная запись для SMB и планировщика Windows", flow, 62);
-    }
-
-    private Control BuildPackages()
-    {
-        var flow = Flow();
-        AddPair(flow, "Пакет Windows", packageCombo);
-        refreshPackagesButton.Margin = new Padding(2, 3, 10, 3);
-        flow.Controls.Add(refreshPackagesButton);
-        return Group("Пакет", flow, 58);
+        flow.Controls.Add(new Label
+        {
+            Text = "Подключение к компьютерам напрямую по SMB; пароль не сохраняется и очищается после операции",
+            AutoSize = true, ForeColor = SystemColors.GrayText, Margin = new Padding(4, 7, 2, 2)
+        });
+        return Group("Учётная запись администратора целевых компьютеров", flow, 62);
     }
 
     private Control BuildTargetTools()
@@ -228,12 +213,11 @@ internal sealed class MainForm : Form
         grid.RowHeadersVisible = false;
         grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         grid.MultiSelect = true;
-        grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None;
         grid.DataSource = targets;
         grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Статус", DataPropertyName = nameof(TargetEntry.Status), FillWeight = 26 });
         grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "IP", DataPropertyName = nameof(TargetEntry.Ip), FillWeight = 15 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Имя", DataPropertyName = nameof(TargetEntry.Name), FillWeight = 24 });
-        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Аутентификация", DataPropertyName = nameof(TargetEntry.Auth), FillWeight = 23 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Имя", DataPropertyName = nameof(TargetEntry.Name), FillWeight = 22 });
+        grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Аутентификация", DataPropertyName = nameof(TargetEntry.Auth), FillWeight = 20 });
         grid.Columns.Add(new DataGridViewTextBoxColumn { HeaderText = "Сервер", DataPropertyName = nameof(TargetEntry.Server), FillWeight = 24 });
         foreach (DataGridViewColumn column in grid.Columns) column.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
         return Group("Компьютеры", grid, 280);
@@ -252,15 +236,13 @@ internal sealed class MainForm : Form
 
     private Control BuildLog()
     {
-        return Group("Журнал задания", logBox, 150);
+        return Group("Журнал", logBox, 150);
     }
 
     private void SetBusy(bool value)
     {
         busy = value;
-        installButton.Enabled = uninstallButton.Enabled = !value;
-        refreshPackagesButton.Enabled = !value;
-        loginButton.Enabled = !value;
+        choosePackageButton.Enabled = installButton.Enabled = uninstallButton.Enabled = !value;
     }
 
     private async Task Guard(Func<Task> action)
@@ -274,142 +256,89 @@ internal sealed class MainForm : Form
         }
     }
 
-    private static string Friendly(Exception error) => error is HttpRequestException
-        ? "сервер недоступен или сертификат не доверен"
-        : error.Message;
+    private static string Friendly(Exception error) => error switch
+    {
+        FileNotFoundException => "файл пакета не найден",
+        InvalidOperationException or ArgumentException => error.Message,
+        IOException => "ошибка ввода-вывода: " + error.Message,
+        _ => error.Message
+    };
 
     private void AppendLog(string text)
     {
         logBox.AppendText($"[{DateTime.Now:HH:mm:ss}] {text}{Environment.NewLine}");
     }
 
-    private void RefreshAuthColumn()
+    private void UpdateTarget(TargetEntry entry, string status)
     {
-        var account = TargetParser.AccountDisplay(userBox.Text);
-        foreach (var target in targets) target.Auth = account;
+        if (InvokeRequired)
+        {
+            BeginInvoke(new Action(() => UpdateTarget(entry, status)));
+            return;
+        }
+        entry.Status = status;
     }
 
-    private async Task LoginAsync()
+    private void LogLine(string message)
     {
-        var origin = serverBox.Text.Trim().TrimEnd('/');
-        if (!Uri.TryCreate(origin + "/", UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
-            throw new InvalidOperationException("Укажите HTTPS-адрес сервера.");
-        if (loginBox.Text.Trim().Length == 0 || passwordBox.Text.Length == 0)
-            throw new InvalidOperationException("Введите логин и пароль администратора.");
-        if (totpBox.Text.Trim().Length != 6 || !totpBox.Text.Trim().All(char.IsAsciiDigit))
-            throw new InvalidOperationException("Введите шестизначный код аутентификатора.");
+        if (InvokeRequired)
+        {
+            BeginInvoke(new Action(() => LogLine(message)));
+            return;
+        }
+        AppendLog(message);
+    }
+
+    private string AccountDisplay => TargetParser.AccountDisplay(userBox.Text);
+
+    private void RefreshTargets()
+    {
+        var account = AccountDisplay;
+        var origin = package?.ServerOrigin ?? "";
+        foreach (var target in targets)
+        {
+            target.Auth = account;
+            target.Server = origin;
+        }
+    }
+
+    private async Task ChoosePackageAsync()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Пакет агента DLPsimple",
+            Filter = "Пакет агента (*.zip)|*.zip|Установщик с client.json рядом (*.exe)|*.exe|Все файлы (*.*)|*.*",
+            CheckFileExists = true,
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(this) != DialogResult.OK) return;
         SetBusy(true);
+        statusLabel.Text = "Проверка пакета…";
         try
         {
-            loggedIn = false;
-            watchedOperation = null;
-            pollTimer.Stop();
-            connectionLabel.Text = "Подключение…";
-            connectionLabel.ForeColor = SystemColors.ControlText;
-            http?.Dispose();
-            var cookies = new CookieContainer();
-            var handler = new HttpClientHandler { CookieContainer = cookies, UseCookies = true, AllowAutoRedirect = false };
-            http = new HttpClient(handler) { BaseAddress = uri, Timeout = TimeSpan.FromSeconds(40) };
-            using var response = await PostAsync("login", new { username = loginBox.Text.Trim(), password = passwordBox.Text, code = totpBox.Text.Trim() });
-            var body = await response.Content.ReadAsStringAsync();
-            if (!response.IsSuccessStatusCode) throw new InvalidOperationException(ErrorMessage(response, body));
-            var session = JsonSerializer.Deserialize<JsonElement>(body, Json);
-            var role = session.TryGetProperty("role", out var roleValue) ? roleValue.GetString() : "";
-            if (role is not ("admin" or "owner"))
-                throw new InvalidOperationException("Для удалённой установки нужна роль администратора или владельца.");
-            loggedIn = true;
-            passwordBox.Clear();
-            totpBox.Clear();
-            connectionLabel.Text = $"Подключено · {loginBox.Text.Trim()} ({role})";
-            connectionLabel.ForeColor = Color.DarkGreen;
-            AppendLog($"Вход выполнен: {loginBox.Text.Trim()}.");
-            await LoadPackagesCoreAsync();
-            await PollCoreAsync();
+            var loaded = await Task.Run(() => PackageLoader.Load(dialog.FileName));
+            package?.Dispose();
+            package = loaded;
+            packagePathBox.Text = dialog.FileName;
+            packageInfoLabel.Text = $"Версия {package.Version} · сервер {package.ServerOrigin}";
+            packageInfoLabel.ForeColor = Color.DarkGreen;
+            RefreshTargets();
+            AppendLog($"Выбран пакет: {Path.GetFileName(dialog.FileName)} · версия {package.Version} · сервер {package.ServerOrigin}.");
+            statusLabel.Text = $"Пакет готов. ПК в списке: {targets.Count}. Агент сам подключится к серверу после установки.";
         }
         finally { SetBusy(false); }
-    }
-
-    private async Task<HttpResponseMessage> PostAsync(string path, object body)
-    {
-        if (http is null) throw new InvalidOperationException("Сначала выполните вход.");
-        var request = new HttpRequestMessage(HttpMethod.Post, "api/v1/" + path)
-        {
-            Content = new StringContent(JsonSerializer.Serialize(body, Json), Encoding.UTF8, "application/json"),
-        };
-        request.Headers.Add("X-DLP-Request", "1");
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-        return await http.SendAsync(request);
-    }
-
-    private async Task<JsonElement> GetJsonAsync(string path)
-    {
-        if (http is null || !loggedIn) throw new InvalidOperationException("Сначала выполните вход.");
-        using var response = await http.GetAsync("api/v1/" + path);
-        var body = await response.Content.ReadAsStringAsync();
-        if (!response.IsSuccessStatusCode) throw new InvalidOperationException(ErrorMessage(response, body));
-        return JsonSerializer.Deserialize<JsonElement>(body, Json);
-    }
-
-    private static string ErrorMessage(HttpResponseMessage response, string body)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(body);
-            var root = document.RootElement;
-            if (root.TryGetProperty("detail", out var detail) && detail.ValueKind == JsonValueKind.String && detail.GetString() is { Length: > 0 } text)
-                return text;
-            if (root.TryGetProperty("title", out var title) && title.ValueKind == JsonValueKind.String && title.GetString() is { Length: > 0 } titleText)
-                return titleText;
-        }
-        catch (JsonException) { }
-        return response.StatusCode switch
-        {
-            System.Net.HttpStatusCode.Unauthorized => "Неверный логин, пароль или код аутентификатора.",
-            System.Net.HttpStatusCode.Forbidden => "Недостаточно прав или требуется заголовок запроса.",
-            System.Net.HttpStatusCode.Conflict => "Уже есть ожидающее или выполняющееся задание обслуживания.",
-            System.Net.HttpStatusCode.TooManyRequests => "Слишком много попыток входа. Подождите минуту.",
-            _ => $"Сервер вернул ошибку {(int)response.StatusCode}.",
-        };
-    }
-
-    private async Task LoadPackagesAsync()
-    {
-        if (!loggedIn) throw new InvalidOperationException("Сначала выполните вход.");
-        SetBusy(true);
-        try { await LoadPackagesCoreAsync(); }
-        finally { SetBusy(false); }
-    }
-
-    private async Task LoadPackagesCoreAsync()
-    {
-        var root = await GetJsonAsync("client-releases");
-        var items = new List<PackageItem>();
-        if (root.ValueKind == JsonValueKind.Array)
-        {
-            foreach (var release in root.EnumerateArray())
-            {
-                var version = release.TryGetProperty("version", out var v) ? v.GetString() ?? "" : "";
-                var name = release.TryGetProperty("name", out var n) ? n.GetString() : null;
-                var msiName = release.TryGetProperty("msiName", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
-                if (!string.IsNullOrEmpty(name)) items.Add(new PackageItem { Label = $"{version} · EXE · {name}", ReleaseName = name });
-                if (!string.IsNullOrEmpty(msiName)) items.Add(new PackageItem { Label = $"{version} · MSI · {msiName}", ReleaseName = msiName });
-            }
-        }
-        packageCombo.DataSource = items;
-        if (items.Count > 0) packageCombo.SelectedIndex = 0;
-        AppendLog(items.Count == 0 ? "На сервере нет подготовленных пакетов Windows." : $"Доступно пакетов: {items.Count}.");
     }
 
     private void AddTargets(IEnumerable<string> names)
     {
         var added = 0;
         var seen = new HashSet<string>(targets.Select(item => item.Name), StringComparer.OrdinalIgnoreCase);
-        var server = serverBox.Text.Trim();
-        var auth = TargetParser.AccountDisplay(userBox.Text);
+        var account = AccountDisplay;
+        var origin = package?.ServerOrigin ?? "";
         foreach (var name in names)
         {
             if (!seen.Add(name)) continue;
-            targets.Add(new TargetEntry(name) { Auth = auth, Server = server });
+            targets.Add(new TargetEntry(name) { Auth = account, Server = origin });
             added++;
         }
         statusLabel.Text = $"Компьютеров в списке: {targets.Count}" + (added == 0 ? " (дубликаты пропущены)" : "");
@@ -442,8 +371,7 @@ internal sealed class MainForm : Form
     private async Task CheckTargetsAsync()
     {
         if (busy) return;
-        var selected = grid.SelectedRows.Cast<DataGridViewRow>().Select(row => row.DataBoundItem).OfType<TargetEntry>().ToList();
-        var batch = selected.Count > 0 ? selected : targets.ToList();
+        var batch = targets.ToList();
         if (batch.Count == 0) { statusLabel.Text = "Нет компьютеров для проверки."; return; }
         SetBusy(true);
         statusLabel.Text = "Проверка доступности SMB…";
@@ -485,8 +413,7 @@ internal sealed class MainForm : Form
         try
         {
             using var client = new TcpClient();
-            var connect = client.ConnectAsync(address, 445);
-            if (connect.Wait(TimeSpan.FromSeconds(2.5)) && client.Connected)
+            if (client.ConnectAsync(address, 445).Wait(TimeSpan.FromSeconds(2.5)) && client.Connected)
                 return (address, "Доступен · SMB 445");
             return (address, "Недоступен · порт 445");
         }
@@ -501,159 +428,58 @@ internal sealed class MainForm : Form
         statusLabel.Text = $"Компьютеров в списке: {targets.Count}";
     }
 
-    private async Task SubmitAsync(bool install)
+    private async Task RunOperationAsync(bool install)
     {
-        if (!loggedIn || http is null) throw new InvalidOperationException("Сначала выполните вход.");
         if (targets.Count == 0) throw new InvalidOperationException("Добавьте хотя бы один компьютер.");
-        if (targets.Count > TargetParser.MaxTargets) throw new InvalidOperationException($"В одном задании допускается до {TargetParser.MaxTargets} компьютеров.");
+        if (install && package is null)
+            throw new InvalidOperationException("Выберите сформированный пакет агента (.zip из раздела «Пакеты Windows»).");
         if (userBox.Text.Trim().Length == 0 || installPasswordBox.Text.Length == 0)
-            throw new InvalidOperationException("Введите учётную запись и пароль администратора для удалённой установки.");
-        var selectedPackage = packageCombo.SelectedItem as PackageItem;
-        if (install && selectedPackage is null) throw new InvalidOperationException("Выберите пакет Windows (EXE или MSI).");
-        var minutes = 90;
-        if (install && (!int.TryParse(minutesBox.Text.Trim(), out minutes) || minutes is < 15 or > 120))
-            throw new InvalidOperationException("Срок кодов регистрации должен быть от 15 до 120 минут.");
-        var group = groupBox.Text.Trim();
-        if (group.Length > 80) throw new InvalidOperationException("Название группы длиннее 80 символов.");
-        var names = targets.Select(item => item.Name).ToArray();
-        var account = TargetParser.AccountDisplay(userBox.Text);
-        RefreshAuthColumn();
-        var payload = install
-            ? (object)new
-            {
-                operation = "install_windows", releaseId = selectedPackage!.ReleaseName, targets = names,
-                username = userBox.Text.Trim(), password = installPasswordBox.Text, group, tokenMinutes = minutes,
-            }
-            : new
-            {
-                operation = "uninstall_windows", targets = names,
-                username = userBox.Text.Trim(), password = installPasswordBox.Text,
-            };
+            throw new InvalidOperationException("Введите учётную запись и пароль администратора целевых компьютеров.");
+        var account = AccountDisplay;
+        var origin = package?.ServerOrigin ?? "";
+        var batch = targets.ToList();
+        var hostUser = userBox.Text.Trim();
+        var password = installPasswordBox.Text;
+        foreach (var entry in batch)
+        {
+            entry.Auth = account;
+            entry.Server = origin;
+            entry.Status = install ? "Установка…" : "Удаление…";
+        }
         SetBusy(true);
+        var ok = 0;
         try
         {
-            using var response = await PostAsync("operations", payload);
-            var body = await response.Content.ReadAsStringAsync();
-            if (!response.IsSuccessStatusCode) throw new InvalidOperationException(ErrorMessage(response, body));
-            var accepted = JsonSerializer.Deserialize<JsonElement>(body, Json);
-            watchedOperation = accepted.TryGetProperty("id", out var idValue) && Guid.TryParse(idValue.GetString(), out var id) ? id : null;
-            watchedTargets = names.ToList();
-            watchedUninstall = !install;
-            foreach (var entry in targets)
+            using var semaphore = new SemaphoreSlim(4);
+            var results = await Task.WhenAll(batch.Select(async entry =>
             {
-                entry.Status = "Задание поставлено в очередь";
-                entry.Server = serverBox.Text.Trim();
-                entry.Auth = account;
+                await semaphore.WaitAsync();
+                try
+                {
+                    return await Task.Run(() =>
+                    {
+                        var result = RemoteInstaller.Execute(entry.Name, package, hostUser, password, uninstall: !install,
+                            status => UpdateTarget(entry, status),
+                            message => LogLine($"{entry.Name}: {message}"));
+                        return (entry, result);
+                    });
+                }
+                finally { semaphore.Release(); }
+            }));
+            foreach (var (entry, result) in results)
+            {
+                entry.Status = result.Ok
+                    ? (install ? "Установлено: " : "Удалено: ") + result.Message
+                    : "Ошибка: " + result.Message;
+                if (result.Ok) ok++;
+                AppendLog($"{entry.Name}: {(result.Ok ? "" : "ошибка — ")}{result.Message}.");
             }
+            statusLabel.Text = $"{(install ? "Установлено" : "Удалено")}: {ok} из {batch.Count}";
+            AppendLog($"Итог: {(install ? "установлено" : "удалено")} {ok} из {batch.Count}.");
             installPasswordBox.Clear();
-            AppendLog(install
-                ? $"Задание установки поставлено в очередь: {string.Join(", ", names)} · {selectedPackage!.ReleaseName}."
-                : $"Задание удаления поставлено в очередь: {string.Join(", ", names)}.");
-            pollTimer.Start();
-            await PollCoreAsync();
         }
         finally { SetBusy(false); }
     }
-
-    private async Task PollSafelyAsync()
-    {
-        if (polling || !loggedIn) return;
-        try { await PollCoreAsync(); }
-        catch (Exception error) { AppendLog("Опрос заданий: " + Friendly(error)); }
-    }
-
-    private async Task PollCoreAsync()
-    {
-        if (http is null || !loggedIn || polling) return;
-        polling = true;
-        try
-        {
-            var root = await GetJsonAsync("operations");
-            if (root.TryGetProperty("enabled", out var enabled) && enabled.ValueKind == JsonValueKind.False)
-            {
-                statusLabel.Text = "Обработчик обслуживания на сервере не настроен.";
-                pollTimer.Stop();
-                return;
-            }
-            if (!root.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array) return;
-            JsonElement? current = null;
-            if (watchedOperation is { } watched)
-                foreach (var item in items.EnumerateArray())
-                    if (item.TryGetProperty("id", out var idValue) && Guid.TryParse(idValue.GetString(), out var id) && id == watched) current = item;
-            if (current is null)
-            {
-                watchedOperation = null;
-                pollTimer.Stop();
-                return;
-            }
-            var item0 = current.Value;
-            var status = Field(item0, "status");
-            var stage = Field(item0, "stage");
-            var message = Field(item0, "message");
-            var error = Field(item0, "error");
-            var states = new Dictionary<string, string>
-            {
-                ["scheduled"] = "Запланировано", ["queued"] = "В очереди", ["running"] = "Выполняется",
-                ["succeeded"] = "Готово", ["completed"] = "Готово", ["failed"] = "Ошибка", ["cancelled"] = "Отменено",
-                ["cancellationRequested"] = "Запрошена отмена",
-            };
-            var stateLabel = states.GetValueOrDefault(status, status);
-            statusLabel.Text = $"{stateLabel} · {stage}" + (message.Length > 0 ? $" · {message}" : "");
-            var lines = new List<string>
-            {
-                $"Задание {watchedOperation} · {stateLabel} · {stage}" + (message.Length > 0 ? $": {message}" : ""),
-            };
-            if (error.Length > 0) lines.Add("Ошибка: " + error);
-            var resolved = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            var summaryLine = "";
-            if (item0.TryGetProperty("log", out var log) && log.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var entry in log.EnumerateArray())
-                {
-                    var line = Field(entry, "message");
-                    if (line.Length == 0) continue;
-                    lines.Add($"{Field(entry, "at")} · {Field(entry, "stage")} · {line}");
-                    if (line.StartsWith("TARGET ", StringComparison.Ordinal))
-                    {
-                        var colon = line.IndexOf(':');
-                        if (colon > 7)
-                        {
-                            var host = line[7..colon].Trim();
-                            var result = line[(colon + 1)..].Trim();
-                            resolved[host] = result;
-                        }
-                    }
-                    else if (line.StartsWith("Компьютеров обработано:", StringComparison.Ordinal))
-                        summaryLine = line;
-                }
-            }
-            foreach (var entry in targets.Where(item => watchedTargets.Contains(item.Name, StringComparer.OrdinalIgnoreCase)))
-            {
-                if (resolved.TryGetValue(entry.Name, out var result))
-                {
-                    var success = watchedUninstall ? result.Contains("удалён", StringComparison.OrdinalIgnoreCase)
-                        : result.Contains("установлен", StringComparison.OrdinalIgnoreCase);
-                    entry.Status = (success ? "Готово: " : "Ошибка: ") + result;
-                }
-                else if (status is "queued" or "scheduled")
-                    entry.Status = states.GetValueOrDefault(status, status);
-                else if (status == "running")
-                    entry.Status = "Выполняется…";
-                else if (status is "failed" && error.Length > 0)
-                    entry.Status = "Ошибка: " + error;
-                else if (status is "succeeded" or "completed")
-                    entry.Status = summaryLine.Length > 0 ? summaryLine : "Готово";
-            }
-            logBox.Text = string.Join(Environment.NewLine, lines.TakeLast(120));
-            logBox.SelectionStart = logBox.TextLength;
-            logBox.ScrollToCaret();
-            if (status is not ("scheduled" or "queued" or "running")) pollTimer.Stop();
-        }
-        finally { polling = false; }
-    }
-
-    private static string Field(JsonElement element, string name) =>
-        element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
 }
 
 internal sealed class InputDialog : Form
@@ -673,7 +499,6 @@ internal sealed class InputDialog : Form
         root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         input = new TextBox { Dock = DockStyle.Fill, Multiline = multiLine, ScrollBars = multiLine ? ScrollBars.Vertical : ScrollBars.None };
-        if (!multiLine) input.Text = "";
         var buttons = new FlowLayoutPanel { FlowDirection = FlowDirection.RightToLeft, Dock = DockStyle.Fill, AutoSize = true };
         var cancel = new Button { Text = "Отмена", DialogResult = DialogResult.Cancel, Width = 86 };
         var ok = new Button { Text = "Добавить", DialogResult = DialogResult.OK, Width = 96 };
@@ -803,7 +628,7 @@ internal static class AdClient
                 var size = Marshal.SizeOf<ServerInfo101>();
                 for (var i = 0; i < read; i++)
                 {
-                    var item = Marshal.PtrToStructure<ServerInfo101>(IntPtr.Add(buffer, i * size));
+                    var item = Marshal.PtrToStructure<ServerInfo101>(IntPtr.Add(buffer, (int)(i * size)));
                     if (string.IsNullOrWhiteSpace(item.Name)) continue;
                     var name = item.Name.Trim();
                     if (prefix.Length == 0 || name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))

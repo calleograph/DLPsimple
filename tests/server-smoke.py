@@ -642,14 +642,37 @@ def verify_operations_validation(call):
         call("POST", "/client-releases/kit", actor="admin", status=409, data={})
     else:
         bundle = call("POST", "/client-releases/kit", actor="admin", binary=True,
-                      data={"package": releases[0]["name"], "minutes": 15})
+                      data={"package": releases[0]["name"]})
         with zipfile.ZipFile(io.BytesIO(bundle)) as kit:
             names = set(kit.namelist())
-            expect({releases[0]["name"], "client.json", "enroll.token", "README.txt"} <= names,
-                   "enrollment kit is incomplete")
+            expect({releases[0]["name"], "client.json", "README.txt"} <= names and "enroll.token" not in names,
+                   "agent package is incomplete or still requires a per-computer token")
             settings = json.loads(kit.read("client.json"))
+            key = settings.get("enrollmentKey")
             expect(settings["serverUrl"].startswith("https://") and settings["managedUi"] is True and
-                   len(kit.read("enroll.token")) == 64, "enrollment kit settings are invalid")
+                   isinstance(key, str) and len(key) == 64 and set(key) <= set("0123456789abcdef"),
+                   "agent package settings or automatic enrollment key are invalid")
+        call("POST", "/enroll", status=401,
+             data=dict(token="0" * 64, hostname="package-wrong-key", os="Windows test", version="0.15.0"))
+        auto_one = call("POST", "/enroll",
+                        data=dict(token=key, hostname="package-pc-1", os="Windows test", version="0.15.0"))
+        auto_two = call("POST", "/enroll",
+                        data=dict(token=key, hostname="package-pc-2", os="Windows test", version="0.15.0"))
+        expect(auto_one["deviceId"] != auto_two["deviceId"] and auto_one["deviceToken"] != auto_two["deviceToken"],
+               "shared agent package enrolls multiple computers without per-computer keys")
+        call("POST", "/device/heartbeat", key=auto_one["deviceToken"], status=204,
+             data=dict(version="0.15.0", policyVersion=0, queueDepth=0, error="", sourceStatus={},
+                       hostname="package-pc-1-renamed"))
+        renamed = call("GET", "/fleet/devices/" + auto_one["deviceId"], actor="admin")
+        expect(renamed["hostname"] == "package-pc-1-renamed", "heartbeat updates the device hostname after a rename")
+        call("POST", "/device/heartbeat", key=auto_one["deviceToken"], status=204,
+             data=dict(version="0.15.0", policyVersion=0, queueDepth=0, error="", sourceStatus={}))
+        kept = call("GET", "/fleet/devices/" + auto_one["deviceId"], actor="admin")
+        expect(kept["hostname"] == "package-pc-1-renamed", "missing heartbeat hostname preserves the device name")
+        one_time = call("POST", "/enrollment-tokens", actor="admin", data={"minutes": 5})["token"]
+        call("POST", "/enroll", data=dict(token=one_time, hostname="one-time-pc", os="Windows test", version="0.15.0"))
+        call("POST", "/enroll", status=401,
+             data=dict(token=one_time, hostname="one-time-pc-2", os="Windows test", version="0.15.0"))
     version = call("GET", "/overview", actor="admin")["version"]
 
     def compatible(item):

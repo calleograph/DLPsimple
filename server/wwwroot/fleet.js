@@ -7,6 +7,21 @@ import { deleteDevice, openScreenshotsDialog, openUpdateDialog, workstation } fr
 const deviceStates = { online: ['На связи', 'good'], offline: ['Вне сети', 'warn'],
   pending: ['Ожидает первого сигнала', 'neutral'], revoked: ['Отозвано', 'bad'] };
 const number = (value) => value.toLocaleString('ru-RU');
+async function downloadAgentPackage(item, feedback, trigger) {
+  if (trigger) trigger.disabled = true;
+  try {
+    const blob = await api('/client-releases/kit', { method: 'POST', body: { package: item.name }, binary: true });
+    const url = URL.createObjectURL(blob);
+    h('a', { href: url, download: `DLPsimple-Agent-Package-v${item.version}-win-x64.zip` }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    feedback.replaceChildren(h('div', { class: 'notice success', role: 'status' },
+      `Пакет агента v${item.version} скачан. Он одинаков для всех компьютеров: агент сам подключится к серверу, отдельные ключи не нужны.`));
+  } catch (error) {
+    feedback.replaceChildren(errorMessage(error));
+  } finally {
+    if (trigger) trigger.disabled = false;
+  }
+}
 
 export async function devices(main, options) {
   if (options.key) return workstation(main, { deviceId: options.key, refresh: options.refresh, canInvestigate: options.canInvestigate, canManage: options.canManage, canViewScreenshots: options.session?.role === 'owner' });
@@ -165,7 +180,7 @@ export async function devices(main, options) {
     h('datalist', { id: 'fleet-group-names' }, groups.map(value => h('option', { value }))),
     disclosure('Структура групп', [groupsEditor, table('Иерархия', ['Группа', 'Путь'],
       hierarchy.map(item => [item.name, groupPath(item.name)]), 'Именованных групп пока нет.')]),
-    disclosure('Регистрация устройства', [h('p', {}, 'Для быстрой установки скачайте «Комплект установки» в разделе «Пакеты Windows»: установщик, адрес сервера и ключ регистрации применяются автоматически. Для ручной установки передайте временный ключ администратору рабочей станции через защищённый канал.'), tokenForm]),
+    disclosure('Регистрация устройства', [h('p', {}, 'Для установки на компьютеры скачайте «Пакет агента» в разделе «Пакеты Windows» и выберите его в утилите удалённой установки: пакет одинаков для всех ПК, агент сам подключится к серверу. Для ручной регистрации отдельного профиля можно выпустить временный ключ.'), tokenForm]),
     panel('Рабочие станции', [h('div', { class: 'panel-body' }, filter), bulk, directory, (pageCount > 1 || data.page > 1) && pages], count));
 
   function openDeviceMenu(item, x, y) {
@@ -274,21 +289,6 @@ export async function releases(main) {
   let deployments = initial;
   let loading = false;
 
-  async function downloadKit(item, trigger) {
-    trigger.disabled = true;
-    try {
-      const blob = await api('/client-releases/kit', { method: 'POST', body: { package: item.name }, binary: true });
-      const url = URL.createObjectURL(blob);
-      h('a', { href: url, download: `DLPsimple-Setup-kit-v${item.version}-win-x64.zip` }).click();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
-      feedback.replaceChildren(h('div', { class: 'notice success', role: 'status' },
-        `Комплект установки v${item.version} скачан. Ключ регистрации действует 60 минут.`));
-    } catch (error) {
-      feedback.replaceChildren(errorMessage(error));
-    } finally {
-      trigger.disabled = false;
-    }
-  }
 
   const available = h('div', { class: 'stack', 'aria-live': 'polite' });
   const catalogMessage = h('div', { role: 'status' });
@@ -340,7 +340,7 @@ export async function releases(main) {
       'Пока нет действующих устройств Windows.')),
     panel('Получить из GitHub', h('div', { class: 'panel-body stack' }, available, catalogMessage), refreshCatalog),
     panel('Подготовленные пакеты', [h('div', { class: 'panel-body' }, h('p', { class: 'text-block' },
-      '«Комплект установки» содержит установщик, настройку подключения к этому серверу и одноразовый ключ регистрации. Распакуйте архив на рабочей станции и запустите установщик — агент зарегистрируется автоматически.')),
+      '«Пакет агента» — один ZIP-архив с установщиком и настройкой подключения к этому серверу. Он подходит для всех компьютеров без персональных ключей: выберите архив в утилите удалённой установки или распакуйте на рабочей станции и запустите установщик — агент сам подключится к серверу, а имя устройства возьмёт из имени хоста Windows.')),
     table('Пакеты Windows', ['Пакет', 'Версия', 'Совместимый сервер', 'Подготовлен', 'Размер', 'SHA-256', 'Скачать'],
       packages.map(item => {
         const exeUrl = safeDownload(item.downloadUrl);
@@ -360,7 +360,7 @@ export async function releases(main) {
             link('Скачать EXE', exeUrl, { symbol: 'releases', download: true }),
             msiUrl && link('Скачать MSI', msiUrl, { symbol: 'releases', download: true }),
             toolUrl && link('Скачать утилиту установки', toolUrl, { symbol: 'releases', download: true }),
-            button('Комплект установки', { symbol: 'releases', onclick: event => downloadKit(item, event.currentTarget) })) : 'Файл недоступен'];
+            button('Скачать пакет агента', { symbol: 'releases', onclick: event => downloadAgentPackage(item, feedback, event.currentTarget) })) : 'Файл недоступен'];
       }), 'На сервере нет опубликованных установочных пакетов Windows.')]));
   draw();
   loadCatalog();
@@ -665,6 +665,7 @@ export async function remoteInstalls(main) {
     const msiUrl = safeDownload(latest.msiDownloadUrl);
     const toolUrl = safeDownload(latest.toolDownloadUrl);
     const formats = h('div', { class: 'actions' },
+      button('Пакет агента', { tone: 'primary', symbol: 'releases', title: 'Скачать сформированный пакет агента', onclick: event => downloadAgentPackage(latest, feedback, event.currentTarget) }),
       exeUrl && link('Скачать EXE', exeUrl, { symbol: 'releases', download: true }),
       msiUrl && link('Скачать MSI', msiUrl, { symbol: 'releases', download: true }),
       toolUrl && link('Скачать утилиту установки', toolUrl, { symbol: 'releases', download: true }));
@@ -682,7 +683,7 @@ export async function remoteInstalls(main) {
         ...(latest.toolSize ? [['Размер утилиты', `${(latest.toolSize / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`]] : []),
         ['Форматы', formats],
       ]),
-      h('p', { class: 'subtle' }, 'EXE — ручная и веб-установка. MSI — тихая установка через GPO, SCCM или Intune (свойство SERVER_URL задаёт адрес сервера). Портативная утилита установки хранит данные входа только в памяти и выполняет установку или удаление через задания сервера. На сервере хранится один последний пакет: импорт нового заменяет файлы каталога.'),
+      h('p', { class: 'subtle' }, 'Пакет агента — ZIP с установщиком и автоматической настройкой сервера; один и тот же пакет ставится на все компьютеры через утилиту удалённой установки, персональные ключи не выдаются. Утилита подключается к ПК напрямую по SMB под локальным администратором, без входа в сервер: клиент при первом запуске сам связывается с сервером. EXE — ручная установка, MSI — GPO/SCCM/Intune, утилита — пакетная установка и удаление с рабочей станции администратора без сохранения пароля. На сервере хранится один последний пакет: импорт нового заменяет файлы каталога.'),
       h('div', { class: 'actions' }, link('Импортировать новый пакет', '#releases', { tone: 'quiet', symbol: 'upload' })));
   }
 
