@@ -122,3 +122,4 @@ try {
 finally {
     Remove-Item -LiteralPath $configDir -Recurse -Force
 }
+exit 0
