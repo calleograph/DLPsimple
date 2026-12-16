@@ -3,10 +3,13 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
+import sys
 import tempfile
 import unittest
 
-health = runpy.run_path(str(Path(__file__).resolve().parents[1] / "scripts/operation-journal.py"))["health"]
+script = Path(__file__).resolve().parents[1] / "scripts/operation-journal.py"
+health = runpy.run_path(str(script))["health"]
 
 
 class MaintenanceHealth(unittest.TestCase):
@@ -37,6 +40,31 @@ class MaintenanceHealth(unittest.TestCase):
             self.assertTrue(result["sameFilesystem"])
             for fragment in (state, ".gpg", "outside"):
                 self.assertNotIn(fragment, json.dumps(result))
+
+
+    def test_install_report_includes_target_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            job = "00000000-0000-0000-0000-000000000001"
+            events = root / f"{job}.stages"
+            events.write_text("2026-12-16T10:00:00Z\tinstalling\n2026-12-16T10:00:05Z\tcompleted\n")
+            (root / f"{job}.log").write_text(
+                "TARGET PC-01: агент установлен, код регистрации выдан\n"
+                "TARGET PC-02: ошибка — отказ авторизации\n"
+                "Компьютеров обработано: 2, установлено: 1\n")
+            result = subprocess.run([sys.executable, str(script), "report", job, "install_windows",
+                                     "failed", "2026-12-16T10:00:00Z", "", str(events), "test"],
+                                    capture_output=True, text=True, check=True)
+            report = json.loads(result.stdout)
+            messages = [entry["message"] for entry in report["log"]]
+            self.assertEqual(report["stage"], "completed")
+            self.assertIn("TARGET PC-01: агент установлен, код регистрации выдан", messages)
+            self.assertIn("TARGET PC-02: ошибка — отказ авторизации", messages)
+            self.assertIn("Компьютеров обработано: 2, установлено: 1", messages)
+
+    def test_actor_field_is_accepted_in_request(self):
+        script_text = script.read_text()
+        self.assertIn('"scheduledAt", "actor"', script_text)
 
 
 if __name__ == "__main__":

@@ -88,7 +88,7 @@ def select():
         restored_start = "-"
         try:
             data = decode(request)
-            if not isinstance(data, dict) or set(data) - {"id", "operation", "createdAt", "releaseId", "scheduledAt"}:
+            if not isinstance(data, dict) or set(data) - {"id", "operation", "createdAt", "releaseId", "scheduledAt", "actor"}:
                 raise ValueError("Unexpected job fields")
             operation = data["operation"]
             if server_only and operation not in ("backup", "update", "rollback"):
@@ -142,6 +142,14 @@ def report():
             at, stage = line.split("\t")
             log.append(dict(at=at, stage=stage, message=STAGES[stage][0]))
     stage = log[-1]["stage"] if log else "validation"
+    if operation == "install_windows" and status != "running":
+        target_log = events.with_suffix(".log")
+        if target_log.is_file():
+            lines = [line.strip()[:300] for line in target_log.read_text(errors="replace").splitlines()
+                     if line.startswith(("TARGET ", "Компьютеров обработано:"))]
+            at = dt.datetime.now(dt.timezone.utc).isoformat()
+            for line in lines[-60:]:
+                log.append(dict(at=at, stage="installing", message=line))
     result = dict(id=job_id, operation=operation, status=status, startedAt=started,
                   stage=stage, log=log, message=note or STAGES[stage][0])
     if status != "running":

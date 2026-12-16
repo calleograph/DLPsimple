@@ -91,6 +91,7 @@ jobs:
           name: windows-installer-signed
           path: |
             client/artifacts/installer/DLPsimple-Setup-win-x64.exe
+            client/artifacts/installer/DLPsimple-Agent-win-x64.msi
             client/artifacts/installer/dlpsimple-test-signer.cer
           if-no-files-found: error
           retention-days: 7
@@ -146,8 +147,10 @@ jobs:
           cp artifacts/server-ci/server.spdx.json artifacts/windows-ci/windows.spdx.json artifacts/release/
           if [[ "$WINDOWS_SIGNING" != unsigned ]]; then
             cp artifacts/windows-signed/DLPsimple-Setup-win-x64.exe artifacts/release/
+            cp artifacts/windows-signed/DLPsimple-Agent-win-x64.msi artifacts/release/
           else
             cp artifacts/windows-ci/DLPsimple-Setup-win-x64.exe artifacts/release/
+            cp artifacts/windows-ci/DLPsimple-Agent-win-x64.msi artifacts/release/
           fi
           if [[ "$WINDOWS_SIGNING" == test-authenticode ]]; then
             cp artifacts/windows-signed/dlpsimple-test-signer.cer artifacts/release/

@@ -1,4 +1,4 @@
-import { api, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, id,
+import { api, button, confirmAction, copy, date, disclosure, errorMessage, field, fill, form, h, id,
   link, list, listDetails, metadata, mono, panel, pill, safeDownload, table, title, val } from './ui.js';
 import { deviceGroupForm } from './pages.js';
 import { timelineHref } from './subject-search.js';
@@ -342,12 +342,21 @@ export async function releases(main) {
     panel('Подготовленные пакеты', [h('div', { class: 'panel-body' }, h('p', { class: 'text-block' },
       '«Комплект установки» содержит установщик, настройку подключения к этому серверу и одноразовый ключ регистрации. Распакуйте архив на рабочей станции и запустите установщик — агент зарегистрируется автоматически.')),
     table('Пакеты Windows', ['Пакет', 'Версия', 'Совместимый сервер', 'Подготовлен', 'Размер', 'SHA-256', 'Скачать'],
-      packages.map(item => [h('div', { class: 'cell-stack' }, h('strong', {}, val(item.name)), item.notes && disclosure('Примечания', metadata(item.notes))),
-        mono(item.version), mono(item.compatibleServer), date(item.releasedAt), `${(item.size / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`,
-        mono(item.sha256), safeDownload(item.downloadUrl) ? h('div', { class: 'cell-stack' },
-          link('Скачать', safeDownload(item.downloadUrl), { symbol: 'releases', download: true }),
-          button('Комплект установки', { symbol: 'releases', onclick: event => downloadKit(item, event.currentTarget) })) : 'Файл недоступен']),
-      'На сервере нет опубликованных установочных пакетов Windows.')]));
+      packages.map(item => {
+        const exeUrl = safeDownload(item.downloadUrl);
+        const msiUrl = safeDownload(item.msiDownloadUrl);
+        return [h('div', { class: 'cell-stack' }, h('strong', {}, val(item.name)),
+            h('small', {}, msiUrl ? 'EXE для ручной установки · MSI для GPO/SCCM' : 'EXE для ручной установки'),
+            item.notes && disclosure('Примечания', metadata(item.notes))),
+          mono(item.version), mono(item.compatibleServer), date(item.releasedAt),
+          h('div', { class: 'cell-stack' }, `${(item.size / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`,
+            item.msiSize && h('small', {}, `MSI ${(item.msiSize / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`)),
+          h('div', { class: 'cell-stack' }, mono(item.sha256), item.msiSha256 && h('small', {}, `MSI ${item.msiSha256}`)),
+          exeUrl ? h('div', { class: 'cell-stack' },
+            link('Скачать EXE', exeUrl, { symbol: 'releases', download: true }),
+            msiUrl && link('Скачать MSI', msiUrl, { symbol: 'releases', download: true }),
+            button('Комплект установки', { symbol: 'releases', onclick: event => downloadKit(item, event.currentTarget) })) : 'Файл недоступен'];
+      }), 'На сервере нет опубликованных установочных пакетов Windows.')]));
   draw();
   loadCatalog();
   if (main.isConnected) setTimeout(tick, 10_000);
@@ -484,6 +493,53 @@ export async function software(main, { refresh }) {
   }
 }
 
+function parseIpv4(value) {
+  const parts = String(value ?? '').trim().split('.');
+  if (parts.length !== 4 || parts.some(part => !/^\d{1,3}$/.test(part))) return null;
+  const numbers = parts.map(Number);
+  return numbers.every(part => part >= 0 && part <= 255) ? numbers : null;
+}
+
+function ipv4Number(parts) {
+  return (((parts[0] * 256 + parts[1]) * 256 + parts[2]) * 256 + parts[3]) >>> 0;
+}
+
+function ipv4Text(value) {
+  return [value >>> 24, (value >>> 16) & 255, (value >>> 8) & 255, value & 255].join('.');
+}
+
+function expandIpRange(fromText, toText) {
+  const from = parseIpv4(fromText);
+  const to = parseIpv4(toText);
+  if (!from || !to) return { error: 'Укажите корректные IPv4-адреса начала и конца диапазона.' };
+  const first = ipv4Number(from);
+  const last = ipv4Number(to);
+  if (first > last) return { error: 'Начальный адрес диапазона больше конечного.' };
+  const count = last - first + 1;
+  if (count > 50) return { error: 'В одном задании можно установить агент не более чем на 50 адресов. Сузьте диапазон.' };
+  const targets = [];
+  for (let current = first; current <= last; current++) targets.push(ipv4Text(current));
+  return { targets };
+}
+
+function expandIpCidr(cidrText) {
+  const match = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(String(cidrText ?? '').trim());
+  if (!match) return { error: 'Укажите CIDR в формате 192.168.1.0/28.' };
+  const base = parseIpv4(match[1]);
+  const prefix = Number(match[2]);
+  if (!base || prefix < 0 || prefix > 32) return { error: 'Некорректный IPv4-адрес или маска CIDR.' };
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  let first = ipv4Number(base) & mask;
+  let last = (first | (~mask >>> 0)) >>> 0;
+  if (prefix <= 30) { first += 1; last -= 1; }
+  if (first > last) return { error: 'В этой подсети нет адресов для установки.' };
+  const count = last - first + 1;
+  if (count > 50) return { error: 'В подсети больше 50 адресов. Используйте маску /27 или меньшее количество адресов.' };
+  const targets = [];
+  for (let current = first; current <= last; current++) targets.push(ipv4Text(current));
+  return { targets };
+}
+
 export async function remoteInstalls(main) {
   const [packages, initial, initialAccount, integrations, groups] = await Promise.all([
     api('/client-releases'), api('/operations'), api('/operations/install-account'), api('/integrations'), api('/fleet/groups'),
@@ -505,14 +561,15 @@ export async function remoteInstalls(main) {
   let loading = false;
   const feedback = h('div', { role: 'status', class: 'stack' });
   const history = h('div');
-
+  const jobsFeedback = h('div', { role: 'status' });
   const groupNames = [...new Set(list(groups).map(item => item.name).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
-  const quickOptions = h('div', { class: 'filter-grid' },
+  const quickOptions = h('div', { class: 'filter-grid remote-options' },
     field('Группа новых устройств', 'quickGroup', { maxlength: 80, list: 'remote-group-names',
       hint: 'Необязательно. Пустое поле оставляет устройство без группы.' }),
-    field('Срок кодов регистрации, минут', 'quickMinutes', { type: 'number', required: true, min: 15, max: 120, value: 90 }));
+    field('Срок кодов регистрации, минут', 'quickMinutes', { type: 'number', required: true, min: 15, max: 120, value: 90,
+      hint: 'Коды создаются на каждое имя из задания и действуют до указанного срока.' }));
   quickOptions.id = 'remote-quick-options';
-  const quickGroup = quickOptions.querySelector('select, input[name="quickGroup"]');
+  const quickGroup = quickOptions.querySelector('input[name="quickGroup"]');
   const quickMinutes = quickOptions.querySelector('input[name="quickMinutes"]');
 
   function readOptions() {
@@ -523,18 +580,36 @@ export async function remoteInstalls(main) {
     return { group, minutes };
   }
 
+  function parseTargets(text) {
+    const targets = [];
+    const seen = new Set();
+    for (const raw of String(text || '').split(/\r?\n|,|;/)) {
+      const target = raw.trim();
+      if (!target) continue;
+      if (target.length > 128 || !/^[\p{L}\p{N}._$@-]+$/u.test(target))
+        throw new Error(`Некорректное имя компьютера: «${target.slice(0, 60)}». Укажите имя или IPv4-адрес без пробелов и слэшей.`);
+      const key = target.toLocaleLowerCase('ru');
+      if (!seen.has(key)) { seen.add(key); targets.push(target); }
+    }
+    if (!targets.length) throw new Error('Укажите хотя бы один компьютер.');
+    if (targets.length > 50) throw new Error('В одном задании можно указать не более 50 компьютеров.');
+    return targets;
+  }
+
   const accountBody = h('div', { class: 'panel-body stack' });
   const accountFeedback = h('div', { role: 'status' });
 
   function renderAccount(editing = false) {
     accountFeedback.replaceChildren();
     if (account.configured && !editing) {
-      accountBody.replaceChildren(
-        h('p', { class: 'text-block' }, 'Сохранённая учётная запись: ', h('strong', {}, account.username),
-          account.updatedAt ? ` · обновлена ${date(account.updatedAt)}` : ''),
-        h('p', { class: 'subtle' }, 'Пароль хранится в зашифрованном виде и не отображается. Он используется для установки на выбранные компьютеры.'),
+      fill(accountBody,
+        h('div', { class: 'remote-saved' },
+          h('span', { class: 'remote-saved-main' }, h('strong', {}, account.username),
+            h('small', {}, account.updatedAt ? `Сохранена ${date(account.updatedAt)} · пароль не отображается` : 'Пароль не отображается')),
+          pill('Сохранена', 'good')),
+        h('p', { class: 'subtle' }, 'Учётная запись используется для удалённой установки через SMB и планировщик заданий Windows. Пароль хранится зашифрованным и не возвращается API.'),
         h('div', { class: 'actions' },
-          button('Изменить учётную запись', { tone: 'quiet', symbol: 'settings', onclick: () => renderAccount(true) }),
+          button('Изменить', { tone: 'quiet', symbol: 'settings', onclick: () => renderAccount(true) }),
           button('Удалить', { tone: 'danger-text', onclick: async () => {
             if (!await confirmAction('Удалить учётную запись установки?', 'Удалённая установка перестанет запускаться, пока вы не сохраните новую учётную запись.', 'Удалить')) return;
             try {
@@ -551,8 +626,8 @@ export async function remoteInstalls(main) {
       field('Учётная запись', 'username', { required: true, maxlength: 120, autocomplete: 'off',
         value: account.configured ? account.username : '', placeholder: 'DOMAIN\\admin или .\\Администратор' }),
       field('Пароль', 'password', { type: 'password', required: true, maxlength: 256, autocomplete: 'off',
-        hint: 'Используйте локального администратора компьютеров или доменную учётную запись с правами администратора.' }),
-    ], 'Сохранить учётную запись', async (values, message) => {
+        hint: 'Локальный администратор целевых компьютеров или доменная учётная запись с правами администратора.' }),
+    ], 'Сохранить учётную запись', async (values) => {
       account = await api('/operations/install-account', { method: 'PUT', body: {
         username: values.get('username').trim(), password: values.get('password'),
       } });
@@ -563,14 +638,45 @@ export async function remoteInstalls(main) {
     });
     if (account.configured)
       accountForm.querySelector('.form-actions')?.prepend(button('Отмена', { tone: 'quiet', onclick: () => renderAccount(false) }));
-    accountBody.replaceChildren(
-      h('p', { class: 'text-block' }, 'Сохраните один раз учётную запись администратора для удалённой установки. При установке из консоли она подставляется автоматически.'),
+    fill(accountBody,
+      h('p', { class: 'text-block' }, account.configured
+        ? 'Измените сохранённую учётную запись администратора для удалённой установки.'
+        : 'Сохраните один раз учётную запись администратора для удалённой установки. При установке из консоли она подставляется автоматически.'),
       accountForm);
   }
 
-  const packagePanel = h('div', { class: 'panel-body stack' });
-  const domainBody = h('div', { class: 'panel-body stack' });
-  const manualBody = h('div', { class: 'panel-body stack' });
+  const packageBody = h('div', { class: 'panel-body stack' });
+  const manualBody = h('div', { class: 'remote-method-body stack' });
+  const domainBody = h('div', { class: 'remote-method-body stack' });
+  const ipBody = h('div', { class: 'remote-method-body stack' });
+
+  function renderPackage() {
+    if (!latest) {
+      fill(packageBody, h('p', { class: 'notice' }, 'На сервере нет подготовленного пакета Windows. ',
+        link('Сформировать пакет в разделе «Пакеты Windows»', '#releases')));
+      return;
+    }
+    const exeUrl = safeDownload(latest.downloadUrl);
+    const msiUrl = safeDownload(latest.msiDownloadUrl);
+    const formats = h('div', { class: 'actions' },
+      exeUrl && link('Скачать EXE', exeUrl, { symbol: 'releases', download: true }),
+      msiUrl && link('Скачать MSI', msiUrl, { symbol: 'releases', download: true }));
+    fill(packageBody,
+      h('div', { class: 'remote-package-head' },
+        h('div', {}, h('strong', {}, latest.version ? `DLPsimple ${latest.version}` : latest.name),
+          h('small', {}, latest.name)),
+        pill(msiUrl ? 'EXE + MSI' : 'EXE', msiUrl ? 'good' : 'neutral')),
+      listDetails([
+        ['Версия', mono(latest.version)], ['Совместимый сервер', mono(latest.compatibleServer)],
+        ['Размер EXE', `${(latest.size / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`],
+        ['Подготовлен', date(latest.releasedAt)], ['SHA-256 EXE', mono(latest.sha256)],
+        ...(latest.msiSize ? [['Размер MSI', `${(latest.msiSize / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`]] : []),
+        ...(latest.msiSha256 ? [['SHA-256 MSI', mono(latest.msiSha256)]] : []),
+        ['Форматы', formats],
+      ]),
+      h('p', { class: 'subtle' }, 'EXE — ручная и веб-установка. MSI — тихая установка через GPO, SCCM или Intune (свойство SERVER_URL задаёт адрес сервера). На сервере хранится один последний пакет: импорт нового заменяет файлы каталога.'),
+      h('div', { class: 'actions' }, link('Импортировать новый пакет', '#releases', { tone: 'quiet', symbol: 'upload' })));
+  }
 
   async function queueInstall(targets, control, message) {
     if (!latest) { message.replaceChildren(errorMessage(new Error('На сервере нет подготовленного пакета Windows. Сформируйте его в разделе «Пакеты Windows».'))); return; }
@@ -578,6 +684,7 @@ export async function remoteInstalls(main) {
     let options;
     try { options = readOptions(); }
     catch (error) { message.replaceChildren(errorMessage(error)); return; }
+    if (!Array.isArray(targets) || !targets.length) { message.replaceChildren(errorMessage(new Error('Не выбраны компьютеры.'))); return; }
     if (control) control.disabled = true;
     message.replaceChildren(h('p', { class: 'subtle', role: 'status' }, 'Отправляем задание установки…'));
     try {
@@ -586,7 +693,7 @@ export async function remoteInstalls(main) {
         group: options.group, tokenMinutes: options.minutes,
       } });
       message.replaceChildren(h('p', { class: 'notice success', role: 'status' },
-        `Задание установки поставлено в очередь: ${targets.join(', ')}. Статус появится в заданиях ниже.`));
+        `Задание установки поставлено в очередь: ${targets.join(', ')}. Статус появится в разделе «Задания установки».`));
       await reload();
     } catch (error) {
       message.replaceChildren(errorMessage(error));
@@ -596,38 +703,59 @@ export async function remoteInstalls(main) {
   }
 
   const manualForm = form([
-    field('Компьютеры', 'targets', { type: 'textarea', rows: 3, required: true,
-      hint: 'По одному имени в строке, до 50 имён или адресов. Для компьютеров домена удобнее выбрать их в списке выше.' }),
+    field('Компьютеры', 'targets', { type: 'textarea', rows: 4, required: true,
+      hint: 'По одному имени или IPv4-адресу в строке, до 50 целей. Дубликаты удаляются автоматически.' }),
   ], 'Установить на компьютеры', async (values, message) => {
-    const targets = values.get('targets').split(/\r?\n/).map(name => name.trim()).filter(Boolean);
-    if (!targets.length) throw new Error('Укажите хотя бы один компьютер.');
+    let targets;
+    try { targets = parseTargets(values.get('targets')); }
+    catch (error) { message.replaceChildren(errorMessage(error)); return; }
     await queueInstall(targets, null, message);
   });
 
+  const ipPreview = h('div', { class: 'remote-ip-preview', role: 'status' });
+  const ipForm = form([
+    field('Режим диапазона', 'ipMode', { choices: { range: 'Диапазон от–до', cidr: 'Подсеть CIDR' }, value: 'range' }),
+    field('Первый IPv4-адрес', 'ipFrom', { placeholder: '192.168.1.10', inputmode: 'decimal', maxlength: 15 }),
+    field('Последний IPv4-адрес', 'ipTo', { placeholder: '192.168.1.20', inputmode: 'decimal', maxlength: 15 }),
+    field('Подсеть CIDR', 'ipCidr', { placeholder: '192.168.1.0/28', maxlength: 18 }),
+  ], 'Проверить диапазон', async (values, message) => {
+    const mode = values.get('ipMode');
+    const result = mode === 'cidr'
+      ? expandIpCidr(values.get('ipCidr'))
+      : expandIpRange(values.get('ipFrom'), values.get('ipTo'));
+    if (result.error) { message.replaceChildren(errorMessage(new Error(result.error))); fill(ipPreview); return; }
+    const installButton = button(`Установить на ${number(result.targets.length)} адресов`, { tone: 'primary', symbol: 'releases',
+      onclick: event => void queueInstall(result.targets, event.currentTarget, message) });
+    fill(ipPreview,
+      h('p', { class: 'notice' }, `Проверено адресов: ${number(result.targets.length)}. Установка выполняется по SMB на каждый адрес; убедитесь, что это рабочие станции, а не сетевое оборудование.`),
+      h('div', { class: 'remote-target-chips' }, result.targets.map(host => h('span', { class: 'remote-chip' }, host))),
+      h('div', { class: 'actions' }, installButton));
+    message.replaceChildren();
+  }, { compact: true });
+  const ipMode = ipForm.elements.namedItem('ipMode');
+  const syncIpFields = () => {
+    const cidr = ipMode.value === 'cidr';
+    for (const name of ['ipFrom', 'ipTo']) ipForm.elements.namedItem(name).closest('.field').hidden = cidr;
+    ipForm.elements.namedItem('ipCidr').closest('.field').hidden = !cidr;
+  };
+  ipMode.addEventListener('change', () => { syncIpFields(); if (ipPreview.hasChildNodes()) fill(ipPreview); });
+  syncIpFields();
+  ipForm.addEventListener('input', () => { if (ipPreview.hasChildNodes()) fill(ipPreview); });
+
   function renderInstallPanels() {
-    packagePanel.replaceChildren(
-      !latest
-        ? h('p', { class: 'notice' }, 'На сервере нет подготовленного пакета Windows. ',
-            link('Сформировать пакет в разделе «Пакеты Windows»', '#releases'))
-        : [
-            h('p', { class: 'text-block' }, 'На сервере хранится один пакет Windows — последняя версия агента. Он автоматически предлагается установленным клиентам с задачей «DLPsimple Auto Update» и используется для установки.'),
-            listDetails([['Пакет', mono(latest.name)], ['Версия', mono(latest.version)],
-              ['Совместимый сервер', mono(latest.compatibleServer)],
-              ['Размер', `${(latest.size / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`],
-              ['Подготовлен', date(latest.releasedAt)], ['SHA-256', mono(latest.sha256)]])],
-      quickOptions);
+    renderPackage();
     if (!account.configured) {
-      manualBody.replaceChildren(h('p', { class: 'notice' }, 'Сначала сохраните учётную запись установки в разделе выше.'),
+      fill(manualBody, h('p', { class: 'notice' }, 'Сначала сохраните учётную запись установки в шаге 1.'),
         !latest ? h('p', { class: 'notice' }, 'Также нужен подготовленный пакет Windows.') : null);
     } else {
-      manualBody.replaceChildren(manualForm);
+      fill(manualBody, manualForm);
     }
   }
 
   function renderDomainPanel() {
     if (!ldaps.length) {
-      domainBody.replaceChildren(
-        h('p', { class: 'notice' }, 'Каталог LDAPS не подключён. Настройте подключение к домену, чтобы выбирать компьютеры из списка.'),
+      fill(domainBody,
+        h('p', { class: 'notice' }, 'Каталог LDAPS не подключён. Настройте подключение к домену, чтобы искать компьютеры по имени.'),
         link('Настроить LDAPS', '#integrations?kind=ldaps', { tone: 'quiet', symbol: 'integrations' }));
       return;
     }
@@ -643,14 +771,14 @@ export async function remoteInstalls(main) {
         const found = await api(`/integrations/${id(values.get('profileId'))}/directory?${new URLSearchParams({ kind: 'computers', q })}`);
         const items = list(found.items);
         if (!items.length) { results.replaceChildren(h('p', { class: 'empty' }, 'Компьютеры по запросу не найдены.')); return; }
-        results.replaceChildren(table('Компьютеры домена', ['Компьютер', 'DNS-имя', 'Расположение', 'Установка'],
+        fill(results, table('Компьютеры домена', ['Компьютер', 'DNS-имя', 'Расположение', 'Установка'],
           items.map(item => {
             const target = String(item.name || '').replace(/\$$/, '').trim();
             return [h('strong', {}, val(target)), val(item.login && item.login !== target ? item.login : null),
               h('code', { class: 'break-word' }, val(item.dn)),
               button('Установить', { tone: 'primary', onclick: event => {
-                if (!target) { feedback.replaceChildren(errorMessage(new Error('В записи каталога нет имени компьютера.'))); return; }
-                void queueInstall([target], event.currentTarget, feedback);
+                if (!target) { results.replaceChildren(errorMessage(new Error('В записи каталога нет имени компьютера.'))); return; }
+                void queueInstall([target], event.currentTarget, results);
               } })];
           }), 'Компьютеры не найдены.', { sortable: false }),
           found.truncated && h('p', { class: 'subtle' }, 'Показаны первые 25 компьютеров. Уточните запрос.'));
@@ -658,45 +786,94 @@ export async function remoteInstalls(main) {
         results.replaceChildren(errorMessage(error));
       }
     }, { compact: true });
-    domainBody.replaceChildren(
-      h('p', { class: 'text-block' }, 'Найдите компьютер в домене и нажмите «Установить». Задание использует сохранённую учётную запись установки и последний пакет Windows.'),
+    fill(domainBody,
+      h('p', { class: 'text-block' }, 'Найдите компьютер в домене и нажмите «Установить». Задание использует сохранённую учётную запись и последний пакет Windows.'),
       searchForm, results);
   }
 
   renderAccount();
   renderInstallPanels();
   renderDomainPanel();
+  fill(ipBody, ipForm, ipPreview);
 
   const refreshHistory = button('Обновить', { symbol: 'refresh', onclick: () => reload() });
   main.replaceChildren(
-    title('Удалённая установка', 'Установка агента DLPsimple на компьютеры домена через задание обслуживания.',
-      link('Пакеты Windows', '#releases', { tone: 'quiet', symbol: 'releases' }), link('Устройства', '#devices', { tone: 'quiet', symbol: 'devices' })),
+    title('Удалённая установка', 'Установка агента на компьютеры через задания обслуживания. Выполняйте шаги по порядку.',
+      link('Пакеты Windows', '#releases', { tone: 'quiet', symbol: 'releases' }),
+      link('Устройства', '#devices', { tone: 'quiet', symbol: 'devices' })),
     feedback,
     h('datalist', { id: 'remote-group-names' }, groupNames.map(name => h('option', { value: name }))),
-    panel('Учётная запись установки', [accountBody, accountFeedback]),
-    panel('Пакет Windows', packagePanel),
-    panel('Доменные компьютеры', domainBody),
-    panel('Установка по списку имён', manualBody),
-    panel('Задания установки', [history], refreshHistory),
-    h('p', { class: 'subtle' }, 'Агент запускается после следующего входа пользователя Windows на компьютере. Установленный клиент получает задачу автообновления.'));
+    h('div', { class: 'remote-steps' },
+      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '1'), 'Учётная запись установки'),
+        [accountBody, accountFeedback]),
+      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '2'), 'Пакет Windows'), packageBody),
+      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '3'), 'Параметры установки'),
+        h('div', { class: 'panel-body stack' }, quickOptions,
+          h('p', { class: 'subtle' }, 'Агент устанавливается сразу и запускается после следующего входа пользователя Windows. Автоматическая перезагрузка целевых компьютеров не выполняется.'))),
+      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '4'), 'Выбор компьютеров'),
+        h('div', { class: 'remote-methods' },
+          h('section', { class: 'remote-method' }, h('h3', {}, 'Из каталога LDAPS'), domainBody),
+          h('section', { class: 'remote-method' }, h('h3', {}, 'По списку имён'), manualBody),
+          h('section', { class: 'remote-method' }, h('h3', {}, 'По диапазону IPv4'), ipBody))),
+      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '5'), 'Задания установки'),
+        [h('div', { class: 'panel-body stack' }, jobsFeedback, history)], refreshHistory)),
+    h('p', { class: 'subtle' }, 'Установленный клиент получает задачу автообновления «DLPsimple Auto Update» и далее обновляется подписанным пакетом с сервера.'));
   draw();
+
+  function targetResults(item) {
+    const targets = [];
+    let total = null;
+    let installed = null;
+    for (const entry of list(item.log)) {
+      const message = String(entry?.message || '');
+      const target = /^TARGET (.+?):\s*(.+)$/.exec(message);
+      if (target) targets.push({ host: target[1], message: target[2], ok: target[2].startsWith('агент установлен') });
+      const summary = /^Компьютеров обработано: (\d+), установлено: (\d+)/.exec(message);
+      if (summary) { total = Number(summary[1]); installed = Number(summary[2]); }
+    }
+    if (total === null && targets.length) { total = targets.length; installed = targets.filter(item => item.ok).length; }
+    return { targets, total, installed };
+  }
 
   function draw() {
     const jobs = list(snapshot.items).filter(item => item.operation === 'install_windows')
-      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 10);
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 20);
     const rows = jobs.map(item => {
       const log = list(item.log);
-      return [mono(item.releaseId),
+      const result = targetResults(item);
+      const failedTargets = result.targets.filter(entry => !entry.ok).map(entry => entry.host);
+      const version = /v(\d+\.\d+\.\d+)/.exec(String(item.releaseId || ''))?.[1] || val(item.releaseId);
+      const progress = result.total
+        ? h('div', { class: 'remote-progress' },
+            h('progress', { max: result.total, value: result.installed || 0, 'aria-label': 'Прогресс установки' }),
+            h('small', {}, `Установлено ${number(result.installed || 0)} из ${number(result.total)}`))
+        : h('small', {}, 'Ожидает результатов по компьютерам');
+      const targetList = result.targets.length
+        ? h('ul', { class: 'remote-target-results' }, result.targets.map(entry => h('li', {},
+            h('strong', {}, entry.host), h('span', { class: entry.ok ? 'remote-target-ok' : 'remote-target-fail' }, entry.message))))
+        : null;
+      const logEntries = log.map(entry => h('li', {}, h('time', { datetime: entry.at, class: 'tabular' }, date(entry.at)),
+        ' · ', h('strong', {}, stages[entry.stage] || states[entry.stage]?.[0] || val(entry.stage)), h('p', {}, val(entry.message))));
+      const actions = h('div', { class: 'cell-stack' },
+        failedTargets.length > 0 && ['failed', 'succeeded'].includes(item.status)
+          ? button('Повторить для неуспешных', { tone: 'quiet', symbol: 'refresh',
+              onclick: event => void queueInstall(failedTargets, event.currentTarget, jobsFeedback) })
+          : null,
+        disclosure('Журнал задания', [targetList, logEntries.length ? h('ol', { class: 'operation-log' }, logEntries)
+          : h('p', { class: 'subtle' }, 'Подробные записи появятся после выполнения.')]));
+      return [h('div', { class: 'cell-stack' }, h('span', {}, date(item.createdAt)), mono(item.id.slice(0, 8))),
+        val(item.actor || '—'),
+        h('div', { class: 'cell-stack' }, h('strong', {}, version), h('small', {}, String(item.releaseId || '').endsWith('.msi') ? 'MSI' : 'EXE')),
+        h('div', { class: 'cell-stack' }, progress, result.targets.length
+          ? h('small', {}, `Неуспешных: ${number(failedTargets.length)}`) : null),
         h('div', { class: 'cell-stack' }, pill(...(states[item.status] || [val(item.status), 'neutral'])),
-          item.stage && h('small', {}, stages[item.stage] || val(item.stage))),
-        h('div', { class: 'cell-stack' }, h('span', {}, date(item.createdAt)),
-          item.startedAt && h('small', {}, `Начало: ${date(item.startedAt)}`),
-          item.finishedAt && h('small', {}, `Окончание: ${date(item.finishedAt)}`)),
-        log.length ? h('ul', { class: 'operation-log' }, log.map(entry => h('li', {}, entry.message))) : '—',
-        item.error ? h('p', { class: 'notice error' }, item.error) : '—'];
+          item.stage && h('small', {}, stages[item.stage] || val(item.stage)),
+          item.error && h('small', { class: 'remote-target-fail' }, item.error)),
+        actions];
     });
-    history.replaceChildren(table('Задания удалённой установки',
-      ['Пакет', 'Статус и этап', 'Время', 'Журнал', 'Ошибка'], rows, 'Задания удалённой установки ещё не создавались.'));
+    fill(history, table('Задания удалённой установки',
+      ['Создано', 'Инициатор', 'Пакет', 'Компьютеры и прогресс', 'Статус', 'Управление'],
+      rows, 'Заданий ещё нет. Сохраните учётную запись, выберите компьютеры в шаге 4 и нажмите «Установить».', { sortable: false }));
   }
   async function reload() {
     if (loading) return;
@@ -704,10 +881,12 @@ export async function remoteInstalls(main) {
     try {
       const next = await api('/operations');
       if (!main.isConnected) return;
+      const changed = JSON.stringify(next.items) !== JSON.stringify(snapshot.items);
       snapshot = next;
-      draw();
+      if (changed) draw();
+      jobsFeedback.replaceChildren();
     } catch (error) {
-      if (main.isConnected) history.replaceChildren(errorMessage(error));
+      if (main.isConnected) jobsFeedback.replaceChildren(errorMessage(error));
     } finally { loading = false; }
   }
   function tick() {

@@ -35,6 +35,9 @@ chmod 0755 "$out/install-release.sh"
     cd -- "$out"
     files=("$bundle" server-image.tar.gz install-release.sh server-release.json server-release.json.sig DLPsimple-Setup-win-x64.exe
         server.spdx.json windows.spdx.json)
+    if [[ -f DLPsimple-Agent-win-x64.msi ]]; then
+        files+=(DLPsimple-Agent-win-x64.msi)
+    fi
     if [[ -f dlpsimple-test-signer.cer ]]; then
         files+=(dlpsimple-test-signer.cer)
     fi

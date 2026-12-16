@@ -1,4 +1,4 @@
-param([switch]$TestOnly)
+﻿param([switch]$TestOnly)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -101,8 +101,15 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Сборка подписанного пакета завершилась ошибкой.' }
     $installer = 'client/artifacts/installer/DLPsimple-Setup-win-x64.exe'
     Sign-PackageFile $installer
+    $msi = 'client/artifacts/installer/DLPsimple-Agent-win-x64.msi'
+    if (!$env:DLP_WIX) { throw 'Не задан каталог WiX (DLP_WIX).' }
+    ./scripts/release/build-msi.ps1 -PublishDir client/artifacts/win-x64 -Output $msi -Version $version -WixDir $env:DLP_WIX
+    if ($LASTEXITCODE -ne 0) { throw 'Сборка MSI завершилась ошибкой.' }
+    Sign-PackageFile $msi
     if ($TestOnly) { Write-Output 'Test Authenticode: running signed install, update and uninstall.' }
     ./scripts/release/test-installer.ps1 $installer -ExpectedSigner $thumbprint
+    if ($LASTEXITCODE -ne 0) { throw 'Проверка EXE завершилась ошибкой.' }
+    ./scripts/release/test-msi.ps1 $msi -ExpectedSigner $thumbprint
 }
 finally {
     $cleanupFailed = $false

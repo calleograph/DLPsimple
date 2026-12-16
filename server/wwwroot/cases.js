@@ -101,7 +101,7 @@ async function caseDetail(main, key, refresh, session) {
   const materialForm = form([field('Файл материала', 'file', { type: 'file', required: true, accept: '.png,.pdf,.txt,image/png,application/pdf,text/plain',
     hint: 'Один PNG или PDF до 8 МиБ, либо TXT в кодировке UTF-8 до 128 КиБ.' }),
     field('Связанное событие', 'eventId', { choices: { '': 'Без привязки', ...Object.fromEntries(caseEvents.map((e) => [e.id,
-      `${date(e.occurredAt)} · ${e.action || e.id}`])) } })], 'Загрузить материал', async (data) => {
+      `${date(e.occurredAt)} · ${e.actionLabel || e.action || e.id}`])) } })], 'Загрузить материал', async (data) => {
     const file = data.get('file');
     if (/\.txt$/i.test(file.name) && file.size > 128 * 1024) throw new Error('Выберите TXT размером до 128 КиБ.');
     if (!file.size || file.size > 8 * 1024 * 1024) throw new Error('Выберите один PNG, PDF или TXT размером до 8 МиБ.');
@@ -112,7 +112,7 @@ async function caseDetail(main, key, refresh, session) {
   const appImage = corporateEvents.length > 0 && disclosure('Разрешить снимок из приложения',
     form([field('Запись корпоративного приложения', 'eventId', {
       choices: Object.fromEntries(corporateEvents.map(event => [event.id,
-        `${date(event.occurredAt)} · ${event.action}`])),
+        `${date(event.occurredAt)} · ${event.actionLabel || event.action}`])),
       hint: 'Передайте одноразовый код владельцу настроенного приложения. Убедитесь, что снимок разрешён для этого дела.',
     })], 'Выдать разрешение', async (values, message) => {
       const approval = await api(`${endpoint}/visual-upload-tickets`, {

@@ -66,7 +66,8 @@ const statusLabels = {
   'no-matching-events': 'Подходящих записей нет', 'matching-events-observed': 'Есть записи аудита',
   'input-desktop-unavailable': 'Рабочий стол недоступен', 'batch-limit': 'Слишком большой период',
   'policy-rejected-events': 'Часть записей отклонена', 'details-enabled': 'Подробный аудит',
-  'capture-pending': 'Ожидает отправки', ready_text: 'Готов',
+  'capture-pending': 'Ожидает отправки', 'screen-capture-unavailable': 'Захват экрана недоступен',
+  'session-state-unavailable': 'Состояние сеанса недоступно', ready_text: 'Готов',
 };
 const statusTone = (status) => {
   if (['ready', 'matching-events-observed', 'bookmark-recovered', 'no-matching-events'].includes(status)) return 'good';
@@ -91,6 +92,10 @@ const durationText = (milliseconds) => {
 const memoryText = (bytes) => Number.isFinite(Number(bytes)) && Number(bytes) > 0
   ? `${(Number(bytes) / 1024 ** 3).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} ГиБ` : '—';
 const activityLabels = { active: 'Активность', idle: 'Простой', unknown: 'Не определено' };
+const detectorLabels = {
+  'aws-access-key': 'Ключ доступа AWS', 'github-token': 'Токен GitHub', 'private-key': 'Заголовок приватного ключа',
+  'slack-token': 'Токен Slack', 'ai-api-key': 'Ключ API ИИ-сервиса', 'google-api-key': 'Ключ API Google',
+};
 const formatAccount = (account) => account || '—';
 const shortAccount = (account) => !account ? '—' : /^S-1-/.test(account) && account.length > 20
   ? `${account.slice(0, 5)}…${account.slice(-4)}` : account;
@@ -134,12 +139,14 @@ function eventContextRows(event) {
     processId: 'Процесс', parentProcessId: 'Родительский процесс', commandName: 'Команда', targetSid: 'Целевая запись',
     wtsSessionId: 'Сеанс WTS', auditChange: 'Изменение аудита', pageUrl: 'Страница', requestUrl: 'Запрос',
     requestMethod: 'Метод', requestStatus: 'Код', requestType: 'Тип ресурса', requestError: 'Ошибка запроса',
+    detector: 'Формат секрета',
   };
   return Object.entries(context).filter(([key, value]) => !hidden.has(key) && value !== '' && value !== null
     && value !== undefined).slice(0, 7).map(([key, value]) => {
     const label = labels[key] || key;
     if (key === 'activityState') return [label, activityLabels[value] || val(value)];
     if (key === 'durationMs') return [label, durationText(value)];
+    if (key === 'detector') return [label, detectorLabels[value] || val(value)];
     return [label, val(value)];
   });
 }
@@ -176,6 +183,26 @@ function openLightbox(item, device, titleText) {
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   document.body.append(dialog);
   dialog.showModal();
+}
+
+function eventTableDetails(item) {
+  const context = item.context || {};
+  const rows = eventContextRows(item).map(([label, value]) => `${label}: ${val(value)}`);
+  if (item.category === 'keyboard' && typeof context.keyboardText === 'string' && context.keyboardText) {
+    const text = context.keyboardText.replace(/\s+/g, ' ');
+    rows.unshift(`Текст ввода: ${text.length > 120 ? text.slice(0, 117) + '…' : text}`);
+  }
+  if (item.result && !['observed', 'reported', 'success'].includes(item.result))
+    rows.push(`Результат: ${val(item.resultLabel || item.result)}`);
+  return rows.join(' · ') || '—';
+}
+
+function eventTable(item) {
+  const at = new Date(item.occurredAt);
+  const time = Number.isNaN(at.valueOf()) ? '—' : timeFormat.format(at);
+  return [h('time', { datetime: item.occurredAt }, time), labelForCategory(item.category),
+    val(item.actionLabel || item.action || labelForCategory(item.category)), eventTableDetails(item),
+    formatAccount(item.account), val(item.session)];
 }
 
 function eventCard(item, device, canViewScreenshots) {
@@ -267,7 +294,6 @@ function eventCard(item, device, canViewScreenshots) {
   const isObservation = item.action === 'session-observed' || item.action === 'foreground-observed';
   return h('article', { class: `ws-card ws-card-generic${isObservation ? ' ws-card-quiet' : ''}`, 'data-category': kind },
     commonHead(item.actionLabel || item.action || labelForCategory(kind), categoryIcons[kind] || 'document'),
-    !isObservation && h('h3', { class: 'ws-card-title' }, item.actionLabel || item.action || labelForCategory(kind)),
     rows.length > 0 && listDetails(rows),
     item.result && !['observed', 'reported', 'success'].includes(item.result) && h('p', { class: 'ws-line' }, item.resultLabel || item.result),
     rawDetails(item.context),
@@ -514,6 +540,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
   let selectedDay = todayKey;
   let month = startOfMonth(parseDay(selectedDay));
   let selectedCategory = null;
+  let viewMode = 'cards';
   let monthActivity = new Map();
   let dayEvents = [];
   let dayLoading = false;
@@ -529,6 +556,16 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
   const daySummary = h('p', { class: 'ws-day-summary' }, '');
   const dayNav = h('div', { class: 'actions ws-day-nav' });
   const chipsMount = h('div', { class: 'ws-chips', role: 'group', 'aria-label': 'Типы событий за день' });
+  const viewToggle = h('div', { class: 'ws-view-toggle', role: 'group', 'aria-label': 'Вид телеметрии' });
+  const setViewMode = (mode) => {
+    viewMode = mode;
+    for (const buttonNode of viewToggle.querySelectorAll('button'))
+      buttonNode.setAttribute('aria-pressed', String(buttonNode.dataset.mode === mode));
+    renderFeed();
+  };
+  viewToggle.append(
+    h('button', { type: 'button', class: 'ws-view-button', 'data-mode': 'cards', 'aria-pressed': 'true', onclick: () => setViewMode('cards') }, 'Карточки'),
+    h('button', { type: 'button', class: 'ws-view-button', 'data-mode': 'table', 'aria-pressed': 'false', onclick: () => setViewMode('table') }, 'Таблица'));
   const feedback = h('div', { class: 'ws-feedback', role: 'status' });
   const feed = h('div', { class: 'ws-feed' });
   const moreMount = h('div', { class: 'ws-more' });
@@ -704,6 +741,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
 
   function renderFeed() {
     const total = selectedCategory ? (dayCategoryMap(selectedDay).get(selectedCategory) || 0) : dayTotalMap(selectedDay);
+    feed.classList.toggle('is-table', viewMode === 'table');
     if (dayLoading && !dayEvents.length) {
       feed.replaceChildren(h('div', { class: 'loading', role: 'status' }, 'Загрузка событий…'));
       renderMore(total);
@@ -721,11 +759,17 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
       renderMore(total);
       return;
     }
-    feed.replaceChildren(...dayEvents.map(item => {
-      const card = eventCard(item, device, canViewScreenshots);
-      card.dataset.eventId = item.id;
-      return card;
-    }));
+    if (viewMode === 'table') {
+      feed.replaceChildren(h('div', { class: 'ws-table-view' }, table('События за день',
+        ['Время', 'Категория', 'Что произошло', 'Подробности', 'Учётная запись', 'Сеанс'],
+        dayEvents.map(eventTable), 'Событий нет.', { sortable: false })));
+    } else {
+      feed.replaceChildren(...dayEvents.map(item => {
+        const card = eventCard(item, device, canViewScreenshots);
+        card.dataset.eventId = item.id;
+        return card;
+      }));
+    }
     renderMore(total);
   }
 
@@ -761,8 +805,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
       dayEnd = items.length < PAGE;
       dayLoading = false;
       dayLoadingMore = false;
-      if (reset) renderFeed();
-      else appendCards(items);
+      renderFeed();
       renderMore(selectedCategory ? (dayCategoryMap(selectedDay).get(selectedCategory) || 0) : dayTotalMap(selectedDay));
     } catch (error) {
       if (request !== dayRequest) return;
@@ -771,18 +814,6 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
       dayError = error;
       renderFeed();
     }
-  }
-
-  function appendCards(items) {
-    const knownIds = new Set([...feed.querySelectorAll('[data-event-id]')].map(node => node.dataset.eventId));
-    const fragment = document.createDocumentFragment();
-    for (const item of items) {
-      if (knownIds.has(item.id)) continue;
-      const card = eventCard(item, device, canViewScreenshots);
-      card.dataset.eventId = item.id;
-      fragment.append(card);
-    }
-    feed.append(fragment);
   }
 
   function syncMoreButton() {
@@ -1056,7 +1087,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
     h('header', { class: 'panel-header ws-telemetry-head' },
       h('div', {}, h('h2', { id: 'ws-telemetry-title' }, 'Телеметрия'),
         h('p', { class: 'ws-telemetry-sub' }, 'Ввод, снимки экрана, страницы и события — по дням.')),
-      h('span', { class: 'count' }, 'Время в вашем часовом поясе')),
+      h('div', { class: 'ws-telemetry-tools' }, viewToggle, h('span', { class: 'count' }, 'Время в вашем часовом поясе'))),
     h('div', { class: 'ws-telemetry-body' },
       h('aside', { class: 'ws-side' }, calendarMount),
       h('div', { class: 'ws-main' },

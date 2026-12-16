@@ -60,7 +60,7 @@ function eventDetail(event, { caseId, forSubject, canReadScreenshots } = {}) {
     ['Произошло', date(event.occurredAt)], ['Получено сервером', date(event.receivedAt)],
     ['Учётная запись из журнала', event.account], ['Назначенная учётная запись', event.configuredAccount],
     ['Сессия', event.session], ['Разрешённый заголовок', event.context?.windowTitle],
-    ['Журнал или приложение', event.source], ['Код действия', event.action], ['Результат', event.resultLabel || event.result],
+    ['Источник', event.source], ['Действие', event.actionLabel || event.action], ['Результат', event.resultLabel || event.result],
   ]), event.id && h('div', { class: 'actions' }, button('Скопировать идентификатор', { onclick: () => copy(event.id, copied) }), copied),
   forSubject && h('div', { class: 'actions' },
     event.deviceId && link(event.subjectDeviceId ? 'События компьютера' : 'События источника доставки',
@@ -137,33 +137,41 @@ export async function overview(main, { session, canInvestigate, canManage, refre
     ['События', data.events, 'events', 'Принято за 24 часа'],
     ['Расследования', data.cases, 'cases', 'Дела с вашим участием'],
   ].filter(([, amount]) => amount !== null && amount !== undefined);
-  const metrics = h('dl', { class: statistics.length === 2 ? 'metrics metrics-two' : 'metrics' }, statistics.map(([label, amount, symbol, note]) =>
-    h('div', { class: 'metric' }, h('dt', {}, icon(symbol, 18), label), h('dd', {}, number(amount), h('small', {}, note)))));
+  const metrics = h('dl', { class: `metrics overview-metrics${statistics.length === 2 ? ' metrics-two' : ''}` },
+    statistics.map(([label, amount, symbol, note]) => h('div', { class: 'metric' },
+      h('dt', {}, icon(symbol, 18), label), h('dd', {}, number(amount), h('small', {}, note)))));
   const links = canManage ? [
-    ['Устройства', '#devices', 'Состояние и регистрация клиентов', 'devices'],
-    ['Пакеты Windows', '#releases', 'Версии и контрольные суммы', 'releases'],
+    ['Устройства', '#devices', 'Связь, группы и регистрация', 'devices'],
+    ['Политики', '#policies', 'Правила сбора и контроль ИИ', 'policies'],
+    ['Пакеты Windows', '#releases', 'EXE, MSI и версии клиентов', 'releases'],
+    ['Удалённая установка', '#remote-install', 'Задания на компьютеры', 'releases'],
+    ['Диагностика', '#diagnostics', 'Сервер, хранилище и помощник', 'diagnostics'],
     ['Обслуживание', '#operations', 'Обновления, копии и журнал', 'operations'],
-    ['Диагностика', '#diagnostics', 'Состояние сервера и хранилища', 'diagnostics'],
   ] : [
     ['Хронология', '#events', 'Просмотр и поиск событий', 'events'],
-    ['Расследования', '#cases', 'События, материалы и отчёты по делам', 'cases'],
+    ['Расследования', '#cases', 'Материалы и отчёты по делам', 'cases'],
+    ['Центр отчётов', '#summary', 'Сводки и динамика за период', 'summary'],
   ];
-  links.push(['Центр отчётов', '#summary', 'Сводки и динамика за период', 'summary']);
-  const shortcuts = h('div', { class: 'quick-links' }, links.map(([name, href, detail, symbol]) =>
-    h('a', { href }, h('span', { class: 'quick-icon' }, icon(symbol, 18)), h('span', {}, h('strong', {}, name), h('small', {}, detail)), icon('arrow', 16))));
-  const recentStream = recent === null ? h('p', { class: 'notice' }, 'Последние события не загрузились. Повторите запрос.') : recent.length ? h('ul', { class: 'recent-events' }, recent.map((item) => h('li', {},
-    h('time', { datetime: item.occurredAt }, date(item.occurredAt)), h('div', {},
-      h('strong', {}, val(item.action)), h('small', {}, [categoryName(item.category), item.hostname, item.account].filter(Boolean).join(' · '))),
-    eventDescription(item)))) : h('p', { class: 'empty' }, 'Ожидаются первые события от зарегистрированных источников.');
+  const shortcuts = h('div', { class: 'quick-links overview-shortcuts' }, links.map(([name, href, detail, symbol]) =>
+    h('a', { href }, h('span', { class: 'quick-icon' }, icon(symbol, 18)),
+      h('span', {}, h('strong', {}, name), h('small', {}, detail)), icon('arrow', 16))));
+  const recentStream = recent === null ? h('p', { class: 'notice' }, 'Последние события не загрузились. Повторите запрос.')
+    : recent.length ? h('ul', { class: 'recent-events' }, recent.map(item => h('li', {},
+      h('time', { datetime: item.occurredAt }, date(item.occurredAt)), h('div', {},
+        h('strong', {}, val(item.actionLabel || item.action)),
+        h('small', {}, [categoryName(item.category), item.hostname, item.account].filter(Boolean).join(' · '))),
+      eventDescription(item)))) : h('p', { class: 'empty' }, 'Ожидаются первые события от зарегистрированных источников.');
   const details = listDetails([['Версия', mono(data.version)], ['Коммит', mono(data.commit)]]);
   const eventsPanel = canInvestigate && panel('Последние события', recentStream,
     link('Открыть хронологию', '#events', { tone: 'quiet', symbol: 'arrow' }));
-  const version = panel('Версия сервера', h('div', { class: 'panel-body' }, details));
   const quick = panel('Быстрый доступ', shortcuts);
-  const heading = title('Обзор системы', 'Версия ' + data.version + ' · ' + location.host,
+  const version = panel('Сервер', h('div', { class: 'panel-body overview-version' }, details));
+  const heading = title('Обзор системы', `Версия ${data.version} · ${location.host}`,
     button('Обновить', { symbol: 'refresh', onclick: refresh }));
   if (!canManage) {
-    main.replaceChildren(heading, metrics, h('div', { class: 'dashboard-grid' }, eventsPanel, h('div', { class: 'stack' }, quick, version)));
+    main.replaceChildren(heading, metrics, h('div', { class: 'overview-layout' },
+      h('div', { class: 'stack overview-main' }, eventsPanel, quick),
+      h('div', { class: 'stack overview-side' }, version)));
     return;
   }
   const address = h('small', {}, 'Сверяем адрес входа…');
@@ -173,29 +181,27 @@ export async function overview(main, { session, canInvestigate, canManage, refre
     ['Active Directory · LDAPS', '#integrations?kind=ldaps', directory],
     ...(session.role === 'owner' ? [
       ['Доступ операторов', '#users', 'Проверить роли и учётные записи'],
-      ['Файловые хранилища', '#file-stores', 'Проверить размещение материалов']
+      ['Файловые хранилища', '#file-stores', 'Проверить размещение материалов'],
     ] : []),
-    ['Рабочие станции', '#devices', data.setup ? 'На связи: ' + data.setup.stations.online + ' из ' + data.setup.stations.total : 'Проверить регистрацию и состояние связи'],
+    ['Рабочие станции', '#devices', data.setup
+      ? `На связи: ${data.setup.stations.online} из ${data.setup.stations.total} · без сигнала: ${data.setup.stations.pending}`
+      : 'Проверить регистрацию и состояние связи'],
   ];
-  const checklist = panel('Чек-лист администратора', h('div', { class: 'quick-links' },
+  const checklist = panel('Готовность системы', h('div', { class: 'quick-links overview-checks' },
     checks.map(([label, href, note], i) => h('a', { href },
       h('strong', { class: 'quick-icon' }, i + 1), h('span', {}, h('strong', {}, label),
         typeof note === 'string' ? h('small', {}, note) : note), icon('arrow', 16)))));
-  main.replaceChildren(heading, h('div', { class: 'actions' }, links.map(([name, href,,symbol]) =>
-    link(name, href, { symbol, tone: 'quiet' }))), metrics, h('div', { class: 'dashboard-grid' }, checklist,
-      h('div', { class: 'stack' }, panel('Состояние системы', h('div', { class: 'quick-links' },
-        [['На связи', '#devices?status=online', 'Рабочие станции с активной связью'],
-         ['Вне сети', '#devices?status=offline', 'Проверить время последней связи'],
-         ['Без первого сигнала', '#devices?status=pending', 'Проверить новые регистрации']].map(([label, href, note]) =>
-          h('a', { href }, icon('devices', 18), h('span', {}, h('strong', {}, label), h('small', {}, note)), icon('arrow', 16))))),
-        version)), ...(data.setup ? [disclosure('Подробная проверка и отчёт', setupChecklist(data.setup))] : []), ...[eventsPanel].filter(Boolean));
+  main.replaceChildren(heading, metrics, h('div', { class: 'overview-layout' },
+    h('div', { class: 'stack overview-main' }, eventsPanel, quick),
+    h('div', { class: 'stack overview-side' }, checklist, version,
+      data.setup && disclosure('Подробная проверка и отчёт', setupChecklist(data.setup)))));
   void api('/settings').then(settings => {
     address.textContent = !settings.publicOrigin ? 'Адрес не задан' : settings.publicOrigin === location.origin
       ? 'Адрес входа совпадает с сохранённым' : 'Адрес входа отличается от сохранённого';
   }).catch(() => { address.textContent = 'Не удалось прочитать настройки'; });
   const domains = data.setup?.directory;
   directory.textContent = !domains ? 'Состояние недоступно' : !domains.total ? 'Подключение не настроено' :
-    domains.errors ? 'Ошибка последней проверки' : 'Подтверждено подключений: ' + domains.ok + ' из ' + domains.total;
+    domains.errors ? 'Ошибка последней проверки' : `Подтверждено подключений: ${domains.ok} из ${domains.total}`;
 }
 
 export async function events(main, { key, session }) {

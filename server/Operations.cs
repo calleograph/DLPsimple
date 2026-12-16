@@ -61,7 +61,7 @@ internal static partial class Operations
             : request.ScheduledAt > now ? "scheduled" : "queued");
         return new OperationItem(request.Id, request.Operation, request.CreatedAt, request.ReleaseId, request.ScheduledAt,
             status, report?.Stage ?? status, report?.Log ?? [], report?.StartedAt, report?.FinishedAt, report?.Message,
-            report?.BackupName, report?.Error ?? (status == "failed" ? report?.Message : null));
+            report?.BackupName, report?.Error ?? (status == "failed" ? report?.Message : null), request.Actor);
     }
 
     private static async Task<IResult> Submit(OperationInput input, HttpContext http, Store store, Secrets secrets)
@@ -89,7 +89,7 @@ internal static partial class Operations
                 throw new RequestError("Для обновления укажите будущие дату и время ISO 8601 с часовым смещением.");
             schedule = time.ToUniversalTime();
         }
-        var request = new OperationRequest(Guid.NewGuid(), operation, now, releaseId, schedule);
+        var request = new OperationRequest(Guid.NewGuid(), operation, now, releaseId, schedule, Accounts.Actor(http));
         await using var db = await store.Open();
         await Store.Execute(db, "SELECT pg_advisory_lock(402185745)");
         try
@@ -351,11 +351,11 @@ internal static partial class Operations
     internal sealed record InstallPayload(string PackageName, string[] Targets, string Username, string Password,
         string Group, string ServerOrigin, string[] Tokens);
     private sealed record OperationRequest(Guid Id, string Operation, DateTimeOffset CreatedAt, string? ReleaseId,
-        DateTimeOffset? ScheduledAt);
+        DateTimeOffset? ScheduledAt, string? Actor = null);
     private sealed record OperationReport(Guid? Id, string Status, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt,
         string? Message, string? BackupName, string? Stage, OperationLog[]? Log, string? Error);
     private sealed record OperationLog(DateTimeOffset At, string Stage, string Message);
     private sealed record OperationItem(Guid Id, string Operation, DateTimeOffset CreatedAt, string? ReleaseId,
         DateTimeOffset? ScheduledAt, string Status, string Stage, OperationLog[] Log, DateTimeOffset? StartedAt,
-        DateTimeOffset? FinishedAt, string? Message, string? BackupName, string? Error);
+        DateTimeOffset? FinishedAt, string? Message, string? BackupName, string? Error, string? Actor = null);
 }

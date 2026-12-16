@@ -504,31 +504,39 @@ internal static class Administration
         return Results.Ok(items.Select(x => new
         {
             x.Version, x.Name, x.Sha256, x.Size, x.ReleasedAt, x.Notes, x.CompatibleServer,
-            downloadUrl = "/api/v1/client-releases/" + Uri.EscapeDataString(x.Name)
+            downloadUrl = "/api/v1/client-releases/" + Uri.EscapeDataString(x.Name),
+            x.MsiName, x.MsiSha256, x.MsiSize,
+            msiDownloadUrl = x.MsiName is null ? null : "/api/v1/client-releases/" + Uri.EscapeDataString(x.MsiName)
         }));
     }
 
     private static async Task<IResult> Download(string filename, HttpContext http, Store store)
     {
-        var item = (await ReadReleases()).SingleOrDefault(x => x.Name == filename)
+        var item = (await ReadReleases()).SingleOrDefault(x => x.Name == filename || x.MsiName == filename)
             ?? throw new RequestError("Пакет не найден в локальном доверенном каталоге.", 404);
         await using var db = await store.Open();
-        return await Package(item, http.RequestAborted, () => Store.Audit(db, Accounts.Actor(http), "download_client", item.Name));
+        return await Package(item, http.RequestAborted, () => Store.Audit(db, Accounts.Actor(http), "download_client", filename), filename);
     }
 
-    internal static async Task<IResult> Package(ClientRelease item, CancellationToken ct, Func<Task>? audit = null)
+    internal static async Task<IResult> Package(ClientRelease item, CancellationToken ct, Func<Task>? audit = null,
+        string? filename = null)
     {
-        var path = Path.Combine(ReleaseDir(), item.Name);
+        var name = filename ?? item.Name;
+        var sha256 = name == item.MsiName ? item.MsiSha256 : item.Sha256;
+        var size = name == item.MsiName ? item.MsiSize : item.Size;
+        if (name != item.Name && name != item.MsiName || sha256 is null || size is null)
+            throw new RequestError("Пакет не найден в локальном доверенном каталоге.", 404);
+        var path = Path.Combine(ReleaseDir(), name);
         var stream = File.OpenRead(path);
         try
         {
-            if (stream.Length != item.Size ||
+            if (stream.Length != size ||
                 !string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)),
-                    item.Sha256, StringComparison.OrdinalIgnoreCase))
+                    sha256, StringComparison.OrdinalIgnoreCase))
                 throw new RequestError("Проверка контрольной суммы поставки не прошла.", 409);
             stream.Position = 0;
             if (audit is not null) await audit();
-            return Results.File(stream, "application/octet-stream", item.Name, enableRangeProcessing: false);
+            return Results.File(stream, "application/octet-stream", name, enableRangeProcessing: false);
         }
         catch
         {
@@ -555,7 +563,12 @@ internal static class Administration
             item.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && item.Name.All(ch =>
                 char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_') &&
             item.Sha256 is { Length: 64 } && item.Sha256.All(Uri.IsHexDigit) && item.Size > 0 &&
-            new FileInfo(Path.Combine(directory, item.Name)) is { Exists: true, LinkTarget: null })
+            new FileInfo(Path.Combine(directory, item.Name)) is { Exists: true, LinkTarget: null } &&
+            (item.MsiName is null || item.MsiName is { Length: > 4 and <= 128 } &&
+                item.MsiName.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) && item.MsiName.All(ch =>
+                    char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_') &&
+                item.MsiSha256 is { Length: 64 } && item.MsiSha256.All(Uri.IsHexDigit) && item.MsiSize > 0 &&
+                new FileInfo(Path.Combine(directory, item.MsiName)) is { Exists: true, LinkTarget: null }))
             .DistinctBy(x => x.Name).ToArray();
     }
 
@@ -569,5 +582,6 @@ internal static class Administration
         AiControlInput? AiControl = null);
     internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
     internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
-        DateTimeOffset ReleasedAt, string Notes, string CompatibleServer);
+        DateTimeOffset ReleasedAt, string Notes, string CompatibleServer,
+        string? MsiName = null, string? MsiSha256 = null, long? MsiSize = null);
 }

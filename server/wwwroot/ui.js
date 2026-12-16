@@ -63,15 +63,22 @@ export function h(tag, props = {}, ...items) {
   }
   for (const child of items.flat(Infinity)) {
     if (child instanceof Node) node.append(child);
-    else if (child !== null && child !== undefined && child !== false) node.append(String(child));
+    else if (typeof child === 'string' || typeof child === 'number') node.append(String(child));
   }
+  return node;
+}
+
+export function fill(node, ...items) {
+  node.replaceChildren(...items.flat(Infinity).filter(child => child instanceof Node ||
+    typeof child === 'string' || typeof child === 'number'));
   return node;
 }
 
 export const apiPath = (path) => `/api/v1${path}`;
 export const id = (value) => encodeURIComponent(value);
 export const list = (value) => Array.isArray(value) ? value : [];
-export const val = (value) => value === undefined || value === null || value === '' ? '—' : value;
+export const val = (value) => value === undefined || value === null || value === '' ? '—'
+  : typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' ? value : '—';
 export const mono = (value) => h('code', {}, val(value));
 const timestamp = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'medium' });
 export const date = (value) => {
@@ -265,7 +272,10 @@ export function errorMessage(error) {
 }
 
 export function listDetails(pairs) {
-  return h('dl', { class: 'key-values' }, pairs.map(([key, value]) => h('div', {}, h('dt', {}, key), h('dd', {}, val(value)))));
+  const display = (value) => value instanceof Node ? value
+    : value === undefined || value === null || value === '' ? '—'
+    : typeof value === 'object' ? '—' : value;
+  return h('dl', { class: 'key-values' }, pairs.map(([key, value]) => h('div', {}, h('dt', {}, key), h('dd', {}, display(value)))));
 }
 
 export function pill(label, tone = 'neutral') {

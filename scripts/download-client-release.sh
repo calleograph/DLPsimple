@@ -29,6 +29,11 @@ for item in DLPsimple-Setup-win-x64.exe SHA256SUMS SHA256SUMS.sig server-release
         --proto '=https' --proto-redir '=https' --max-time 300 \
         --output "$temporary/$item" "$base/$item"
 done
+if ! curl --fail --silent --show-error --location --max-redirs 3 \
+    --proto '=https' --proto-redir '=https' --max-time 300 \
+    --output "$temporary/DLPsimple-Agent-win-x64.msi" "$base/DLPsimple-Agent-win-x64.msi"; then
+    rm -f -- "$temporary/DLPsimple-Agent-win-x64.msi"
+fi
 
 printf 'DLP_STAGE:importing\n'
 bash "$repo_root/scripts/import-client-package.sh" "$DLP_STATE_DIR" "$temporary" "$verify_key"

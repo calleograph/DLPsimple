@@ -141,7 +141,17 @@ app.Use(async (context, next) =>
     }
 });
 app.UseDefaultFiles();
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = context =>
+    {
+        // Browser modules import each other without hashed file names; revalidate them after an upgrade.
+        if (context.File.Name.EndsWith(".js", StringComparison.OrdinalIgnoreCase) ||
+            context.File.Name.EndsWith(".css", StringComparison.OrdinalIgnoreCase) ||
+            context.File.Name.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+            context.Context.Response.Headers.CacheControl = "no-cache";
+    }
+});
 app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
