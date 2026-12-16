@@ -49,7 +49,7 @@ function Restart-Clients {
             $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
             Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Force | Out-Null
             Start-ScheduledTask -TaskName $name
-            Start-Sleep -Milliseconds 500
+            Start-Sleep -Seconds 2
         }
         catch { }
         finally { try { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue } catch { } }
