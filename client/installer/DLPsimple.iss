@@ -99,7 +99,7 @@ begin
     end
     else
     begin
-      TokenDir := ExpandConstant('{userappdata}\DLPsimple');
+      TokenDir := ExpandConstant('{localappdata}\DLPsimple');
       if not ForceDirectories(TokenDir) then
       begin
         Result := False;
