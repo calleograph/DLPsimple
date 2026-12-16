@@ -76,21 +76,14 @@ compose exec -T web sh -euc '
     fi
 ' sh "$published" "$installer_sha256" <"$temporary/$filename"
 
-# Publish the catalogue atomically after the immutable package is in place.
-current="$temporary/current.json"
-# shellcheck disable=SC2016
-compose exec -T web sh -euc '
-    cd /var/lib/dlpsimple/releases
-    if [ -f client-releases.json ]; then cat client-releases.json; else printf "[]"; fi
-' >"$current"
-python3 - "$current" "$temporary/catalog.json" <<'PY' >"$temporary/list.json"
+# Keep only the latest agent package: old versions are removed from disk and catalogue.
+python3 - "$temporary/catalog.json" >"$temporary/list.json" <<'PY'
 import json
 import pathlib
 import sys
 
-items = json.loads(pathlib.Path(sys.argv[1]).read_text())
-entry = json.loads(pathlib.Path(sys.argv[2]).read_text())
-print(json.dumps([entry] + [item for item in items if item["name"] != entry["name"]][:49]))
+entry = json.loads(pathlib.Path(sys.argv[1]).read_text())
+print(json.dumps([entry]))
 PY
 # shellcheck disable=SC2016
 compose exec -T web sh -euc '
@@ -99,5 +92,10 @@ compose exec -T web sh -euc '
     trap '\''rm -f -- "$stage"'\'' EXIT
     cat >"$stage"
     mv -T -- "$stage" client-releases.json
-' <"$temporary/list.json"
+    for old in DLPsimple-Setup-v*-win-x64.exe DLPsimple-Setup-win-x64.exe; do
+        [ -e "$old" ] || continue
+        if [ "$old" = "$1" ]; then continue; fi
+        rm -f -- "$old"
+    done
+' sh "$published" <"$temporary/list.json"
 printf 'Установщик проверен и добавлен в панель: %s\n' "$published"

@@ -48,6 +48,17 @@ Require(captionPolicy.HasWindowTitles("NOTEPAD.exe") &&
         captionPolicy.ApprovedWindowTitle("other.exe", "Консоль аудита") is null,
     "Only exact approved titles for permitted applications enter the event payload");
 var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+var screenDefaults = new ClientPolicy(1, true, ["screen"], [], null, null);
+Require(screenDefaults.ScreenIntervalSeconds == 300 && screenDefaults.ScreenEventDelaySeconds == 60 &&
+        screenDefaults.ScreenJpegQuality == 55 && screenDefaults.ScreenMaxSide == 1280,
+    "screen capture defaults");
+var screenJson = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":1,"enabled":true,"categories":["screen"],"applications":[],"contact":null,"description":null}""", options);
+Require(screenJson is { ScreenIntervalSeconds: 300, ScreenEventDelaySeconds: 60, ScreenJpegQuality: 55, ScreenMaxSide: 1280 },
+    "older server policy falls back to safe screen capture defaults");
+var tunedScreen = screenDefaults with { ScreenIntervalSeconds = 120, ScreenEventDelaySeconds = 15,
+    ScreenJpegQuality = 55, ScreenMaxSide = 1280 };
+Require(tunedScreen.ScreenIntervalSeconds == 120 && tunedScreen.ScreenJpegQuality == 55, "screen capture tuning");
 const string secret = "SYNTHETIC_SECRET_FROM_SCRIPT";
 
 var printPolicy = policy with { Categories = ["print"], Printers = ["Approved Queue"] };

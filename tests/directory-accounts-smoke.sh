@@ -151,6 +151,11 @@ objectClass: inetOrgPerson
 cn: Case Confidential
 sn: Confidential
 uid: caseconfidential
+
+dn: cn=casepc01,ou=allowed,dc=example,dc=test
+objectClass: device
+cn: casepc01
+description: Synthetic workstation
 LDIF
     } | docker exec -i --env LDAPTLS_CACERT=/container/run/service/slapd/assets/certs/ca.crt "$ldap" \
       ldapadd -x -H "ldaps://$name" -D 'cn=admin,dc=example,dc=test' -w "$admin_password" >/dev/null

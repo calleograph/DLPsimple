@@ -12,7 +12,10 @@ internal static partial class ScreenCapture
     {
         api.MapPost("/device/screenshots/{id:guid}", Submit).RequireRateLimiting("capture");
         api.MapGet("/screenshots/{id:guid}", Read).RequireAuthorization("owner");
+        api.MapGet("/fleet/devices/{deviceId:guid}/screenshots", ListForDevice).RequireAuthorization("manage");
         api.MapGet("/fleet/devices/{deviceId:guid}/screenshots/{id:guid}", ReadForDevice).RequireAuthorization("owner");
+        api.MapDelete("/fleet/devices/{deviceId:guid}/screenshots/{id:guid}", DeleteForDevice).RequireAuthorization("manage");
+        api.MapPost("/fleet/devices/{deviceId:guid}/screenshots/delete", DeleteRange).RequireAuthorization("manage");
     }
 
     private const int MaxScreenshot = 4 * 1024 * 1024;
@@ -94,6 +97,99 @@ internal static partial class ScreenCapture
         return Results.NoContent();
     }
 
+
+    private static async Task<IResult> ListForDevice(Guid deviceId, int? page, int? size, HttpContext http,
+        Store store)
+    {
+        var currentPage = page ?? 1;
+        var pageSize = size ?? 50;
+        if (currentPage is < 1 or > 100_000 || pageSize is < 1 or > 100)
+            throw new RequestError("Укажите допустимую страницу и размер выборки от 1 до 100.");
+        await using var db = await store.Open(http.RequestAborted);
+        if (!await Store.Scalar<bool>(db, "SELECT EXISTS(SELECT 1 FROM devices WHERE id=$1)", deviceId))
+            throw new RequestError("Компьютер не найден.", 404);
+        await Store.Audit(db, Accounts.Actor(http), "view_device_screenshots", deviceId.ToString());
+        return Results.Ok(await Store.Json(db, """
+            WITH filtered AS (
+              SELECT s.id,e.occurred_at,e.source,s.account,s.size,s.width,s.height,
+                EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=s.id) AS in_case
+              FROM screenshots s JOIN events e ON e.id=s.id WHERE e.device_id=$1
+            ), totals AS (
+              SELECT count(*) total,coalesce(sum(size),0) total_bytes,
+                count(*) FILTER (WHERE in_case) in_cases FROM filtered
+            ), entries AS (
+              SELECT * FROM filtered ORDER BY occurred_at DESC,id DESC OFFSET $2 LIMIT $3
+            )
+            SELECT jsonb_build_object('total',t.total,'totalBytes',t.total_bytes,'inCases',t.in_cases,
+              'page',$4,'size',$3,'retentionDays',(SELECT screenshot_retention_days FROM settings WHERE singleton),
+              'items',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'occurredAt',occurred_at,'source',source,
+                'account',account,'size',size,'width',width,'height',height,'inCase',in_case)
+                ORDER BY occurred_at DESC,id DESC) FROM entries),'[]'::jsonb))::text
+            FROM totals t
+            """, deviceId, (currentPage - 1) * pageSize, pageSize, currentPage));
+    }
+
+    private static async Task<IResult> DeleteForDevice(Guid deviceId, Guid id, HttpContext http, Store store)
+    {
+        await using var db = await store.Open(http.RequestAborted);
+        await using var tx = await db.BeginTransactionAsync(http.RequestAborted);
+        await using var command = Store.Command(db, """
+            SELECT s.size, EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=s.id)
+            FROM screenshots s JOIN events e ON e.id=s.id
+            WHERE s.id=$1 AND e.device_id=$2 FOR UPDATE OF s
+            """, id, deviceId);
+        int size;
+        bool inCase;
+        await using (var row = await command.ExecuteReaderAsync(http.RequestAborted))
+        {
+            if (!await row.ReadAsync(http.RequestAborted))
+                throw new RequestError("Снимок экрана не найден.", 404);
+            size = row.GetInt32(0);
+            inCase = row.GetBoolean(1);
+        }
+        if (inCase)
+            throw new RequestError("Снимок привязан к расследованию. Сначала исключите событие из дела.", 409);
+        await Store.Execute(db, "DELETE FROM events WHERE id=$1 AND device_id=$2", id, deviceId);
+        await Store.Audit(db, Accounts.Actor(http), "delete_screenshot", $"{deviceId:D}:{id:D}");
+        await tx.CommitAsync(http.RequestAborted);
+        return Results.Ok(new { deleted = 1, bytes = size, kept = 0 });
+    }
+
+    private static async Task<IResult> DeleteRange(Guid deviceId, ScreenshotDeleteInput input, HttpContext http,
+        Store store)
+    {
+        var mode = (input.Ids is { Length: > 0 }, input.Before is not null, input.All == true);
+        var count = (mode.Item1 ? 1 : 0) + (mode.Item2 ? 1 : 0) + (mode.Item3 ? 1 : 0);
+        if (count != 1 || input.Ids is { Length: > 500 } ids && (ids.Contains(Guid.Empty) || ids.Distinct().Count() != ids.Length))
+            throw new RequestError("Выберите один режим очистки: до 500 отмеченных снимков, снимки до даты или все снимки.");
+        if (input.Before is { } before && before > DateTimeOffset.UtcNow.AddMinutes(5))
+            throw new RequestError("Укажите прошедшую дату для очистки снимков.");
+        await using var db = await store.Open(http.RequestAborted);
+        if (!await Store.Scalar<bool>(db, "SELECT EXISTS(SELECT 1 FROM devices WHERE id=$1)", deviceId))
+            throw new RequestError("Компьютер не найден.", 404);
+        await using var tx = await db.BeginTransactionAsync(http.RequestAborted);
+        var result = await Store.Json(db, """
+            WITH candidates AS (
+              SELECT s.id,s.size,EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=s.id) AS in_case
+              FROM screenshots s JOIN events e ON e.id=s.id
+              WHERE e.device_id=$1 AND (
+                ($2::uuid[] IS NOT NULL AND s.id=ANY($2))
+                OR ($2::uuid[] IS NULL AND $3::timestamptz IS NOT NULL AND e.occurred_at < $3)
+                OR ($2::uuid[] IS NULL AND $3::timestamptz IS NULL))
+              FOR UPDATE OF s
+            ), removed AS (
+              DELETE FROM events e USING candidates c WHERE e.id=c.id AND NOT c.in_case RETURNING c.id
+            )
+            SELECT jsonb_build_object('deleted',(SELECT count(*) FROM removed),
+              'bytes',(SELECT coalesce(sum(c.size),0) FROM candidates c JOIN removed r ON r.id=c.id),
+              'kept',(SELECT count(*) FROM candidates WHERE in_case))::text
+            """, deviceId, input.Ids, input.Before?.UtcDateTime);
+        await Store.Audit(db, Accounts.Actor(http), "delete_device_screenshots",
+            $"{deviceId:D}:{result.GetProperty("deleted").GetInt64()}:{result.GetProperty("bytes").GetInt64()}");
+        await tx.CommitAsync(http.RequestAborted);
+        return Results.Ok(result);
+    }
+
     private static async Task<IResult> ReadForDevice(Guid deviceId, Guid id, HttpContext http, Store store, Secrets secrets)
     {
         await using var db = await store.Open();
@@ -143,4 +239,6 @@ internal static partial class ScreenCapture
         await tx.CommitAsync();
         return Results.File(bytes, "image/jpeg");
     }
+
+    internal sealed record ScreenshotDeleteInput(Guid[]? Ids, DateTimeOffset? Before, bool? All);
 }

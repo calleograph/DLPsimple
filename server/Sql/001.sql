@@ -34,7 +34,7 @@ CREATE TABLE policies (
 INSERT INTO policies (enabled,categories,applications,contact,description,author)
 VALUES (true, ARRAY['session','application','process','powershell','administration','diagnostic','browser',
         'directory','corporate','security','test-screenshot','file','print','usb','keyboard','screen',
-        'screen-events','screen-continuous','software-inventory','hardware-inventory'],
+        'screen-events','software-inventory','hardware-inventory'],
         ARRAY['*'], '', 'Корпоративный аудит рабочих станций', 'system');
 CREATE TABLE events (
     id uuid PRIMARY KEY, device_id uuid NOT NULL REFERENCES devices(id) ON DELETE RESTRICT,

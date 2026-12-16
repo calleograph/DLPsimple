@@ -56,7 +56,7 @@ internal static partial class DirectoryProfiles
 
     private static async Task<IResult> Search(Guid id, string? kind, string? q, HttpContext http, Store store, Secrets secrets)
     {
-        var type = Store.EnumValue(kind, "Тип записи", "users", "groups");
+        var type = Store.EnumValue(kind, "Тип записи", "users", "groups", "computers");
         var prefix = EscapeFilter(Store.Require(q, "Начало имени или логина", 100, 2)) + "*";
         DirectorySettings profile;
         await using (var db = await store.Open(http.RequestAborted))
@@ -89,10 +89,16 @@ internal static partial class DirectoryProfiles
 
     private static SearchResult Find(LdapConnection connection, string scope, string kind, string prefix)
     {
-        var filter = kind == "users"
-            ? $"(&{PeopleFilter}(|(cn={prefix})(displayName={prefix})(sAMAccountName={prefix})(userPrincipalName={prefix})(uid={prefix})))"
-            : $"(&{GroupsFilter}(|(cn={prefix})(sAMAccountName={prefix})))";
-        var request = new SearchRequest(scope, filter, SearchScope.Subtree, "cn", "displayName", "sAMAccountName", "userPrincipalName", "uid")
+        var filter = kind switch
+        {
+            "users" => $"(&{PeopleFilter}(|(cn={prefix})(displayName={prefix})(sAMAccountName={prefix})(userPrincipalName={prefix})(uid={prefix})))",
+            "groups" => $"(&{GroupsFilter}(|(cn={prefix})(sAMAccountName={prefix})))",
+            _ => $"(&(|(objectClass=computer)(objectClass=device))(|(cn={prefix})(name={prefix})(dNSHostName={prefix})(sAMAccountName={prefix})))",
+        };
+        var attributes = kind == "computers"
+            ? new[] { "cn", "name", "dNSHostName", "sAMAccountName" }
+            : new[] { "cn", "displayName", "sAMAccountName", "userPrincipalName", "uid" };
+        var request = new SearchRequest(scope, filter, SearchScope.Subtree, attributes)
         {
             SizeLimit = PageSize + 1,
             TimeLimit = TimeSpan.FromSeconds(5),
@@ -107,9 +113,11 @@ internal static partial class DirectoryProfiles
         {
             response = partial;
         }
-        var items = response.Entries.Cast<SearchResultEntry>().Take(PageSize).Select(item => new DirectoryEntry(
-            First(item, "displayName", "cn"), First(item, "sAMAccountName", "userPrincipalName", "uid"),
-            Safe(item.DistinguishedName, 1024))).ToArray();
+        var items = response.Entries.Cast<SearchResultEntry>().Take(PageSize).Select(item => kind == "computers"
+            ? new DirectoryEntry(First(item, "cn", "name"), First(item, "dNSHostName", "sAMAccountName", "cn"),
+                Safe(item.DistinguishedName, 1024))
+            : new DirectoryEntry(First(item, "displayName", "cn"), First(item, "sAMAccountName", "userPrincipalName", "uid"),
+                Safe(item.DistinguishedName, 1024))).ToArray();
         return new SearchResult(items, response.ResultCode == ResultCode.SizeLimitExceeded || response.Entries.Count > PageSize);
     }
 

@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Npgsql;
 
 internal static partial class Operations
 {
@@ -9,6 +11,9 @@ internal static partial class Operations
         api.MapGet("/operations", List).RequireAuthorization("manage");
         api.MapPost("/operations", Submit).RequireAuthorization("manage");
         api.MapDelete("/operations/{id:guid}", Cancel).RequireAuthorization("manage");
+        api.MapGet("/operations/install-account", ReadInstallAccount).RequireAuthorization("manage");
+        api.MapPut("/operations/install-account", SaveInstallAccount).RequireAuthorization("manage");
+        api.MapDelete("/operations/install-account", RemoveInstallAccount).RequireAuthorization("manage");
     }
 
     private static IResult List()
@@ -59,7 +64,7 @@ internal static partial class Operations
             report?.BackupName, report?.Error ?? (status == "failed" ? report?.Message : null));
     }
 
-    private static async Task<IResult> Submit(OperationInput input, HttpContext http, Store store)
+    private static async Task<IResult> Submit(OperationInput input, HttpContext http, Store store, Secrets secrets)
     {
         var directory = Directory() ?? throw new RequestError("Обработчик обслуживания не настроен.", 503);
         var operation = Store.EnumValue(input.Operation, "Операция", "backup", "update", "rollback",
@@ -73,7 +78,7 @@ internal static partial class Operations
         if (operation == "install_windows")
         {
             releaseId = await ResolveInstallPackage(releaseId);
-            payload = await BuildInstallPayload(input, http, store, releaseId, now);
+            payload = await BuildInstallPayload(input, http, store, releaseId, now, secrets);
         }
         if (operation is not ("update" or "import_client_package" or "install_windows")) releaseId = null;
         DateTimeOffset? schedule = null;
@@ -161,14 +166,79 @@ internal static partial class Operations
         return item.Name;
     }
 
-    private static async Task<string> BuildInstallPayload(OperationInput input, HttpContext http, Store store,
-        string packageName, DateTimeOffset now)
+    private static Task<JsonElement> ReadInstallAccountJson(NpgsqlConnection db) => Store.Json(db, """
+        SELECT coalesce((SELECT jsonb_build_object('configured',true,'username',username,'updatedAt',updated_at)
+            FROM remote_install_account WHERE singleton),
+            '{"configured":false,"username":null,"updatedAt":null}'::jsonb)::text
+        """);
+
+    private static async Task<IResult> ReadInstallAccount(Store store)
     {
-        if (input.Password is not { Length: > 0 and <= 256 })
+        await using var db = await store.Open();
+        return Results.Ok(await ReadInstallAccountJson(db));
+    }
+
+    private static async Task<IResult> SaveInstallAccount(InstallAccountInput input, HttpContext http, Store store,
+        Secrets secrets)
+    {
+        var username = InstallUsername(input.Username);
+        if (input.Password is not { Length: > 0 and <= 256 } || input.Password.Contains('\0'))
             throw new RequestError("Укажите пароль учётной записи для удалённой установки.");
-        var username = Store.Require(input.Username, "Учётная запись установки", 120);
+        await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        await Store.Execute(db, """
+            INSERT INTO remote_install_account(singleton,username,password_protected) VALUES(true,$1,$2)
+            ON CONFLICT (singleton) DO UPDATE SET username=excluded.username,
+                password_protected=excluded.password_protected,updated_at=now()
+            """, username, secrets.Protect(Encoding.UTF8.GetBytes(input.Password), "remote-install-account"));
+        await Store.Audit(db, Accounts.Actor(http), "save_remote_install_account", username);
+        await tx.CommitAsync();
+        return Results.Ok(await ReadInstallAccountJson(db));
+    }
+
+    private static async Task<IResult> RemoveInstallAccount(HttpContext http, Store store)
+    {
+        await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
+        if (await Store.Execute(db, "DELETE FROM remote_install_account WHERE singleton") == 1)
+            await Store.Audit(db, Accounts.Actor(http), "remove_remote_install_account", "install-account");
+        await tx.CommitAsync();
+        return Results.NoContent();
+    }
+
+    private static string InstallUsername(string? value)
+    {
+        var username = Store.Require(value, "Учётная запись установки", 120);
         if (!UsernamePattern().IsMatch(username))
-            throw new RequestError("Учётная запись указывается в виде ДОМЕН\\пользователь или компьютера\\пользователь.");
+            throw new RequestError("Учётная запись указывается в виде ДОМЕН\\пользователь, КОМПЬЮТЕР\\пользователь или .\\пользователь.");
+        return username;
+    }
+
+    private static async Task<string> BuildInstallPayload(OperationInput input, HttpContext http, Store store,
+        string packageName, DateTimeOffset now, Secrets secrets)
+    {
+        string username;
+        string password;
+        if (input.UseSavedAccount == true)
+        {
+            await using var accountDb = await store.Open();
+            await using var command = Store.Command(accountDb,
+                "SELECT username,password_protected FROM remote_install_account WHERE singleton");
+            await using var row = await command.ExecuteReaderAsync();
+            if (!await row.ReadAsync())
+                throw new RequestError("Сначала сохраните учётную запись установки.", 400);
+            username = row.GetString(0);
+            password = Encoding.UTF8.GetString(secrets.Unprotect(row.GetFieldValue<byte[]>(1), "remote-install-account"));
+            if (password.Length is 0 or > 256)
+                throw new RequestError("Сохранённая учётная запись установки повреждена. Сохраните её заново.", 400);
+        }
+        else
+        {
+            if (input.Password is not { Length: > 0 and <= 256 })
+                throw new RequestError("Укажите пароль учётной записи для удалённой установки.");
+            username = InstallUsername(input.Username);
+            password = input.Password;
+        }
         if (input.Targets is not { Length: > 0 and <= 50 })
             throw new RequestError("Укажите от 1 до 50 целевых компьютеров.");
         var targets = input.Targets.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -198,7 +268,7 @@ internal static partial class Operations
                 """, Secrets.Digest(token), now.AddMinutes(minutes), Accounts.UserId(http), group);
         }
         await tx.CommitAsync();
-        return JsonSerializer.Serialize(new InstallPayload(packageName, targets, username, input.Password,
+        return JsonSerializer.Serialize(new InstallPayload(packageName, targets, username, password,
             group, origin, tokens.Select(pair => $"{pair.Key}={pair.Value}").ToArray()), JsonSerializerOptions.Web);
     }
 
@@ -270,13 +340,14 @@ internal static partial class Operations
     private static partial Regex ReleasePattern();
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9.-]{0,126}$", RegexOptions.CultureInvariant)]
     private static partial Regex TargetPattern();
-    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._@-]{0,58}(\\[A-Za-z0-9._$][A-Za-z0-9._ -]{0,58})?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?:[\p{L}\p{N}._-]{1,59}\\)?[\p{L}\p{N}._$@-]{1,59}$", RegexOptions.CultureInvariant)]
     private static partial Regex UsernamePattern();
     [GeneratedRegex(@"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})$", RegexOptions.CultureInvariant)]
     private static partial Regex SchedulePattern();
     internal sealed record OperationInput(string? Operation, string? ReleaseId, string? ScheduledAt,
         string[]? Targets = null, string? Username = null, string? Password = null, string? Group = null,
-        int? TokenMinutes = null);
+        int? TokenMinutes = null, bool? UseSavedAccount = null);
+    internal sealed record InstallAccountInput(string? Username, string? Password);
     internal sealed record InstallPayload(string PackageName, string[] Targets, string Username, string Password,
         string Group, string ServerOrigin, string[] Tokens);
     private sealed record OperationRequest(Guid Id, string Operation, DateTimeOffset CreatedAt, string? ReleaseId,

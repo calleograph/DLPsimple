@@ -47,6 +47,7 @@ internal static partial class Devices
         api.MapPut("/sources/{id:guid}/browser-binding", SetBrowserBinding).RequireAuthorization("manage");
         api.MapDelete("/sources/{id:guid}/browser-binding", ClearBrowserBinding).RequireAuthorization("manage");
         api.MapPost("/devices/{id:guid}/revoke", Revoke).RequireAuthorization("manage");
+        api.MapDelete("/fleet/devices/{id:guid}", DeleteDevice).RequireAuthorization("manage");
         api.MapPatch("/devices/{id:guid}/group", ChangeGroup).RequireAuthorization("manage");
         api.MapGet("/fleet/devices", Fleet).RequireAuthorization("manage");
         api.MapGet("/fleet/devices/{id:guid}", DeviceDetails).RequireAuthorization("manage");
@@ -101,12 +102,25 @@ internal static partial class Devices
                 SELECT * FROM stations WHERE ($1='' OR strpos(lower(hostname),lower($1))>0)
                     AND ($2 OR group_name=$3 OR group_name IN (SELECT name FROM selected_groups))
                     AND ($4='' OR state=$4 OR ($4='active' AND NOT revoked)) AND ($5='' OR version=$5)
-            ), directory AS (
-                SELECT {sortKey} AS sort_key, hostname, version, id, jsonb_build_object('id',id,'hostname',hostname,'os',os,'version',version,
-                    'registeredAt',registered_at,'lastSeen',last_seen,'policyVersion',policy_version,'queueDepth',queue_depth,
-                    'error',error,'sourceStatus',source_status,'status',state,'revoked',revoked,'group',group_name,
-                    'updateKeyIssued',EXISTS(SELECT 1 FROM windows_deployment_keys k WHERE k.device_id=filtered.id)) entry
+            ), limited AS (
+                SELECT {sortKey} AS sort_key, hostname, version, id, os, registered_at, last_seen, policy_version,
+                    queue_depth, error, source_status, state, revoked, group_name
                 FROM filtered ORDER BY {ordering} OFFSET $6 LIMIT $7
+            ), directory AS (
+                SELECT l.*, jsonb_build_object('id',l.id,'hostname',l.hostname,'os',l.os,'version',l.version,
+                    'registeredAt',l.registered_at,'lastSeen',l.last_seen,'policyVersion',l.policy_version,
+                    'queueDepth',l.queue_depth,'error',l.error,'sourceStatus',l.source_status,'status',l.state,
+                    'revoked',l.revoked,'group',l.group_name,
+                    'updateKeyIssued',EXISTS(SELECT 1 FROM windows_deployment_keys k WHERE k.device_id=l.id),
+                    'screenshotCount',coalesce(st.cnt,0),'screenshotBytes',coalesce(st.bytes,0),
+                    'caseScreenshotCount',coalesce(st.in_cases,0),'eventCount',coalesce(ev.cnt,0)) entry
+                FROM limited l
+                LEFT JOIN LATERAL (
+                    SELECT count(*) cnt, coalesce(sum(s.size),0) bytes,
+                        count(*) FILTER (WHERE EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=s.id)) in_cases
+                    FROM screenshots s JOIN events e ON e.id=s.id WHERE e.device_id=l.id
+                ) st ON true
+                LEFT JOIN LATERAL (SELECT count(*) cnt FROM events e WHERE e.device_id=l.id) ev ON true
             )
             SELECT jsonb_build_object('total',(SELECT count(*) FROM filtered), 'page',$8,'size',$7,
                 'groups', coalesce((SELECT jsonb_agg(name ORDER BY name) FROM (
@@ -127,7 +141,12 @@ internal static partial class Devices
                 'registeredAt',registered_at,'lastSeen',last_seen,'policyVersion',policy_version,
                 'queueDepth',queue_depth,'error',error,'sourceStatus',source_status,'status',state,
                 'revoked',revoked,'group',group_name,'sourceKind',source_kind,
-                'updateKeyIssued',EXISTS(SELECT 1 FROM windows_deployment_keys k WHERE k.device_id=devices.id))::text
+                'updateKeyIssued',EXISTS(SELECT 1 FROM windows_deployment_keys k WHERE k.device_id=devices.id),
+                'screenshotCount',(SELECT count(*) FROM screenshots s JOIN events se ON se.id=s.id WHERE se.device_id=devices.id),
+                'screenshotBytes',(SELECT coalesce(sum(s.size),0) FROM screenshots s JOIN events se ON se.id=s.id WHERE se.device_id=devices.id),
+                'caseScreenshotCount',(SELECT count(*) FROM screenshots s JOIN events se ON se.id=s.id
+                    WHERE se.device_id=devices.id AND EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=s.id)),
+                'eventCount',(SELECT count(*) FROM events e WHERE e.device_id=devices.id))::text
             FROM (SELECT *, CASE WHEN revoked THEN 'revoked' WHEN last_seen IS NULL THEN 'pending'
                 WHEN last_seen >= now() - interval '3 minutes' THEN 'online' ELSE 'offline' END state
                 FROM devices WHERE id=$1 AND source_kind='windows') devices
@@ -135,6 +154,35 @@ internal static partial class Devices
         if (data.ValueKind != JsonValueKind.Object)
             throw new RequestError("Рабочая станция не найдена.", 404);
         return Results.Ok(data);
+    }
+
+
+    private static async Task<IResult> DeleteDevice(Guid id, HttpContext http, Store store)
+    {
+        await using var db = await store.Open(http.RequestAborted);
+        await using var tx = await db.BeginTransactionAsync(http.RequestAborted);
+        var hostname = await Store.Scalar<string>(db, """
+            SELECT hostname FROM devices WHERE id=$1 AND source_kind='windows' FOR UPDATE
+            """, id);
+        if (hostname is null)
+            throw new RequestError("Компьютер не найден.", 404);
+        var linkedCases = await Store.Scalar<long>(db, """
+            SELECT count(*) FROM case_events c JOIN events e ON e.id=c.event_id
+            WHERE e.device_id=$1 OR e.subject_device_id=$1
+            """, id);
+        if (linkedCases > 0)
+            throw new RequestError($"Компьютер участвует в расследованиях: событий в делах — {linkedCases}. Сначала исключите связанные события из дел.", 409);
+        await Store.Execute(db, "UPDATE events SET subject_device_id=NULL,configured_account=NULL WHERE subject_device_id=$1", id);
+        await Store.Execute(db, "DELETE FROM browser_bindings WHERE source_id=$1 OR device_id=$1", id);
+        await Store.Execute(db, "DELETE FROM windows_deployment_keys WHERE device_id=$1", id);
+        await Store.Execute(db, "DELETE FROM mail_attachments WHERE device_id=$1", id);
+        await Store.Execute(db, "DELETE FROM document_submissions WHERE device_id=$1", id);
+        await Store.Execute(db, "DELETE FROM events WHERE device_id=$1", id);
+        if (await Store.Execute(db, "DELETE FROM devices WHERE id=$1", id) != 1)
+            throw new RequestError("Компьютер не найден.", 404);
+        await Store.Audit(db, Accounts.Actor(http), "delete_device", $"{id:D}:{hostname}");
+        await tx.CommitAsync(http.RequestAborted);
+        return Results.NoContent();
     }
 
     private static async Task<IResult> ChangeFleetGroup(FleetGroupInput input, HttpContext http, Store store)

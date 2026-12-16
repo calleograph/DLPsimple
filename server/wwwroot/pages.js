@@ -11,7 +11,7 @@ export const commonCategories = {
   keyboard: 'Ввод с клавиатуры', screen: 'Снимки экрана',
 };
 const policyCategories = { ...commonCategories, screen: 'Периодические снимки экрана',
-  'screen-events': 'Снимки при смене окна или вкладки', 'screen-continuous': 'Непрерывная запись экрана',
+  'screen-events': 'Снимки при смене окна или вкладки', 'screen-continuous': 'Непрерывная запись экрана (1 кадр/с)',
   'software-inventory': 'Установленные приложения Windows', 'hardware-inventory': 'Оборудование Windows' };
 const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журнал Windows Security', powershell: 'PowerShell',
   wef: 'Коллектор WEF', windows: 'Агент Windows', directory: 'Каталог', corporate: 'Корпоративная система',
@@ -656,6 +656,14 @@ export async function policies(main, { refresh }) {
       hint: 'По одному каталогу на строку в формате код|C:\\Corporate\\Documents. Нужна политика аудита Windows и SACL каталога.' }),
     field('Разрешённые очереди печати Windows', 'printers', { type: 'textarea', rows: 3, value: list(current.printers).join('\n'),
       hint: 'Одно точное имя локальной очереди на строку. Требуется журнал PrintService/Operational.' }),
+    field('Интервал периодических снимков, сек', 'screenIntervalSeconds', { type: 'number', required: true, min: 30, max: 3600,
+      value: current.screenIntervalSeconds ?? 300, hint: 'Для категории «Периодические снимки экрана»: от 30 до 3600 секунд.' }),
+    field('Пауза между снимками при смене окна, сек', 'screenEventDelaySeconds', { type: 'number', required: true, min: 5, max: 3600,
+      value: current.screenEventDelaySeconds ?? 60, hint: 'Ограничивает частоту снимков при смене активного окна или вкладки.' }),
+    field('Качество JPEG', 'screenJpegQuality', { type: 'number', required: true, min: 40, max: 85,
+      value: current.screenJpegQuality ?? 55 }),
+    field('Длинная сторона снимка, пикселей', 'screenMaxSide', { type: 'number', required: true, min: 800, max: 2560,
+      value: current.screenMaxSide ?? 1280 }),
     field('Контакт администратора', 'contact', { value: current.contact || '' }),
     contentControl,
     field('Описание', 'description', { type: 'textarea', value: current.description || '', required: true, rows: 3, maxlength: 360 })], 'Опубликовать политику', async (data) => {
@@ -665,6 +673,10 @@ export async function policies(main, { refresh }) {
         windowTitles: data.get('windowTitles').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         fileScopes: data.get('fileScopes').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         printers: data.get('printers').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        screenIntervalSeconds: Number(data.get('screenIntervalSeconds')),
+        screenEventDelaySeconds: Number(data.get('screenEventDelaySeconds')),
+        screenJpegQuality: Number(data.get('screenJpegQuality')),
+        screenMaxSide: Number(data.get('screenMaxSide')),
         applications: data.get('applications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean), contact: data.get('contact'), description: data.get('description') } });
       if (group !== scope) location.hash = navigate(group);
       else await refresh();
@@ -798,6 +810,12 @@ export async function audits(main, { refresh }) {
     schedule_windows_rollout: 'Назначение пакета Windows', stop_windows_rollout: 'Остановка развёртывания Windows',
     rotate_windows_deployment_key: 'Выдача ключа обновления Windows', view_software_inventory: 'Просмотр приложений Windows',
     view_hardware_inventory: 'Просмотр оборудования Windows', retention_delete_hardware: 'Удаление устаревших снимков оборудования',
+    delete_device: 'Удаление компьютера', delete_screenshot: 'Удаление снимка экрана',
+    delete_device_screenshots: 'Очистка снимков компьютера', view_device_screenshots: 'Просмотр списка снимков экрана',
+    retention_delete_screenshots: 'Удаление снимков экрана по сроку хранения',
+    save_remote_install_account: 'Сохранение учётной записи удалённой установки',
+    remove_remote_install_account: 'Удаление учётной записи удалённой установки',
+    download_client_update: 'Автоматическое обновление клиента',
     update_fleet_group: 'Изменение структуры групп', schedule_windows_pilot: 'Назначение пилота Windows',
     approve_windows_main: 'Подтверждение основной группы Windows',
     retention_delete_software: 'Очистка сведений о приложениях',
@@ -1029,11 +1047,14 @@ export async function settings(main, { session, refresh }) {
   const general = form([
     field('Организация', 'organization', { required: true, value: data.organization || '', maxlength: 120 }),
     field('Часовой пояс сервера', 'timezone', { required: true, value: data.timezone || '', placeholder: 'Europe/Moscow', maxlength: 100 }),
-    field('Срок хранения, дней', 'retentionDays', { type: 'number', required: true, min: 1, max: 3650, value: data.retentionDays }),
+    field('Срок хранения событий, дней', 'retentionDays', { type: 'number', required: true, min: 1, max: 3650, value: data.retentionDays }),
+    field('Срок хранения снимков экрана, дней', 'screenshotRetentionDays', { type: 'number', required: true, min: 1, max: 3650,
+      value: data.screenshotRetentionDays ?? 14, hint: 'Снимки, привязанные к расследованиям, не удаляются автоматически.' }),
     originField,
   ], 'Сохранить настройки', async (values, message) => {
     const body = Object.fromEntries(values);
     body.retentionDays = Number(body.retentionDays);
+    body.screenshotRetentionDays = Number(body.screenshotRetentionDays);
     const updated = await api('/settings', { method: 'PATCH', body });
     savedAddress.textContent = updated.publicOrigin;
     message.replaceChildren(h('p', { class: 'notice success' }, 'Настройки сохранены.'));

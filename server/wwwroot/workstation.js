@@ -1,9 +1,10 @@
 import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, icon,
-  id, link, list, listDetails, metadata, mono, pill, title, val } from './ui.js';
+  id, link, list, listDetails, metadata, mono, pill, table, title, val } from './ui.js';
 import { categoryName } from './pages.js';
 import { timelineHref } from './subject-search.js';
 
 const number = (value) => Number(value || 0).toLocaleString('ru-RU');
+const bytesText = (value) => `${(Number(value || 0) / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`;
 const PAGE = 60;
 const pad = (value) => String(value).padStart(2, '0');
 const dayKey = (value) => `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
@@ -273,6 +274,127 @@ function eventCard(item, device, canViewScreenshots) {
     cardMeta(item));
 }
 
+export async function deleteDevice(device, feedback) {
+  if (!await confirmAction('Удалить компьютер?',
+    `Компьютер «${device.hostname || device.id}» и связанные с ним события, снимки экрана, инвентарь и ключи будут удалены без возможности восстановления. Если события компьютера входят в расследования, сначала исключите их из дел.`,
+    'Удалить компьютер')) return false;
+  try {
+    await api(`/fleet/devices/${id(device.id)}`, { method: 'DELETE' });
+    if (feedback) feedback.replaceChildren(h('p', { class: 'notice success', role: 'status' },
+      `Компьютер «${device.hostname || device.id}» удалён.`));
+    return true;
+  } catch (error) {
+    if (feedback) feedback.replaceChildren(errorMessage(error));
+    else throw error;
+    return false;
+  }
+}
+
+export async function openScreenshotsDialog({ device, canViewScreenshots = false }) {
+  const dialog = h('dialog', { class: 'dialog ws-modal ws-shots-dialog', 'aria-labelledby': 'ws-shots-title' });
+  const feedback = h('div', { role: 'status', class: 'stack' });
+  const content = h('div', { class: 'stack' });
+  const beforeInput = h('input', { type: 'datetime-local', 'aria-label': 'Удалить снимки до даты' });
+  const close = button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() });
+  let page = 1;
+  let data = null;
+  const selected = new Set();
+  dialog.append(h('div', { class: 'ws-dialog-shell' },
+    h('header', { class: 'ws-dialog-head' }, h('div', {},
+      h('h2', { id: 'ws-shots-title' }, 'Снимки экрана'),
+      h('p', { class: 'ws-dialog-sub' }, `${device.hostname} · очистка тяжёлых данных`)), close),
+    h('div', { class: 'ws-dialog-body stack' },
+      h('p', { class: 'ws-dialog-lead' }, 'Можно удалить отдельные снимки, все снимки компьютера или снимки старше выбранной даты. Снимки, привязанные к расследованиям, сохраняются.'),
+      feedback, content)));
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+
+  async function load(targetPage = page, notice = null) {
+    page = targetPage;
+    selected.clear();
+    if (!data) content.replaceChildren(h('div', { class: 'loading', role: 'status' }, 'Загрузка снимков…'));
+    try {
+      data = await api(`/fleet/devices/${id(device.id)}/screenshots?${new URLSearchParams({ page: String(page), size: '50' })}`);
+      if (data.items?.length === 0 && data.page > 1 && data.total > 0) return load(data.page - 1, notice);
+    } catch (error) {
+      feedback.replaceChildren();
+      content.replaceChildren(errorMessage(error), button('Повторить', { tone: 'quiet', onclick: () => void load() }));
+      return;
+    }
+    render();
+    if (notice) feedback.replaceChildren(notice);
+  }
+
+  async function runDelete(body, question) {
+    if (!await confirmAction(question, 'Будут удалены только снимки, не привязанные к расследованиям. Связанные с делами снимки сохранятся.', 'Удалить')) return;
+    feedback.replaceChildren(h('p', { class: 'subtle' }, 'Удаляем снимки…'));
+    try {
+      const result = await api(`/fleet/devices/${id(device.id)}/screenshots/delete`, { method: 'POST', body });
+      const kept = result.kept ? ` Снимков в расследованиях сохранено: ${number(result.kept)}.` : '';
+      await load(1, h('p', { class: 'notice success', role: 'status' },
+        `Удалено снимков: ${number(result.deleted)} · ${bytesText(result.bytes)}.${kept}`));
+    } catch (error) {
+      feedback.replaceChildren(errorMessage(error));
+    }
+  }
+
+  function render() {
+    const pageSelectable = list(data.items).filter(item => !item.inCase);
+    const selectAll = h('input', { type: 'checkbox', 'aria-label': 'Выбрать доступные для удаления снимки на странице',
+      disabled: !pageSelectable.length, onchange: event => {
+        selected.clear();
+        if (event.currentTarget.checked) for (const item of pageSelectable) selected.add(item.id);
+        for (const input of content.querySelectorAll('input[data-shot]')) input.checked = event.currentTarget.checked;
+        deleteSelected.disabled = selected.size === 0;
+      } });
+    const deleteSelected = button('Удалить выбранные', { tone: 'danger-text', onclick: () => {
+      if (!selected.size) return;
+      void runDelete({ ids: [...selected] }, `Удалить выбранные снимки? Снимков: ${number(selected.size)}.`);
+    } });
+    deleteSelected.disabled = true;
+    const deleteAll = button('Удалить все снимки', { tone: 'danger-text', disabled: !data.total, onclick: () => {
+      void runDelete({ all: true }, `Удалить все снимки компьютера ${device.hostname}? Всего: ${number(data.total)} · ${bytesText(data.totalBytes)}.`);
+    } });
+    const deleteBefore = button('Удалить до даты', { tone: 'danger-text', onclick: () => {
+      const value = beforeInput.value ? new Date(beforeInput.value) : null;
+      if (!value || !Number.isFinite(value.valueOf())) { feedback.replaceChildren(errorMessage(new Error('Укажите дату и время для очистки старых снимков.'))); return; }
+      void runDelete({ before: value.toISOString() }, `Удалить снимки старше ${date(value.toISOString())}?`);
+    } });
+    deleteBefore.disabled = !data.total;
+    const rows = list(data.items).map(item => {
+      const checkbox = h('input', { type: 'checkbox', 'data-shot': item.id, disabled: item.inCase,
+        'aria-label': `Выбрать снимок от ${date(item.occurredAt)}`, onchange: event => {
+          if (event.currentTarget.checked) selected.add(item.id);
+          else selected.delete(item.id);
+          deleteSelected.disabled = selected.size === 0;
+        } });
+      const open = canViewScreenshots
+        ? h('a', { href: apiPath(`/fleet/devices/${id(device.id)}/screenshots/${id(item.id)}`), target: '_blank', rel: 'noopener noreferrer' }, 'Открыть')
+        : '—';
+      return [checkbox, date(item.occurredAt), bytesText(item.size), `${number(item.width)}×${number(item.height)}`,
+        val(item.account), item.inCase ? pill('В расследовании', 'info') : pill('Можно удалить', 'neutral'), open];
+    });
+    const pageCount = Math.max(1, Math.ceil(data.total / data.size));
+    const pager = h('div', { class: 'fleet-pages' },
+      button('Назад', { symbol: 'back', disabled: data.page <= 1, onclick: () => void load(data.page - 1) }),
+      h('span', {}, `Страница ${number(data.page)} из ${number(pageCount)}`),
+      button('Далее', { symbol: 'arrow', disabled: data.page >= pageCount, onclick: () => void load(data.page + 1) }));
+    content.replaceChildren(
+      h('p', { class: 'ws-dialog-lead' }, `Снимков: ${number(data.total)} · ${bytesText(data.totalBytes)} · в расследованиях: ${number(data.inCases)} · срок хранения: ${number(data.retentionDays)} дн.`),
+      h('div', { class: 'actions' }, deleteSelected, deleteAll),
+      h('div', { class: 'actions ws-muted' }, h('label', { for: 'ws-shots-before' }, 'Удалить снимки до'), beforeInput, deleteBefore),
+      table('Снимки экрана компьютера', [selectAll, 'Снят', 'Размер', 'Кадр', 'Учётная запись', 'Доступность', 'Просмотр'],
+        rows, 'Снимков экрана у этого компьютера нет.', { sortable: false }),
+      pageCount > 1 && pager);
+    beforeInput.id = 'ws-shots-before';
+    const allCheckbox = content.querySelector('thead input[type="checkbox"]');
+    if (allCheckbox) allCheckbox.checked = false;
+  }
+
+  await load(1);
+}
+
 export async function openUpdateDialog({ device = null, devices = [], refresh = null } = {}) {
   const selected = device ? [device] : list(devices);
   let packages = [];
@@ -379,7 +501,7 @@ export async function openUpdateDialog({ device = null, devices = [], refresh = 
   }
 }
 
-export async function workstation(main, { deviceId, refresh, canViewScreenshots = true }) {
+export async function workstation(main, { deviceId, refresh, canViewScreenshots = true, canManage = false }) {
   let device;
   try {
     device = await api(`/fleet/devices/${id(deviceId)}`);
@@ -873,6 +995,10 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
     button('Обновить клиент', { symbol: 'releases', onclick: () => void openUpdateDialog({ device, refresh }) }),
     button('Группа', { symbol: 'settings', tone: 'quiet', onclick: () => groupDialog() }),
     link('Хронология', timelineHref({ subjectDeviceId: device.id }), { tone: 'quiet', symbol: 'history' }),
+    canManage && button('Снимки и очистка', { tone: 'quiet', symbol: 'image', onclick: () => void openScreenshotsDialog({ device, canViewScreenshots }) }),
+    canManage && button('Удалить компьютер', { tone: 'danger-text', onclick: async () => {
+      if (await deleteDevice(device, feedback)) location.hash = '#devices';
+    } }),
     button('', { symbol: 'refresh', tone: 'quiet', title: 'Обновить сведения', 'aria-label': 'Обновить сведения',
       onclick: () => refresh ? refresh() : location.reload() }));
   const summaryCells = [
@@ -880,6 +1006,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
     ['Последний сигнал', device.lastSeen ? date(device.lastSeen) : '—', status[0]],
     ['Политика', `v${device.policyVersion ?? 0}`, device.group ? 'Группа: ' + device.group : 'Общая политика'],
     ['Очередь', number(device.queueDepth || 0), 'Событий к отправке'],
+    ['Снимки экрана', number(device.screenshotCount || 0), `${bytesText(device.screenshotBytes)}${device.caseScreenshotCount ? ` · в делах: ${number(device.caseScreenshotCount)}` : ''}`],
     ['Зарегистрирован', date(device.registeredAt), device.revoked ? 'Регистрация отозвана' : 'Действующая регистрация'],
   ];
   const hero = h('section', { class: 'ws-hero', 'aria-labelledby': 'ws-hostname' },

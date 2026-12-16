@@ -666,6 +666,44 @@ def verify_operations_validation(call):
     for data in invalid:
         call("POST", operations, actor="admin", status=400, data=data)
 
+    account_path = operations + "/install-account"
+    call("GET", account_path, status=401)
+    call("GET", account_path, actor="analyst", status=403)
+    expect(call("GET", account_path, actor="admin") == {"configured": False, "username": None, "updatedAt": None},
+           "initial remote install account state")
+    for bad in (dict(username="bad user", password="Synthetic password"),
+                dict(username=".\\", password="Synthetic password"),
+                dict(username=".\\admin"),
+                dict(username=".\\admin", password="")):
+        call("PUT", account_path, actor="admin", status=400, data=bad)
+    saved_account = call("PUT", account_path, actor="admin",
+                         data=dict(username=".\\Администратор", password="Synthetic install password"))
+    expect(saved_account["configured"] and saved_account["username"] == ".\\Администратор" and
+           "password" not in json.dumps(saved_account) and "Synthetic" not in json.dumps(saved_account),
+           "saved remote install account exposes no password")
+    call("DELETE", account_path, actor="analyst", status=403)
+    call("DELETE", account_path, actor="admin", status=204)
+    expect(call("GET", account_path, actor="admin")["configured"] is False, "remote install account removal")
+    audit = call("GET", "/audit?action=save_remote_install_account&limit=1", actor="owner")
+    expect(audit and audit[0]["target"] == ".\\Администратор" and "Synthetic" not in json.dumps(audit),
+           "remote install account audit excludes password")
+
+def verify_screenshot_settings(call):
+    settings = call("GET", "/settings", actor="admin")
+    expect(settings.get("screenshotRetentionDays") == 14, "default screenshot retention")
+    common = dict(organization=settings["organization"], timezone=settings["timezone"],
+                  retentionDays=settings["retentionDays"], publicOrigin=settings["publicOrigin"])
+    call("PATCH", "/settings", actor="admin", status=400, data=dict(common, screenshotRetentionDays=0))
+    call("PATCH", "/settings", actor="admin", status=400, data=dict(common, screenshotRetentionDays=3651))
+    updated = call("PATCH", "/settings", actor="admin", data=dict(common, screenshotRetentionDays=7))
+    expect(updated["screenshotRetentionDays"] == 7, "screenshot retention update")
+    call("PATCH", "/settings", actor="admin", data=common)
+    for field_name, value in (("screenIntervalSeconds", 10), ("screenEventDelaySeconds", 2),
+                              ("screenJpegQuality", 95), ("screenMaxSide", 4000)):
+        call("POST", "/policies", actor="owner", status=400, data=dict(
+            enabled=True, categories=["screen"], applications=[], description="Invalid screen policy",
+            **{field_name: value}))
+
 def verify_multiuser(call, analyst):
     now = dt.datetime.now(dt.timezone.utc)
     today = now.date().isoformat()
@@ -832,6 +870,7 @@ def smoke(config):
         verify_admin_reports(call)
         verify_admin_audit(call)
         verify_origin_check(call)
+        verify_screenshot_settings(call)
         verify_operations_validation(call)
         old_policy = call("GET", "/policies", actor="owner")[0]
         call("POST", "/policies", actor="owner", status=400,
@@ -842,6 +881,9 @@ def smoke(config):
             applications=["synthetic.exe"], contact="support@example.test",
             windowTitles=["synthetic.exe|Консоль аудита"],
             description="Synthetic audit on allowlisted applications"))
+        expect(policy["screenIntervalSeconds"] == 300 and policy["screenEventDelaySeconds"] == 60 and
+               policy["screenJpegQuality"] == 55 and policy["screenMaxSide"] == 1280,
+               "screen capture policy defaults")
         assert policy["version"] > old_policy["version"]
 
         invitation = call("POST", "/enrollment-tokens", actor="admin", data={"minutes": 5})["token"]
@@ -858,6 +900,10 @@ def smoke(config):
         filtered = call("GET", "/fleet/devices?q=TRIAL&group=Fleet%20Test&version=0.1.0&page=1&size=1", actor="admin")
         expect(filtered["total"] == 1 and filtered["items"][0]["group"] == "Fleet Test", "fleet filters")
         call("GET", "/windows-deployment/assignment", status=401)
+        call("GET", "/device/update", status=401)
+        call("GET", "/device/update/package", status=401)
+        call("GET", "/device/update", key=device["deviceToken"], status=204)
+        call("GET", "/device/update/package", key=device["deviceToken"], status=404)
         key_response = call("POST", "/fleet/windows-rollouts/key", actor="admin", data={"deviceId": device["deviceId"]})
         call("GET", "/windows-deployment/assignment", key=key_response["token"], status=204)
         next_key = call("POST", "/fleet/windows-rollouts/key", actor="admin", data={"deviceId": device["deviceId"]})
@@ -897,6 +943,7 @@ def smoke(config):
 
         source = call("POST", "/sources", actor="owner", data={"name": "Synthetic portal", "kind": "corporate"})
         source_id = source["deviceId"]
+        call("GET", "/device/update", key=source["deviceToken"], status=403)
         call("PATCH", "/devices/" + source_id + "/group", actor="owner", status=204,
              data={"group": "test-sources"})
         group_policy = call("POST", "/policies", actor="owner", data=dict(

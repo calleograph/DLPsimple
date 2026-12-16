@@ -21,6 +21,8 @@ internal static class WindowsRollouts
         management.MapDelete("/{id:guid}", Stop);
         api.MapGet("/windows-deployment/assignment", Assignment);
         api.MapGet("/windows-deployment/package/{id:guid}", Download);
+        api.MapGet("/device/update", DeviceUpdate).RequireRateLimiting("capture");
+        api.MapGet("/device/update/package", DeviceUpdatePackage).RequireRateLimiting("capture");
     }
 
     private static async Task<IResult> List(Store store)
@@ -192,6 +194,40 @@ internal static class WindowsRollouts
         await Store.Audit(db, Accounts.Actor(http), "stop_windows_rollout", id.ToString());
         await tx.CommitAsync();
         return Results.NoContent();
+    }
+
+
+    private static async Task<IResult> DeviceUpdate(HttpContext http, Store store)
+    {
+        await using var db = await store.Open(http.RequestAborted);
+        var device = await Devices.Authenticate(db, http);
+        if (!await Store.Scalar<bool>(db, "SELECT EXISTS(SELECT 1 FROM devices WHERE id=$1 AND source_kind='windows')", device))
+            throw new RequestError("Обновление доступно только агенту Windows.", 403);
+        var item = await LatestInstallPackage();
+        if (item is null) return Results.NoContent();
+        return Results.Ok(new { version = item.Version, sha256 = item.Sha256, size = item.Size,
+            downloadUrl = "/api/v1/device/update/package" });
+    }
+
+    private static async Task<IResult> DeviceUpdatePackage(HttpContext http, Store store)
+    {
+        await using var db = await store.Open(http.RequestAborted);
+        var device = await Devices.Authenticate(db, http);
+        if (!await Store.Scalar<bool>(db, "SELECT EXISTS(SELECT 1 FROM devices WHERE id=$1 AND source_kind='windows')", device))
+            throw new RequestError("Обновление доступно только агенту Windows.", 403);
+        var item = await LatestInstallPackage()
+            ?? throw new RequestError("Подготовленный пакет Windows ещё не сформирован.", 404);
+        return await Administration.Package(item, http.RequestAborted,
+            () => Store.Audit(db, $"device:{device:D}", "download_client_update", item.Version));
+    }
+
+    private static async Task<Administration.ClientRelease?> LatestInstallPackage()
+    {
+        var packages = (await Administration.ReadReleases()).Where(item =>
+            Version.TryParse(item.CompatibleServer, out var minimum) &&
+            Version.Parse(Administration.Version) >= minimum && IsClientPackage(item));
+        return packages.OrderByDescending(item => Version.Parse(item.Version))
+            .ThenByDescending(item => item.ReleasedAt).FirstOrDefault();
     }
 
     private static async Task<IResult> Assignment(HttpContext http, Store store)

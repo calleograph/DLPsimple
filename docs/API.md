@@ -21,6 +21,12 @@
 | POST | `/device/screenshots/{id}` | JPEG-снимок Windows или управляемого браузера при разрешённой категории |
 | GET | `/screenshots/{id}` | Зашифрованный снимок для роли расследования |
 | GET | `/fleet/devices/{deviceId}/screenshots/{id}` | Снимок экрана устройства для роли владельца (с записью в аудит) |
+| GET | `/fleet/devices/{deviceId}/screenshots` | Список снимков и объём данных компьютера (`manage`) |
+| DELETE | `/fleet/devices/{deviceId}/screenshots/{screenshotId}` | Удаление одного снимка вне расследования (`manage`) |
+| POST | `/fleet/devices/{deviceId}/screenshots/delete` | Массовая очистка снимков компьютера (`manage`) |
+| DELETE | `/fleet/devices/{id}` | Удаление компьютера и его данных (`manage`) |
+| GET / PUT / DELETE | `/operations/install-account` | Сохранённая учётная запись удалённой установки (`manage`) |
+| GET | `/device/update`, `/device/update/package` | Автоматическое обновление зарегистрированного Windows-агента |
 | POST | `/devices/{id}/revoke` | Отзыв индивидуального ключа |
 
 В теле регистрации используются поля `token`, `hostname`, `os`, `version`. Одноразовый ответ содержит `deviceId`, `deviceToken`. У события есть `id` (UUID), `occurredAt` (ISO 8601 с зоной), `category`, `source`, `action`, `result`, `account`, `session` и `context`. Контекст ограничен разрешёнными полями. Изменение, результат и связь с субъектом описываются источником отдельно.
@@ -30,6 +36,8 @@
 `PUT /device/documents/{operation}` принимает документ зарегистрированного S3-шлюза. `PUT /device/mail-attachments/{operation}?route=...&queue=...` принимает одно вложение только от источника типа `postfix-milter`, применяет правила без записи документа в S3 и возвращает `allowed` (`201` либо `200` при повторе), `blocked` (`403`) или `unscannable` (`422`). Идентификатор операции связан с байтами вложения, маршрутом и источником. Изменение правил запрещает повторное использование прежнего разрешения. [Почтовый маршрут](POSTFIX-DELIVERY.md)
 
 `POST /device/screenshots/{id}` принимает один JPEG до 4 МиБ и создаёт событие категории `screen`. Клиент Windows передаёт заголовок `X-DLP-Account` (SID) и использует категорию `screen`, `screen-events` или `screen-continuous`. Управляемый браузер передаёт полный HTTP(S) `pageUrl` в параметре запроса и требует категорию `screen-events`; SID для него не сохраняется. Повтор того же идентификатора и байтов идемпотентен, другие байты дают `409`. Для `GET /screenshots/{id}?caseId={caseId}` требуются роль владельца, членство в указанном деле и связь снимка с этим делом. Маршрут проверяет SHA-256 и записывает просмотр в аудит. Владелец также открывает снимок устройства через `GET /fleet/devices/{deviceId}/screenshots/{id}` без привязки к расследованию; просмотр фиксируется в аудите. `GET /events/activity` принимает необязательный параметр `tz` с именем часового пояса IANA, чтобы группировать дни в часовом поясе браузера.
+
+`GET /fleet/devices/{deviceId}/screenshots?page=1&size=50` с правом `manage` возвращает список снимков компьютера (`total`, `totalBytes`, `inCases`, `retentionDays` и страницу метаданных снимков). `DELETE /fleet/devices/{deviceId}/screenshots/{id}` удаляет один снимок; при привязке к расследованию возвращается `409`. `POST /fleet/devices/{deviceId}/screenshots/delete` принимает `{ids:[…]}` (до 500), `{before:"ISO-8601"}` или `{all:true}` и удаляет только снимки вне расследований, возвращая `{deleted, bytes, kept}`. Связанные с делами снимки сохраняются. `DELETE /fleet/devices/{id}` удаляет компьютер и его события, снимки, инвентарь и ключи; при наличии событий компьютера в расследованиях возвращается `409` с числом связанных событий. `GET /fleet/devices/{id}` дополнительно показывает `screenshotCount`, `screenshotBytes`, `caseScreenshotCount` и `eventCount`.
 
 ## Работа с событиями и делами
 
@@ -49,7 +57,13 @@
 
 Владелец с доступом к делу может вызвать `POST /cases/{id}/materials/move` с `{materialIds, storageId}` и `POST /cases/{id}/materials/clean-sources` с `{materialIds}`. Каждый запрос принимает до 40 идентификаторов и возвращает результат по каждому материалу. [Файловые хранилища](FILE-STORAGE.md)
 
-`/settings`, `/policies`, `/policies/effective`, `/diagnostics`, `/integrations`, `/client-releases` и `/operations` требуют административной роли. `GET /policies/effective?group=...` возвращает действующую политику Windows-группы с учётом родителей. `/audit` доступен владельцу. `GET /healthz` проверяет готовность БД и приложения.
+`/settings`, `/policies`, `/policies/effective`, `/diagnostics`, `/integrations`, `/client-releases` и `/operations` требуют административной роли. `GET /policies/effective?group=...` возвращает действующую политику Windows-группы с учётом родителей. Политика содержит настройки снимков `screenIntervalSeconds` (30–3600, по умолчанию 300), `screenEventDelaySeconds` (5–3600, по умолчанию 60), `screenJpegQuality` (40–85, по умолчанию 55) и `screenMaxSide` (800–2560, по умолчанию 1280). Настройки `/settings` содержат `screenshotRetentionDays` (1–3650, по умолчанию 14) — отдельный срок хранения событий-снимков вне расследований. `/audit` доступен владельцу. `GET /healthz` проверяет готовность БД и приложения.
+
+`GET /operations/install-account` возвращает `{configured, username, updatedAt}` и не содержит пароль. `PUT /operations/install-account` с `{username,password}` сохраняет учётную запись локального администратора в зашифрованном виде; `DELETE /operations/install-account` удаляет её. При `POST /operations` с `operation=install_windows` можно передать `useSavedAccount:true` вместо `username` и `password`. Учётная запись хранится только зашифрованной, запись аудита содержит имя учётной записи без пароля.
+
+`GET /device/update` с Bearer-ключом зарегистрированной Windows-станции возвращает последний совместимый пакет Windows `{version, sha256, size, downloadUrl}` или `204`, если пакета нет; не-Windows агент получает `403`. `GET /device/update/package` отдаёт тот же проверенный пакет (SHA-256 и размер) по ключу устройства. Маршруты используют отдельную задачу `DLPsimple Auto Update` и общий счётчик частоты запросов.
+
+`GET /integrations/{id}/directory?kind=computers&q=…` с правом `manage` ищет компьютеры в подключённом каталоге LDAPS (поддерживаются `objectClass=computer` и `device`) и возвращает до 25 записей с `name`, `login` (DNS-имя или имя учётной записи) и `dn`. Префикс запроса — не менее двух символов.
 
 Владелец может экспортировать настройки и активные политики в зашифрованный файл запросом `POST /configuration/export` с `{passphrase}`. Для импорта используется `POST /configuration/import` с `{passphrase,content}`, где `content` содержит Base64 без префикса. Импорт применяет настройки организации и версии политик, сохраняя адрес, ключи и учётные записи целевого экземпляра.
 

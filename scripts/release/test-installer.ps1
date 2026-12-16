@@ -52,6 +52,13 @@ try {
         if ($command -ne ('"' + $executable + '"')) {
             throw 'Неверная запись штатного автозапуска.'
         }
+        & schtasks.exe /Query /TN 'DLPsimple Auto Update' *> $null
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Установщик не зарегистрировал задачу автообновления.'
+        }
+        if (!(Test-Path -LiteralPath (Join-Path $program 'DLPsimple\AutoUpdateClient.ps1') -PathType Leaf)) {
+            throw 'Установщик не установил скрипт автообновления.'
+        }
         if ($attempt -eq 1 -and ($managedAcceptance -or $VerifyAudit)) {
             $tests = Join-Path $PSScriptRoot '../../client/tests/DLPsimple.Client.Tests.csproj'
             $mode = if ($VerifyAdministrationAudit) { '--administrative-audit' }
@@ -76,6 +83,10 @@ try {
     }
     if ($null -ne (Get-ItemProperty -LiteralPath $startup -Name DLPsimple -ErrorAction SilentlyContinue)) {
         throw 'После удаления осталась запись автозапуска.'
+    }
+    & schtasks.exe /Query /TN 'DLPsimple Auto Update' *> $null
+    if ($LASTEXITCODE -eq 0) {
+        throw 'После удаления осталась задача автообновления.'
     }
     if ((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -ne $fixtureHash) {
         throw 'Удаление изменило административную конфигурацию.'

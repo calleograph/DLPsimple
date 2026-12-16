@@ -152,6 +152,12 @@ def smoke(config):
         groups = search("groups", "Case Review")
         expect(not groups["truncated"] and len(groups["items"]) == 1 and groups["items"][0]["name"] == "Case Reviewers",
                "real-group search")
+        computers = search("computers", "casepc")
+        expect(not computers["truncated"] and len(computers["items"]) == 1 and
+               computers["items"][0]["name"] == "casepc01" and
+               set(computers["items"][0]) == {"name", "login", "dn"}, "domain computer search")
+        expect(search("computers", "caseconf") == {"items": [], "truncated": False},
+               "computer search stays in configured Base DN")
         synchronization = custom + "/directory"
         blank = call("GET", synchronization + "/snapshot", actor="owner")
         expect(blank == {"synchronizedAt": None, "users": [], "groups": []}, "initial snapshot state")

@@ -15,7 +15,10 @@ internal static class Administration
         jsonb_build_object('version',version,'enabled',enabled,'categories',categories,'applications',applications,
                            'contact',contact,'description',description,'createdAt',created_at,'author',author,
                            'group',group_name,'contentFields',content_fields,'windowTitles',window_titles,
-                           'fileScopes',windows_file_scopes,'printers',printers)
+                           'fileScopes',windows_file_scopes,'printers',printers,
+                           'screenIntervalSeconds',screen_interval_seconds,
+                           'screenEventDelaySeconds',screen_event_delay_seconds,
+                           'screenJpegQuality',screen_jpeg_quality,'screenMaxSide',screen_max_side)
         """;
 
     internal static void Map(RouteGroupBuilder api)
@@ -186,7 +189,8 @@ internal static class Administration
 
     internal static Task<JsonElement> GetSettings(NpgsqlConnection db) => Store.Json(db, """
         SELECT jsonb_build_object('organization',organization,'timezone',timezone,
-                                  'retentionDays',retention_days,'publicOrigin',public_origin)::text
+                                  'retentionDays',retention_days,'screenshotRetentionDays',screenshot_retention_days,
+                                  'publicOrigin',public_origin)::text
         FROM settings WHERE singleton
         """);
 
@@ -200,11 +204,15 @@ internal static class Administration
         var origin = Store.Origin(input.PublicOrigin);
         if (input.RetentionDays is < 1 or > 3650)
             throw new RequestError("Срок хранения должен быть от 1 до 3650 дней.");
+        var screenshotRetention = input.ScreenshotRetentionDays ?? input.RetentionDays;
+        if (screenshotRetention is < 1 or > 3650)
+            throw new RequestError("Срок хранения снимков экрана должен быть от 1 до 3650 дней.");
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         await Store.Execute(db, """
-            UPDATE settings SET organization=$1,timezone=$2,retention_days=$3,public_origin=$4 WHERE singleton
-            """, organization, timezone, input.RetentionDays, origin);
+            UPDATE settings SET organization=$1,timezone=$2,retention_days=$3,public_origin=$4,
+                screenshot_retention_days=$5 WHERE singleton
+            """, organization, timezone, input.RetentionDays, origin, screenshotRetention);
         await Store.Audit(db, Accounts.Actor(http), "update_settings", "settings");
         await tx.CommitAsync();
         return Results.Ok(await GetSettings(db));
@@ -323,6 +331,18 @@ internal static class Administration
         if (scopes.Select(scope => scope.Id).Distinct().Count() != scopes.Length ||
             scopes.Select(scope => scope.Root).Distinct(StringComparer.OrdinalIgnoreCase).Count() != scopes.Length)
             throw new RequestError("Коды и каталоги областей файлового аудита должны быть уникальными.");
+        var screenInterval = input.ScreenIntervalSeconds ?? 300;
+        var screenEventDelay = input.ScreenEventDelaySeconds ?? 60;
+        var screenQuality = input.ScreenJpegQuality ?? 55;
+        var screenMaxSide = input.ScreenMaxSide ?? 1280;
+        if (screenInterval is < 30 or > 3600)
+            throw new RequestError("Интервал периодических снимков должен быть от 30 до 3600 секунд.");
+        if (screenEventDelay is < 5 or > 3600)
+            throw new RequestError("Пауза между снимками при смене окна должна быть от 5 до 3600 секунд.");
+        if (screenQuality is < 40 or > 85)
+            throw new RequestError("Качество JPEG снимков должно быть от 40 до 85.");
+        if (screenMaxSide is < 800 or > 2560)
+            throw new RequestError("Длинная сторона снимка должна быть от 800 до 2560 пикселей.");
         if (input.Printers is { Length: > 100 })
             throw new RequestError("Добавьте не более 100 разрешённых очередей печати.");
         var printers = (input.Printers ?? []).Select(name => Store.Require(name, "Имя очереди печати", 160))
@@ -332,16 +352,20 @@ internal static class Administration
         return new PolicyInput(input.Enabled, categories, apps,
             Store.Require(input.Contact, "Связь с администратором", 240, 0),
             Store.Require(input.Description, "Описание", 360), group, contentFields, windowTitles,
-            scopes.Select(scope => scope.Id + "|" + scope.Root).ToArray(), printers);
+            scopes.Select(scope => scope.Id + "|" + scope.Root).ToArray(), printers,
+            screenInterval, screenEventDelay, screenQuality, screenMaxSide);
     }
 
     internal static Task<int> InsertPolicy(NpgsqlConnection db, PolicyInput input, string actor) =>
         Store.Scalar<int>(db, """
             INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,
-                window_titles,windows_file_scopes,printers)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING version
+                window_titles,windows_file_scopes,printers,screen_interval_seconds,screen_event_delay_seconds,
+                screen_jpeg_quality,screen_max_side)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
-            input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers);
+            input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers,
+            input.ScreenIntervalSeconds ?? 300, input.ScreenEventDelaySeconds ?? 60,
+            input.ScreenJpegQuality ?? 55, input.ScreenMaxSide ?? 1280);
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -355,8 +379,10 @@ internal static class Administration
         await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185742)");
         var newVersion = await Store.Scalar<int>(db, """
             INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,
-                window_titles,windows_file_scopes,printers)
-            SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers
+                window_titles,windows_file_scopes,printers,screen_interval_seconds,screen_event_delay_seconds,
+                screen_jpeg_quality,screen_max_side)
+            SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers,
+                screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -512,11 +538,13 @@ internal static class Administration
             .DistinctBy(x => x.Name).ToArray();
     }
 
-    internal sealed record SettingInput(string? Organization, string? Timezone, int RetentionDays, string? PublicOrigin);
+    internal sealed record SettingInput(string? Organization, string? Timezone, int RetentionDays, string? PublicOrigin,
+        int? ScreenshotRetentionDays = null);
     internal sealed record OriginCheckInput(string? PublicOrigin);
     internal sealed record PolicyInput(bool Enabled, string[]? Categories, string[]? Applications, string? Contact,
         string? Description, string? Group, string[]? ContentFields, string[]? WindowTitles = null,
-        string[]? FileScopes = null, string[]? Printers = null);
+        string[]? FileScopes = null, string[]? Printers = null, int? ScreenIntervalSeconds = null,
+        int? ScreenEventDelaySeconds = null, int? ScreenJpegQuality = null, int? ScreenMaxSide = null);
     internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
         DateTimeOffset ReleasedAt, string Notes, string CompatibleServer);
 }

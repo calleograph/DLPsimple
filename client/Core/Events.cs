@@ -11,7 +11,8 @@ public sealed record ClientEvent(
 
 public sealed record ClientPolicy(
     int Version, bool Enabled, string[]? Categories, string[]? Applications, string? Contact, string? Description,
-    string[]? WindowTitles = null, string[]? FileScopes = null, string[]? Printers = null)
+    string[]? WindowTitles = null, string[]? FileScopes = null, string[]? Printers = null,
+    int ScreenIntervalSeconds = 300, int ScreenEventDelaySeconds = 60, int ScreenJpegQuality = 55, int ScreenMaxSide = 1280)
 {
     public bool Allows(string category) =>
         Enabled && Categories?.Contains(category, StringComparer.Ordinal) == true;

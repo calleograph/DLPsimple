@@ -7,6 +7,7 @@ let checkedAt = -Infinity;
 let policyVersion;
 let active = false;
 let captureTabs = false;
+let captureQuality = 60;
 let running = false;
 let checking = false;
 let refreshPending = false;
@@ -78,6 +79,8 @@ async function checkPolicy(generation) {
   if (!Number.isSafeInteger(policy?.version) || !Array.isArray(policy.categories)) throw new Error('Invalid policy');
   const enabled = policy.enabled === true && policy.categories.includes('browser');
   captureTabs = policy.enabled === true && policy.categories.includes('screen-events');
+  captureQuality = Number.isInteger(policy.screenJpegQuality) && policy.screenJpegQuality >= 40 && policy.screenJpegQuality <= 85
+    ? policy.screenJpegQuality : 60;
   if (!enabled || policyVersion !== policy.version || enabled !== active) {
     settings = config;
     clearEvents();
@@ -156,7 +159,7 @@ async function captureTab(windowId) {
   try {
     const [tab] = await api.tabs.query({ windowId, active: true });
     if (!tab?.url?.startsWith('http')) return;
-    const image = await api.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 70 });
+    const image = await api.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: captureQuality });
     const bytes = await (await fetch(image)).blob();
     if (generation !== epoch) return;
     const controller = new AbortController();

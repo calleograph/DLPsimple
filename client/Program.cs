@@ -94,6 +94,8 @@ internal sealed class AgentContext : ApplicationContext
     private string display = "";
     private bool minimalUi = true;
     private bool hiddenUi;
+    private long lastPeriodicCapture;
+    private long lastEventCapture;
 
     public AgentContext(Storage storage, EnrollmentFile enrollmentFile, string account)
     {
@@ -135,12 +137,19 @@ internal sealed class AgentContext : ApplicationContext
             if (foreground != lastWindow)
             {
                 lastWindow = foreground;
-                if (ActivePolicy?.Allows("screen-events") == true)
+                if (ActivePolicy is { } policy && policy.Allows("screen-events") &&
+                    !policy.Allows("screen-continuous") &&
+                    Elapsed(ref lastEventCapture, policy.ScreenEventDelaySeconds * 1000L))
                     CaptureScreen();
             }
         };
-        screenTimer = new System.Windows.Forms.Timer { Interval = 60_000, Enabled = true };
-        screenTimer.Tick += (_, _) => CaptureScreen();
+        screenTimer = new System.Windows.Forms.Timer { Interval = 1000, Enabled = true };
+        screenTimer.Tick += (_, _) =>
+        {
+            if (ActivePolicy is { } policy && policy.Allows("screen") && !policy.Allows("screen-continuous") &&
+                Elapsed(ref lastPeriodicCapture, policy.ScreenIntervalSeconds * 1000L))
+                CaptureScreen();
+        };
         continuousTimer = new System.Windows.Forms.Timer { Interval = 1000, Enabled = true };
         continuousTimer.Tick += (_, _) =>
         {
@@ -166,6 +175,15 @@ internal sealed class AgentContext : ApplicationContext
 
     private static bool PolicyIsFresh(DateTime now, DateTime received) =>
         received <= now && now - received < TimeSpan.FromHours(24);
+
+    private static bool Elapsed(ref long previous, long interval)
+    {
+        var now = Environment.TickCount64;
+        if (previous != 0 && now - previous < interval)
+            return false;
+        previous = now == 0 ? 1 : now;
+        return true;
+    }
 
     private async Task SyncAsync()
     {
@@ -213,6 +231,12 @@ internal sealed class AgentContext : ApplicationContext
                     cachedPolicy = new CachedPolicy(registered.Credentials.DeviceId, policy, now, now);
                 }
                 credentialRejected = false;
+                if (!CaptureAllowed)
+                {
+                    if (storage.CaptureCount > 0)
+                        storage.ClearCaptures();
+                    screenStatus = "disabled";
+                }
                 storage.WriteState("policy", cachedPolicy);
                 received = true;
             }
@@ -506,7 +530,7 @@ internal sealed class AgentContext : ApplicationContext
 
     private void CaptureScreen()
     {
-        if (!CaptureAllowed)
+        if (ActivePolicy is not { } policy || !CaptureAllowed)
         {
             if (storage.CaptureCount > 0)
                 storage.ClearCaptures();
@@ -515,7 +539,8 @@ internal sealed class AgentContext : ApplicationContext
         }
         try
         {
-            if (ScreenRecorder.TryCapture(Guid.NewGuid(), DateTime.UtcNow, account) is not { } capture)
+            if (ScreenRecorder.TryCapture(Guid.NewGuid(), DateTime.UtcNow, account,
+                policy.ScreenJpegQuality, policy.ScreenMaxSide) is not { } capture)
             {
                 screenStatus = "screen-capture-unavailable";
                 return;

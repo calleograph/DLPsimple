@@ -8,11 +8,11 @@ namespace DLPsimple.Client;
 [SupportedOSPlatform("windows")]
 internal static class ScreenRecorder
 {
-    private const int MaxLongSide = 2560;
-    private const long JpegQuality = 70;
-
-    public static ScreenCapture? TryCapture(Guid id, DateTime occurredAt, string account)
+    public static ScreenCapture? TryCapture(Guid id, DateTime occurredAt, string account,
+        int quality = 55, int maxLongSide = 1280)
     {
+        quality = Math.Clamp(quality, 40, 85);
+        maxLongSide = Math.Clamp(maxLongSide, 800, 2560);
         var bounds = Screen.AllScreens.Aggregate(Rectangle.Empty,
             (total, screen) => Rectangle.Union(total, screen.Bounds));
         if (bounds.Width is <= 0 or > 8192 || bounds.Height is <= 0 or > 8192 ||
@@ -26,7 +26,7 @@ internal static class ScreenRecorder
             {
                 graphics.CopyFromScreen(bounds.X, bounds.Y, 0, 0, source.Size);
             }
-            var scale = Math.Min(1.0, (double)MaxLongSide / Math.Max(bounds.Width, bounds.Height));
+            var scale = Math.Min(1.0, (double)maxLongSide / Math.Max(bounds.Width, bounds.Height));
             using var image = scale >= 1.0 ? new Bitmap(source) :
                 new Bitmap(source, (int)Math.Round(bounds.Width * scale), (int)Math.Round(bounds.Height * scale));
             if (scale < 1.0)
@@ -37,7 +37,7 @@ internal static class ScreenRecorder
             }
             var codec = ImageCodecInfo.GetImageEncoders().Single(item => item.MimeType == "image/jpeg");
             using var parameters = new EncoderParameters(1);
-            parameters.Param[0] = new EncoderParameter(Encoder.Quality, JpegQuality);
+            parameters.Param[0] = new EncoderParameter(Encoder.Quality, (long)quality);
             using var buffer = new MemoryStream();
             image.Save(buffer, codec, parameters);
             return new ScreenCapture(id, occurredAt, account, buffer.ToArray());

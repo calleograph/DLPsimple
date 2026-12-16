@@ -51,6 +51,9 @@ internal static class Configuration
         if (document.Settings is null || document.Policies is not { Length: >= 1 and <= 100 } ||
             document.Settings.RetentionDays is < 1 or > 3650 || document.Policies.Any(x => x is null))
             throw new RequestError("Документ не содержит необходимых настроек.");
+        var screenshotRetention = document.Settings.ScreenshotRetentionDays ?? document.Settings.RetentionDays;
+        if (screenshotRetention is < 1 or > 3650)
+            throw new RequestError("Архив содержит недопустимый срок хранения снимков экрана.");
         var organization = Store.Require(document.Settings.Organization, "Организация", 120);
         var timezone = Store.Require(document.Settings.Timezone, "Часовой пояс", 100);
         try { _ = TimeZoneInfo.FindSystemTimeZoneById(timezone); }
@@ -64,8 +67,8 @@ internal static class Configuration
         await using var tx = await db.BeginTransactionAsync();
         await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185742)");
         await Store.Execute(db, """
-            UPDATE settings SET organization=$1,timezone=$2,retention_days=$3 WHERE singleton
-            """, organization, timezone, document.Settings.RetentionDays);
+            UPDATE settings SET organization=$1,timezone=$2,retention_days=$3,screenshot_retention_days=$4 WHERE singleton
+            """, organization, timezone, document.Settings.RetentionDays, screenshotRetention);
         foreach (var policy in clauses)
             _ = await Administration.InsertPolicy(db, policy, actor);
         await Store.Audit(db, actor, "import_configuration", "settings_and_policies");

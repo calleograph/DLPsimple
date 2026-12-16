@@ -5,7 +5,7 @@
   #define InstallerDir "..\artifacts\installer"
 #endif
 #ifndef AppBuildVersion
-  #define AppBuildVersion "0.10.2"
+  #define AppBuildVersion "0.11.0"
 #endif
 
 [Setup]
@@ -35,10 +35,17 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\..\scripts\windows\AutoUpdateClient.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "client.example.json"; DestDir: "{commonappdata}\DLPsimple"; DestName: "client.json"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Dirs]
 Name: "{commonappdata}\DLPsimple\shared"; Permissions: users-modify; Flags: uninsneveruninstall
+
+[Run]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\AutoUpdateClient.ps1"" -Install"; StatusMsg: "Регистрация задачи автообновления DLPsimple..."; Flags: runhidden waituntilterminated
+
+[UninstallRun]
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""DLPsimple Auto Update"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutoUpdateTask"
 
 [Registry]
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DLPsimple"; ValueData: """{app}\DLPsimple.Client.exe"""; Flags: uninsdeletevalue

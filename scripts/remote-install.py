@@ -99,6 +99,8 @@ def load_payload(path):
         domain, user = username.split("\\", 1)
     else:
         domain, user = "", username
+    if domain == ".":
+        domain = ""
     if not user:
         raise SystemExit(fail("Некорректная учётная запись установки."))
     origin = origin.rstrip("/")

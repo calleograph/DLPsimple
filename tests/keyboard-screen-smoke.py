@@ -26,7 +26,9 @@ def smoke(config, scratch):
                                                     code=test.code(owner["totpSecret"])))
     call("POST", "/policies", actor="owner", data=dict(enabled=True,
         categories=["keyboard", "screen", "browser", "screen-events"],
-        applications=[], description="Managed corporate workstations"))
+        applications=[], description="Managed corporate workstations",
+        screenIntervalSeconds=120, screenEventDelaySeconds=15,
+        screenJpegQuality=55, screenMaxSide=1280))
     call("POST", "/rules", actor="owner", data=dict(label="Synthetic typed marker", field="keyboardText",
         mode="contains", pattern="Synthetic approved phrase", category="keyboard", severity="high", effect="detect"))
     call("POST", "/rules", actor="owner", status=400, data=dict(label="Invalid trigger rule", field="pageUrl",
@@ -35,6 +37,9 @@ def smoke(config, scratch):
     workstation = call("POST", "/enroll", data=dict(token=token, hostname="keyboard-workstation",
                                                    os="Windows test", version="0.6.0"))
     key = workstation["deviceToken"]
+    delivered = call("GET", "/device/policy", key=key)
+    assert (delivered["screenIntervalSeconds"], delivered["screenEventDelaySeconds"],
+            delivered["screenJpegQuality"], delivered["screenMaxSide"]) == (120, 15, 55, 1280)
 
     def event(category, source, action, result="observed", context=None):
         return dict(id=str(uuid.uuid4()), occurredAt=dt.datetime.now(dt.timezone.utc).isoformat(),
@@ -117,16 +122,53 @@ def smoke(config, scratch):
     assert tab_row["context"]["pageUrl"] == tab_url
     assert tab_row["context"]["sha256"] == hashlib.sha256(jpeg).hexdigest()
 
+    trigger_shots = []
     for trigger in ("screen-events", "screen-continuous"):
         call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=[trigger], applications=[],
             description="Screen trigger " + trigger))
-        call("POST", "/device/screenshots/" + str(uuid.uuid4()), key=key, status=204,
+        shot_id = str(uuid.uuid4())
+        call("POST", "/device/screenshots/" + shot_id, key=key, status=204,
              headers={"Content-Type": "image/jpeg", "X-DLP-Account": ACCOUNT}, raw=jpeg)
+        trigger_shots.append(shot_id)
+
+    screenshots_path = "/fleet/devices/" + workstation["deviceId"] + "/screenshots"
+    call("GET", screenshots_path, actor="reader", status=403)
+    listing = call("GET", screenshots_path + "?page=1&size=50", actor="owner")
+    assert listing["total"] >= 3 and listing["inCases"] == 1 and listing["retentionDays"] == 14
+    assert listing["totalBytes"] == sum(item["size"] for item in listing["items"])
+    assert any(item["id"] == str(screenshot_id) and item["inCase"] for item in listing["items"])
+    call("DELETE", screenshots_path + "/" + str(screenshot_id), actor="owner", status=409)
+    deleted = call("DELETE", screenshots_path + "/" + trigger_shots[0], actor="owner")
+    assert deleted == {"deleted": 1, "bytes": len(jpeg), "kept": 0}
+    call("GET", screenshots_path + "/" + trigger_shots[0], actor="owner", status=404)
+    call("POST", screenshots_path + "/delete", actor="reader", status=403, data={"all": True})
+    call("POST", screenshots_path + "/delete", actor="owner", status=400, data={"all": True, "ids": [trigger_shots[1]]})
+    call("POST", screenshots_path + "/delete", actor="owner", status=400,
+         data={"before": "2999-01-01T00:00:00Z"})
+    cleaned = call("POST", screenshots_path + "/delete", actor="owner", data={"all": True})
+    assert cleaned["deleted"] == 1 and cleaned["kept"] == 1 and cleaned["bytes"] == len(jpeg)
+    remaining = call("GET", screenshots_path, actor="owner")
+    assert remaining["total"] == 1 and remaining["inCases"] == 1 and remaining["items"][0]["id"] == str(screenshot_id)
+    assert call("GET", linked, actor="owner", binary=True) == jpeg
+    call("DELETE", "/fleet/devices/" + workstation["deviceId"], actor="reader", status=403)
 
     call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["keyboard"], applications=[],
         description="Screen capture stopped"))
     call("POST", "/device/screenshots/" + str(uuid.uuid4()), key=key, status=403,
          headers={"Content-Type": "image/jpeg", "X-DLP-Account": ACCOUNT}, raw=jpeg)
+
+    extra_token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5})["token"]
+    extra = call("POST", "/enroll", data=dict(token=extra_token, hostname="removable-workstation",
+                                               os="Windows test", version="0.11.0"))
+    extra_shot = str(uuid.uuid4())
+    call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["screen"], applications=[],
+        description="Temporary screen policy"))
+    call("POST", "/device/screenshots/" + extra_shot, key=extra["deviceToken"], status=204,
+         headers={"Content-Type": "image/jpeg", "X-DLP-Account": ACCOUNT}, raw=jpeg)
+    call("DELETE", "/fleet/devices/" + workstation["deviceId"], actor="owner", status=409)
+    call("DELETE", "/fleet/devices/" + extra["deviceId"], actor="owner", status=204)
+    call("GET", "/fleet/devices/" + extra["deviceId"], actor="owner", status=404)
+    call("GET", "/fleet/devices/" + extra["deviceId"] + "/screenshots/" + extra_shot, actor="owner", status=404)
     print(json.dumps({"keyboardEventId": keyboard_row["id"], "screenshotEventId": screen_row["id"],
                       "browserDeviceId": browser["deviceId"]}))
 
