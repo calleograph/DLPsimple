@@ -273,7 +273,7 @@ export async function events(main, { key, session }) {
     return values;
   }
   const quickInput = h('input', { type: 'search', name: 'quickQ', maxlength: 120,
-    placeholder: 'Поиск по действию или результату', 'aria-label': 'Поиск по действию или результату',
+    placeholder: 'Действие или результат', 'aria-label': 'Поиск по действию или результату',
     value: params.get('q') || '' });
   const controls = form([h('div', { class: 'filter-grid' },
     field('Источник', 'origin', { choices: { '': 'Все источники', ...eventOrigins }, value: params.get('origin') }),
