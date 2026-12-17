@@ -51,11 +51,22 @@ export async function openAddToCaseDialog({ event, onAdded } = {}) {
   const hours = 86_400_000;
   const from = new Date(center.valueOf() - hours).toISOString();
   const to = new Date(center.valueOf() + hours).toISOString();
+  const actionLabel = String(event.actionLabel || event.action || 'Событие').trim();
+  const eventHost = event.eventHostname || event.hostname || '';
+  const eventAccount = event.account || event.configuredAccount || '';
+  const defaultTitle = `Проверка: ${actionLabel}${eventHost ? ` · ${eventHost}` : ''}`.slice(0, 180);
+  const defaultBasis = [
+    `Событие «${actionLabel}»`,
+    eventHost ? `на компьютере ${eventHost}` : null,
+    eventAccount ? `учётная запись ${eventAccount}` : null,
+    `время ${center.toLocaleString('ru-RU')}`,
+    `идентификатор ${event.id}`,
+  ].filter(Boolean).join(', ').slice(0, 2000);
   const create = form([
-    field('Название дела', 'title', { required: true, maxlength: 180, placeholder: 'Например, Проверка действия на рабочей станции' }),
+    field('Название дела', 'title', { required: true, maxlength: 180, value: defaultTitle, placeholder: 'Например, Проверка действия на рабочей станции' }),
     field('Описание', 'description', { type: 'textarea', rows: 3 }),
-    field('Основание расследования', 'basis', { required: true, type: 'textarea', rows: 2,
-      hint: 'Кратко укажите, что стало поводом: событие, снимок экрана, команда или сообщение.' }),
+    field('Основание расследования', 'basis', { required: true, type: 'textarea', rows: 2, value: defaultBasis,
+      hint: 'Уже заполнено по событию — при необходимости уточните.' }),
     field('Критичность', 'severity', { choices: severityNames, value: 'medium' }),
   ], 'Создать дело и добавить событие', async (values) => {
     const created = await api('/cases', { method: 'POST', body: {

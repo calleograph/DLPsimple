@@ -64,6 +64,7 @@ internal static class Administration
                 'online',(SELECT count(*) FROM devices WHERE NOT revoked AND (source_kind='windows' OR last_seen>registered_at) AND last_seen > now()-interval '3 minutes'),
                 'events',CASE WHEN $2 THEN (SELECT count(*) FROM events WHERE received_at>now()-interval '24 hours') ELSE NULL END,
                 'cases',CASE WHEN $2 THEN (SELECT count(*) FROM case_members WHERE user_id=$1) ELSE NULL END,
+                'incidents',CASE WHEN $2 THEN (SELECT count(*) FROM incidents WHERE status<>'resolved') ELSE NULL END,
                 'setup',CASE WHEN $5 THEN jsonb_build_object(
                     'address', (SELECT public_origin<>'' FROM settings WHERE singleton),
                     'directory', (SELECT jsonb_build_object('total',count(*),'ok',count(*) FILTER(WHERE status='ok'),

@@ -4,6 +4,7 @@ import { categoryName, commonCategories, deviceGroupForm } from './pages.js';
 import { directoryCaField, directoryProfile } from './directory-profile.js';
 import { browserBindingEditor } from './browser-binding.js';
 import { incidentDelivery } from './integration-actions.js';
+import { openAddToCaseDialog } from './case-link.js';
 
 const sourceTypes = { browser: 'Браузер', wef: 'Windows Event Forwarding', directory: 'Каталог',
   corporate: 'Корпоративная система', security: 'Система информационной безопасности', exchange: 'Exchange Server',
@@ -159,15 +160,35 @@ export async function incidents(main, { refresh }) {
   const [items, connectors] = await Promise.all([
     api(eventId ? `/incidents?eventId=${id(eventId)}` : '/incidents').then(list), api('/integration-actions').then(list),
   ]);
-  const rows = items.map((item) => [date(item.createdAt), h('div', { class: 'cell-stack' }, h('strong', {}, val(item.label)), h('small', {}, val(item.action))),
-    severityPill(item.severity), pill(statuses[item.status] || val(item.status), item.status === 'resolved' ? 'good' : 'info'),
-    disclosure('Открыть', [listDetails([['Событие', mono(item.eventId)], ['Устройство', mono(item.deviceId)]]),
-      link('Хронология устройства', `#events?deviceId=${id(item.deviceId)}`, { tone: 'quiet', symbol: 'arrow' }),
-      incidentDelivery(item, connectors),
-      form([field('Статус', 'status', { choices: statuses, value: item.status })], 'Сохранить статус', async (values) => {
-        await api(`/incidents/${id(item.id)}/status`, { method: 'POST', body: Object.fromEntries(values) });
-        await refresh();
-      })])]);
+  const setStatus = async (item, status, message) => {
+    try {
+      await api(`/incidents/${id(item.id)}/status`, { method: 'POST', body: { status } });
+      await refresh();
+    } catch (error) { message.replaceChildren(errorMessage(error)); }
+  };
+  const rows = items.map((item) => {
+    const message = h('div', { role: 'status' });
+    const quick = h('div', { class: 'actions' },
+      item.status === 'new' && button('Взять в работу', { onclick: () => void setStatus(item, 'review', message) }),
+      item.status !== 'resolved' && button('Решён', { onclick: () => void setStatus(item, 'resolved', message) }),
+      item.status !== 'new' && button('Открыть заново', { tone: 'quiet', onclick: () => void setStatus(item, 'new', message) }));
+    return [date(item.createdAt), h('div', { class: 'cell-stack' }, h('strong', {}, val(item.label)), h('small', {}, val(item.action))),
+      severityPill(item.severity), pill(statuses[item.status] || val(item.status), item.status === 'resolved' ? 'good' : 'info'),
+      disclosure('Открыть', [
+        h('div', { class: 'actions' },
+          button('В дело', { tone: 'primary', symbol: 'plus', onclick: () => openAddToCaseDialog({
+            event: { id: item.eventId, occurredAt: item.occurredAt || item.createdAt, action: item.action,
+              actionLabel: item.label, category: 'Инцидент' },
+          }) }),
+          link('Хронология устройства', `#events?deviceId=${id(item.deviceId)}`, { tone: 'quiet', symbol: 'arrow' })),
+        h('div', { class: 'incident-quick' }, h('small', {}, 'Изменить статус в один клик:'), quick), message,
+        listDetails([['Событие', mono(item.eventId)], ['Устройство', mono(item.deviceId)]]),
+        incidentDelivery(item, connectors),
+        form([field('Статус', 'status', { choices: statuses, value: item.status })], 'Сохранить статус', async (values) => {
+          await api(`/incidents/${id(item.id)}/status`, { method: 'POST', body: { status: values.get('status') } });
+          await refresh();
+        })])];
+  });
   main.replaceChildren(title('Инциденты', eventId ? 'Срабатывания правил на выбранном событии.' : 'Срабатывания правил на поступивших событиях.',
     eventId ? link('Все инциденты', '#incidents', { tone: 'quiet' }) : button('Обновить', { symbol: 'refresh', onclick: refresh })),
     panel('Срабатывания', table('Инциденты', ['Создан', 'Правило и событие', 'Критичность', 'Статус', 'Управление'], rows, 'Срабатываний правил пока нет.')));

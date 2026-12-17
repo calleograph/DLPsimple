@@ -97,7 +97,7 @@ function openEventDetail(event, options) {
 const eventDescription = (event, options) => disclosure('Сведения о событии', eventDetail(event, options));
 
 export function eventsTable(items, options) {
-  return table('События', ['Время', 'Действие', 'Компьютер и доставка', 'Учётная запись', 'Источник', 'Контекст'], items.map((item) => [
+  const view = table('События', ['Время', 'Действие', 'Компьютер и доставка', 'Учётная запись', 'Источник', 'Контекст'], items.map((item) => [
     h('time', { datetime: item.occurredAt, class: 'tabular' }, date(item.occurredAt)),
     h('div', { class: 'cell-stack' }, h('strong', {}, val(item.actionLabel || item.action)),
       h('small', {}, [categoryName(item.category), item.resultLabel || item.result].filter(Boolean).join(' · '))),
@@ -108,6 +108,23 @@ export function eventsTable(items, options) {
     eventOrigins[item.origin] || val(item.source),
     button('Подробнее', { tone: 'quiet', onclick: () => openEventDetail(item, options) }),
   ]), 'События ещё не поступили или отсутствуют в выбранном диапазоне.', { stacked: true });
+  view.querySelectorAll('tbody tr').forEach((row, index) => {
+    const item = items[index];
+    if (!item) return;
+    row.classList.add('event-row-clickable');
+    row.tabIndex = 0;
+    row.addEventListener('click', event => {
+      if (event.target.closest('button,a,details,summary,input,select,textarea')) return;
+      openEventDetail(item, options);
+    });
+    row.addEventListener('keydown', event => {
+      if ((event.key === 'Enter' || event.key === ' ') && event.target === row) {
+        event.preventDefault();
+        openEventDetail(item, options);
+      }
+    });
+  });
+  return view;
 }
 
 function setupChecklist(setup) {
@@ -138,23 +155,31 @@ function setupChecklist(setup) {
 export async function overview(main, { session, canInvestigate, canManage, refresh }) {
   const [data, recent] = await Promise.all([api('/overview'), canInvestigate ? api('/events?limit=7').then(list).catch(() => null) : []]);
   const statistics = [
-    ['Устройства и источники', data.devices, 'devices', 'Активные регистрации'],
-    ['На связи', data.online, 'diagnostics', 'По последнему сигналу'],
-    ['События', data.events, 'events', 'Принято за 24 часа'],
-    ['Расследования', data.cases, 'cases', 'Дела с вашим участием'],
+    ['Устройства и источники', data.devices, 'devices', 'Активные регистрации', canManage ? '#devices' : null],
+    ['На связи', data.online, 'diagnostics', 'По последнему сигналу', canManage ? '#diagnostics' : null],
+    ['События', data.events, 'events', 'Принято за 24 часа', canInvestigate ? '#events' : null],
+    ['Расследования', data.cases, 'cases', 'Дела с вашим участием', canInvestigate ? '#cases' : null],
+    ...(canInvestigate ? [['Открытые инциденты', data.incidents, 'incidents', 'Новые и на рассмотрении', '#incidents']] : []),
   ].filter(([, amount]) => amount !== null && amount !== undefined);
   const metrics = h('dl', { class: `metrics overview-metrics${statistics.length === 2 ? ' metrics-two' : ''}` },
-    statistics.map(([label, amount, symbol, note]) => h('div', { class: 'metric' },
-      h('dt', {}, icon(symbol, 18), label), h('dd', {}, number(amount), h('small', {}, note)))));
+    statistics.map(([label, amount, symbol, note, href]) => {
+      const content = [h('dt', {}, icon(symbol, 18), label), h('dd', {}, number(amount), h('small', {}, note))];
+      return href ? h('a', { class: 'metric', href, title: 'Открыть раздел' }, ...content) : h('div', { class: 'metric' }, ...content);
+    }));
   const links = canManage ? [
+    ['Установка агента', '#remote-install', 'Пакет, утилита и установка на ПК', 'releases'],
     ['Устройства', '#devices', 'Связь, группы и регистрация', 'devices'],
+    ...(canInvestigate ? [
+      ['Хронология', '#events', 'Поиск и просмотр событий', 'events'],
+      ['Инциденты', '#incidents', 'Срабатывания правил', 'incidents'],
+      ['Расследования', '#cases', 'Дела, материалы и отчёты', 'cases'],
+    ] : []),
+    ['Центр отчётов', '#summary', 'Сводки и динамика за период', 'summary'],
     ['Политики', '#policies', 'Правила сбора и контроль ИИ', 'policies'],
-    ['Пакеты Windows', '#releases', 'EXE, MSI и версии клиентов', 'releases'],
-    ['Удалённая установка', '#remote-install', 'Задания на компьютеры', 'releases'],
-    ['Диагностика', '#diagnostics', 'Сервер, хранилище и помощник', 'diagnostics'],
     ['Обслуживание', '#operations', 'Обновления, копии и журнал', 'operations'],
   ] : [
     ['Хронология', '#events', 'Просмотр и поиск событий', 'events'],
+    ['Инциденты', '#incidents', 'Срабатывания правил', 'incidents'],
     ['Расследования', '#cases', 'Материалы и отчёты по делам', 'cases'],
     ['Центр отчётов', '#summary', 'Сводки и динамика за период', 'summary'],
   ];
@@ -183,6 +208,8 @@ export async function overview(main, { session, canInvestigate, canManage, refre
   const address = h('small', {}, 'Сверяем адрес входа…');
   const directory = h('small', {}, 'Проверяем состояние подключения…');
   const checks = [
+    ...(data.setup && data.setup.stations.total === 0
+      ? [['Установить первого агента', '#remote-install', 'Пакет и утилита — без ключей и входа в сервер']] : []),
     ['Адрес и сертификат', '#settings', address],
     ['Active Directory · LDAPS', '#integrations?kind=ldaps', directory],
     ...(session.role === 'owner' ? [
@@ -245,27 +272,49 @@ export async function events(main, { key, session }) {
     }
     return values;
   }
+  const quickInput = h('input', { type: 'search', name: 'quickQ', maxlength: 120,
+    placeholder: 'Поиск по действию или результату', 'aria-label': 'Поиск по действию или результату',
+    value: params.get('q') || '' });
   const controls = form([h('div', { class: 'filter-grid' },
-    field('Текст события', 'q', { type: 'search', placeholder: 'Действие или результат', value: params.get('q'), maxlength: 120 }),
     field('Источник', 'origin', { choices: { '': 'Все источники', ...eventOrigins }, value: params.get('origin') }),
     field('Категория', 'category', { choices: { '': 'Все категории', ...commonCategories }, value: key || params.get('category') }),
     caseId && field('Связанный материал', 'material', { choices: { '': 'Все события', png: 'Изображения PNG', pdf: 'Документы PDF', text: 'Текст TXT' }, value: params.get('material') })),
   h('fieldset', { class: 'event-period' }, h('legend', {}, `Период · ${zone}`), h('div', { class: 'filter-grid' },
     field('Начало', 'from', { type: 'datetime-local', value: localValue('from') }),
     field('Окончание', 'to', { type: 'datetime-local', value: localValue('to') })))],
-  'Применить фильтры', async data => loadEvents(formFilters(data), true), { compact: true });
+  'Применить фильтры', async data => loadEvents({ ...formFilters(data), q: quickInput.value.trim() }, true), { compact: true });
   controls.addEventListener('input', ({ target }) => {
     if (dateFields.includes(target.name) && target.value !== localValue(target.name)) editedDates.add(target.name);
   });
   controls.querySelector('.form-actions').append(button('Сбросить фильтры', { tone: 'quiet', onclick: async () => {
     for (const control of controls.elements) {
-      if (['q', 'category', 'origin', 'material'].includes(control.name)) control.value = '';
+      if (['category', 'origin', 'material'].includes(control.name)) control.value = '';
       if (dateFields.includes(control.name)) control.value = caseId ? localValue(control.name) : '';
     }
+    quickInput.value = '';
     editedDates.clear();
-    try { await loadEvents(formFilters(new FormData(controls)), true); }
+    try { await loadEvents({ ...formFilters(new FormData(controls)), q: '' }, true); }
     catch (error) { progress.replaceChildren(errorMessage(error)); }
   } }));
+  const applyQuick = async () => {
+    try { await loadEvents({ ...formFilters(new FormData(controls)), q: quickInput.value.trim() }, true); }
+    catch (error) { progress.replaceChildren(errorMessage(error)); }
+  };
+  const quickForm = h('form', { class: 'events-quick', role: 'search', onsubmit: event => { event.preventDefault(); void applyQuick(); } },
+    quickInput, button('Найти', { type: 'submit', tone: 'primary', symbol: 'search' }));
+  const presetButtons = [['За сутки', 1], ['7 дней', 7], ['30 дней', 30]].map(([label, days]) => button(label, {
+    tone: 'quiet', onclick: async () => {
+      const end = new Date();
+      const start = new Date(end.valueOf() - (days - 1) * 86_400_000);
+      controls.elements.namedItem('from').value = inputTime(start);
+      controls.elements.namedItem('to').value = inputTime(end);
+      editedDates.add('from'); editedDates.add('to');
+      try { await loadEvents({ ...formFilters(new FormData(controls)), q: quickInput.value.trim(), from: start.toISOString(), to: end.toISOString() }, true); }
+      catch (error) { progress.replaceChildren(errorMessage(error)); }
+    },
+  }));
+  const quickBar = h('section', { class: 'surface events-quick-bar', 'aria-label': 'Быстрый поиск по хронологии' },
+    quickForm, h('div', { class: 'actions events-presets', role: 'group', 'aria-label': 'Быстрый период' }, ...presetButtons));
   const activity = h('div', { class: 'activity-table' });
   const activityPanel = disclosure('Активность по дням', activity);
   activityPanel.addEventListener('toggle', async () => {
@@ -290,7 +339,7 @@ export async function events(main, { key, session }) {
     extra.length > 0 && disclosure('Сведения об объекте', extra));
   const eventsPanel = panel('События', [progress, rendered], count);
   eventsPanel.querySelector('.panel-header').insertBefore(modes, count);
-  main.replaceChildren(...[head, scope, subjectPanel, tools, eventsPanel, activityPanel].filter(Boolean));
+  main.replaceChildren(...[head, scope, subjectPanel, quickBar, tools, eventsPanel, activityPanel].filter(Boolean));
 
   function updateFilters(values, start, end) {
     const labels = ['origin', 'category', 'material'].map(name => {
@@ -403,7 +452,7 @@ export async function events(main, { key, session }) {
     } catch (error) {
       if (savedGeneration === generation) progress.replaceChildren(errorMessage(error),
         button('Открыть срез сначала', { tone: 'quiet', onclick: async () => {
-          try { await loadEvents(Object.fromEntries(new FormData(controls))); }
+          try { await loadEvents({ ...Object.fromEntries(new FormData(controls)), q: quickInput.value.trim() }); }
           catch (failure) { progress.replaceChildren(errorMessage(failure)); }
         } }));
     } finally {
@@ -471,6 +520,7 @@ export async function events(main, { key, session }) {
     } catch (error) { if (snapshot === state) activity.replaceChildren(errorMessage(error)); }
   }
   const initial = Object.fromEntries(new FormData(controls));
+  initial.q = quickInput.value.trim();
   initial.from = localValue('from') ? params.get('from') : '';
   initial.to = localValue('to') ? params.get('to') : '';
   await loadEvents(initial);
@@ -660,12 +710,7 @@ export async function policies(main, { refresh }) {
   const contentControl = h('fieldset', { class: 'checkbox-set' }, h('legend', {}, 'Поля корпоративного источника'),
     Object.entries({ messageText: 'Текст сообщения', searchQuery: 'Поисковый запрос', commandText: 'Текст команды' }).map(([key, text]) =>
       h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'content', value: key, checked: list(current.contentFields).includes(key) }), text)));
-  const edit = form([field('Группа назначения', 'group', { value: scope, maxlength: 80,
-    hint: 'Пустое поле обновит общую политику. Группа без собственной версии наследует политику ближайшей родительской группы, затем общую.' }),
-    h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'enabled', checked: current.enabled }), 'Сбор разрешён'),
-    categoriesControl,
-    field('Разрешённые приложения', 'applications', { type: 'textarea', rows: 3, value: list(current.applications).join('\n'),
-      hint: 'Одно имя исполняемого файла на строку; * разрешает все приложения.' }),
+  const advancedPolicy = disclosure('Дополнительные параметры: окна, файлы, печать, снимки, ИИ и контакты', [
     field('Разрешённые заголовки окон', 'windowTitles', { type: 'textarea', rows: 3, value: list(current.windowTitles).join('\n'),
       hint: 'Точные пары на отдельных строках в формате имя.exe|Заголовок. Включайте только заранее известные заголовки без персональных данных.' }),
     field('Каталоги файлового аудита Windows', 'fileScopes', { type: 'textarea', rows: 3, value: list(current.fileScopes).join('\n'),
@@ -687,8 +732,16 @@ export async function policies(main, { refresh }) {
       checked: current.aiControl?.detectSecrets === true }), 'Проверять буфер обмена на форматы секретов при фокусе ИИ-клиента'),
     h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'aiCaptureOnFocus',
       checked: current.aiControl?.captureOnFocus === true }), 'Снимать экран при переходе в ИИ-клиент (нужна категория снимков экрана)'),
-    field('Контакт администратора', 'contact', { value: current.contact || '' }),
     contentControl,
+  ]);
+  const edit = form([field('Группа назначения', 'group', { value: scope, maxlength: 80,
+    hint: 'Пустое поле обновит общую политику. Группа без собственной версии наследует политику ближайшей родительской группы, затем общую.' }),
+    h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'enabled', checked: current.enabled }), 'Сбор разрешён'),
+    categoriesControl,
+    field('Разрешённые приложения', 'applications', { type: 'textarea', rows: 3, value: list(current.applications).join('\n'),
+      hint: 'Одно имя исполняемого файла на строку; * разрешает все приложения.' }),
+    advancedPolicy,
+    field('Контакт администратора', 'contact', { value: current.contact || '' }),
     field('Описание', 'description', { type: 'textarea', value: current.description || '', required: true, rows: 3, maxlength: 360 })], 'Опубликовать политику', async (data) => {
       const group = data.get('group').trim();
       await api('/policies', { method: 'POST', body: { enabled: data.has('enabled'), categories: data.getAll('category'),
@@ -823,14 +876,21 @@ export async function audits(main, { refresh }) {
     disable_user: 'Отключение учётной записи', update_user: 'Изменение полномочий', create_case: 'Создание расследования', view_case: 'Просмотр расследования',
     update_case: 'Изменение расследования', export_case: 'Экспорт расследования', add_case_member: 'Выдача доступа к делу',
     remove_case_member: 'Отзыв доступа к делу', create_case_comment: 'Запись по делу', link_event: 'Привязка события',
-    upload_material: 'Загрузка материала', view_material: 'Просмотр материала', download_client: 'Загрузка пакета клиента',
+    upload_material: 'Загрузка материала', view_material: 'Просмотр материала', view_screenshot: 'Просмотр снимка экрана',
+    download_client: 'Скачивание пакета клиента', create_agent_package: 'Формирование пакета агента',
+    download_client_kit: 'Скачивание пакета агента', download_client_update: 'Автоматическое обновление клиента',
     create_audit_source: 'Создание источника аудита', revoke_device: 'Отзыв устройства или источника', enroll: 'Регистрация устройства',
     issue_enrollment: 'Выпуск ключа регистрации', assign_device_group: 'Изменение группы устройства',
     create_content_rule: 'Создание правила', disable_content_rule: 'Отключение правила',
     view_timeline: 'Просмотр хронологии', view_activity: 'Просмотр активности', view_audit: 'Просмотр аудита',
+    view_directory_snapshot: 'Просмотр снимка каталога', view_related_investigations: 'Просмотр связанных расследований',
+    view_source_coverage: 'Просмотр покрытия источников', view_workstation_inventory: 'Просмотр инвентаря компьютера',
     view_incidents: 'Просмотр инцидентов', update_incident: 'Изменение инцидента', update_settings: 'Изменение настроек', check_origin: 'Проверка адреса сервера',
     write_policy: 'Публикация политики', rollback_policy: 'Возврат политики', retention_delete_events: 'Удаление событий по сроку хранения',
+    retention_delete_ai: 'Удаление событий контроля ИИ по сроку', retention_delete_ai_inventory: 'Удаление ИИ-инвентаря по сроку',
     queue_backup: 'Запуск резервного копирования', queue_update: 'Запуск обновления', queue_rollback: 'Запуск отката',
+    queue_import_client_package: 'Постановка импорта пакета Windows', queue_install_windows: 'Постановка установки агента',
+    queue_uninstall_windows: 'Постановка удаления агента',
     cancel_scheduled_update: 'Отмена обновления', schedule_update: 'Обновление по расписанию',
     schedule_windows_rollout: 'Назначение пакета Windows', stop_windows_rollout: 'Остановка развёртывания Windows',
     rotate_windows_deployment_key: 'Выдача ключа обновления Windows', view_software_inventory: 'Просмотр приложений Windows',
@@ -840,7 +900,6 @@ export async function audits(main, { refresh }) {
     retention_delete_screenshots: 'Удаление снимков экрана по сроку хранения',
     save_remote_install_account: 'Сохранение учётной записи удалённой установки',
     remove_remote_install_account: 'Удаление учётной записи удалённой установки',
-    download_client_update: 'Автоматическое обновление клиента',
     update_fleet_group: 'Изменение структуры групп', schedule_windows_pilot: 'Назначение пилота Windows',
     approve_windows_main: 'Подтверждение основной группы Windows',
     retention_delete_software: 'Очистка сведений о приложениях',
@@ -850,6 +909,12 @@ export async function audits(main, { refresh }) {
     assign_file_store: 'Назначение файлового хранилища', move_case_material: 'Перенос материала',
     clean_case_material_sources: 'Очистка исходных копий материалов',
     export_configuration: 'Экспорт конфигурации', import_configuration: 'Импорт конфигурации',
+    analyze_case_material: 'Анализ материала ИИ', material_analysis: 'Анализ материала',
+    authorize_app_image: 'Разрешение снимка из приложения', receive_app_image: 'Получение снимка из приложения',
+    map_directory_group: 'Сопоставление группы каталога', start_directory_sync: 'Запуск синхронизации каталога',
+    set_directory_trust: 'Настройка доверия каталога', search_directory: 'Поиск в каталоге',
+    search_timeline_subjects: 'Поиск объектов хронологии', clear_browser_binding: 'Снятие привязки браузера',
+    set_browser_binding: 'Привязка браузера к компьютеру', check_server_release: 'Проверка выпусков сервера',
   };
   const selected = query.get('action');
   const choices = { '': 'Все действия', ...names };

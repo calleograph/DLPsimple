@@ -26,23 +26,23 @@ function totals({ workload, fleet, operators }) {
     previous == null ? '—' : format(previous), previous == null ? '—' : difference(count, previous)]);
 }
 
-function kpis(result) {
+function kpis(result, canManage) {
   const values = [];
   const { workload, fleet } = result;
   if (workload) {
-    values.push(['Новые дела', sum(workload.daily, 'cases'), workload.previousCases, 'за период'],
-      ['Новые инциденты', sum(workload.daily, 'incidents'), workload.previousIncidents, 'за период'],
-      ['Открытые дела', workload.open, null, 'сейчас'],
-      ['На проверке', workload.review, null, 'сейчас'],
-      ['Критические', workload.critical, null, 'не закрыты'],
-      ['Старше 7 суток', workload.older, null, 'не закрыты']);
+    values.push(['Новые дела', sum(workload.daily, 'cases'), workload.previousCases, 'за период', '#cases'],
+      ['Новые инциденты', sum(workload.daily, 'incidents'), workload.previousIncidents, 'за период', '#incidents'],
+      ['Открытые дела', workload.open, null, 'сейчас', '#cases'],
+      ['На проверке', workload.review, null, 'сейчас', '#cases'],
+      ['Критические', workload.critical, null, 'не закрыты', '#incidents'],
+      ['Старше 7 суток', workload.older, null, 'не закрыты', '#cases']);
   }
   if (fleet) {
     const total = sum(fleet, 'total'), online = sum(fleet, 'online');
-    values.push(['Станции на связи', online, null, total ? `${format(total)} всего` : 'нет данных']);
+    values.push(['Станции на связи', online, null, total ? `${format(total)} всего` : 'нет данных', canManage ? '#devices' : null]);
   }
   if (values.length < 6 && result.operators) {
-    values.push(['Входы операторов', sum(result.operators, 'logins'), null, 'за период']);
+    values.push(['Входы операторов', sum(result.operators, 'logins'), null, 'за период', '#audit']);
   }
   return values.slice(0, 8);
 }
@@ -146,11 +146,14 @@ export async function summary(main, { session, refresh }) {
     switcher.append(tab);
   }
   show(active);
-  const cards = kpis(result).map(([label, value, previousValue, basis]) => h('article', { class: 'summary-kpi' },
-    h('span', { class: 'summary-kpi-label' }, label),
-    h('strong', { class: 'summary-kpi-value' }, format(value)),
-    h('small', {}, previousValue == null ? basis
-      : `${basis} · ранее ${format(previousValue)} · ${difference(value, previousValue)}`)));
+  const canManage = session.role === 'admin' || session.role === 'owner';
+  const cards = kpis(result, canManage).map(([label, value, previousValue, basis, href]) => {
+    const content = [h('span', { class: 'summary-kpi-label' }, label),
+      h('strong', { class: 'summary-kpi-value' }, format(value)),
+      h('small', {}, previousValue == null ? basis
+        : `${basis} · ранее ${format(previousValue)} · ${difference(value, previousValue)}`)];
+    return href ? h('a', { class: 'summary-kpi', href, title: 'Открыть раздел' }, ...content) : h('article', { class: 'summary-kpi' }, ...content);
+  });
   main.replaceChildren(
     title('Центр отчётов', 'Срез на ' + date(result.generatedAt) + ' · ' + period,
       button('Обновить', { symbol: 'refresh', onclick: refresh })),

@@ -23,6 +23,23 @@ async function downloadAgentPackage(item, feedback, trigger) {
   }
 }
 
+function installAgentPanel(item, feedback) {
+  const toolUrl = item && safeDownload(item.toolDownloadUrl);
+  return panel('Установка агента на компьютеры', h('div', { class: 'panel-body stack install-hub' },
+    h('p', { class: 'text-block' }, 'Один пакет подходит для всех компьютеров. Утилита ставит его напрямую на Windows-хосты под локальным администратором — входить в сервер и выпускать ключи не нужно.'),
+    h('ol', { class: 'install-steps' },
+      h('li', {}, h('strong', {}, 'Скачайте пакет агента.'), ' ZIP с установщиком и настройками этого сервера.'),
+      h('li', {}, h('strong', {}, 'Скачайте и запустите утилиту на рабочей станции администратора Windows.'), ' Выберите в ней скачанный пакет.'),
+      h('li', {}, h('strong', {}, 'Добавьте компьютеры и нажмите «Установить».'), ' Агент сам подключится к серверу; имя берётся из имени хоста Windows.')),
+    item ? h('div', { class: 'actions install-actions' },
+      button('1. Скачать пакет агента', { tone: 'primary', symbol: 'releases', onclick: event => downloadAgentPackage(item, feedback, event.currentTarget) }),
+      toolUrl ? link('2. Скачать утилиту установки', toolUrl, { tone: 'primary', symbol: 'releases', download: true })
+        : h('span', { class: 'subtle' }, 'Утилита появится после импорта обновлённого пакета.'),
+      link('Пакеты Windows и версии', '#releases', { tone: 'quiet', symbol: 'arrow' }))
+    : h('p', { class: 'notice' }, 'На сервере ещё нет подготовленного пакета Windows. ',
+      link('Сформировать пакет в разделе «Пакеты Windows»', '#releases'))));
+}
+
 export async function devices(main, options) {
   if (options.key) return workstation(main, { deviceId: options.key, refresh: options.refresh, canInvestigate: options.canInvestigate, canManage: options.canManage, canViewScreenshots: options.session?.role === 'owner' });
   const { refresh, canInvestigate } = options;
@@ -144,10 +161,13 @@ export async function devices(main, options) {
       changePage(next);
     },
   };
-  const directory = table('Рабочие станции', [selectPage, 'Устройство', 'Группа', 'Статус', 'Версия', 'Последний сигнал',
-    'Политика', 'В очереди', 'Управление'], rows, query.size ? 'Подходящих рабочих станций нет.' :
-    'Устройства ещё не зарегистрированы. Для подключения установите пакет Windows и выпустите ключ регистрации.',
-    { report: 'stations', columns: [1,2,3,4,5,6,7], serverSort });
+  const directory = data.total === 0 && !query.size
+    ? h('div', { class: 'panel-body stack' },
+        h('p', { class: 'empty' }, 'Рабочие станции ещё не зарегистрированы. Скачайте пакет агента и утилиту — ключи не нужны.'),
+        link('Установить первого агента', '#remote-install', { tone: 'primary', symbol: 'releases' }))
+    : table('Рабочие станции', [selectPage, 'Устройство', 'Группа', 'Статус', 'Версия', 'Последний сигнал',
+        'Политика', 'В очереди', 'Управление'], rows, query.size ? 'Подходящих рабочих станций нет.' :
+        'Устройства ещё не зарегистрированы.', { report: 'stations', columns: [1,2,3,4,5,6,7], serverSort });
   directory.querySelectorAll('tbody tr').forEach((row, index) => {
     const item = items[index];
     if (!item) return;
@@ -175,7 +195,7 @@ export async function devices(main, options) {
       const chosen = items.filter(item => !selected.size || selected.has(item.id));
       void openUpdateDialog({ devices: chosen, refresh });
     } }),
-    link('Пакеты Windows', '#releases', { tone: 'quiet', symbol: 'releases' }),
+    link('Установка агента', '#remote-install', { tone: 'quiet', symbol: 'releases' }),
     button('Обновить', { symbol: 'refresh', onclick: refresh })), feedback,
     h('datalist', { id: 'fleet-group-names' }, groups.map(value => h('option', { value }))),
     disclosure('Структура групп', [groupsEditor, table('Иерархия', ['Группа', 'Путь'],
@@ -326,8 +346,10 @@ export async function releases(main) {
     await reload();
   });
 
-  main.replaceChildren(title('Пакеты Windows', 'Версии агентов, подготовленные пакеты и развёртывание DLPsimple по группам.',
+  const latestPackage = [...packages].sort((a, b) => new Date(b.releasedAt || 0) - new Date(a.releasedAt || 0))[0] || null;
+  main.replaceChildren(title('Пакеты Windows', 'Пакет агента, версии клиентов и развёртывание DLPsimple по группам.',
     link('Устройства', '#devices', { tone: 'quiet', symbol: 'devices' }), button('Обновить задания', { symbol: 'refresh', onclick: reload })), feedback,
+    installAgentPanel(latestPackage, feedback),
     panel('Развёртывание DLPsimple', h('div', { class: 'panel-body stack' },
       h('p', { class: 'text-block' }, 'Компьютеры забирают задания через задачу Windows, установленную ИТ. Итоговая версия в таблице подтверждается сигналом агента.'),
       !groupNames.length ? h('p', { class: 'notice' }, 'Назначьте действующим устройствам именованную группу.') : [
@@ -806,11 +828,7 @@ export async function remoteInstalls(main) {
   fill(ipBody, ipForm, ipPreview);
 
   const refreshHistory = button('Обновить', { symbol: 'refresh', onclick: () => reload() });
-  main.replaceChildren(
-    title('Удалённая установка', 'Установка агента на компьютеры через задания обслуживания. Выполняйте шаги по порядку.',
-      link('Пакеты Windows', '#releases', { tone: 'quiet', symbol: 'releases' }),
-      link('Устройства', '#devices', { tone: 'quiet', symbol: 'devices' })),
-    feedback,
+  const legacySteps = disclosure('Установка через задания сервера (старый способ)', [
     h('datalist', { id: 'remote-group-names' }, groupNames.map(name => h('option', { value: name }))),
     h('div', { class: 'remote-steps' },
       panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '1'), 'Учётная запись установки'),
@@ -826,7 +844,15 @@ export async function remoteInstalls(main) {
           h('section', { class: 'remote-method' }, h('h3', {}, 'По диапазону IPv4'), ipBody))),
       panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '5'), 'Задания установки'),
         [h('div', { class: 'panel-body stack' }, jobsFeedback, history)], refreshHistory)),
-    h('p', { class: 'subtle' }, 'Установленный клиент получает задачу автообновления «DLPsimple Auto Update» и далее обновляется подписанным пакетом с сервера.'));
+    h('p', { class: 'subtle' }, 'Установленный клиент получает задачу автообновления «DLPsimple Auto Update» и далее обновляется подписанным пакетом с сервера.'),
+  ]);
+  main.replaceChildren(
+    title('Установка агента', 'Скачайте пакет и утилиту — установка на компьютеры без входа в сервер и без ключей.',
+      link('Пакеты Windows', '#releases', { tone: 'quiet', symbol: 'releases' }),
+      link('Устройства', '#devices', { tone: 'quiet', symbol: 'devices' })),
+    feedback,
+    installAgentPanel(latest, feedback),
+    legacySteps);
   draw();
 
   function targetResults(item) {

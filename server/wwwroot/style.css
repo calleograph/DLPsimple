@@ -1015,3 +1015,34 @@ tr[tabindex='0']:focus-visible { outline: 2px solid var(--focus); outline-offset
 .actions > .button { flex-shrink: 0; }
 .key-values dd .actions { align-items: flex-start; }
 .key-values dd .actions .button { white-space: normal; text-align: left; }
+
+
+/* UX audit: one-click actions and quick search */
+.overview-metrics a.metric { color: inherit; text-decoration: none; }
+.overview-metrics a.metric:hover, .overview-metrics a.metric:focus-visible { background: var(--accent-wash); }
+.summary-kpi { color: inherit; text-decoration: none; }
+a.summary-kpi:hover, a.summary-kpi:focus-visible { background: var(--accent-wash); }
+.events-quick-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px; }
+.events-quick { display: flex; flex: 1 1 320px; min-width: 0; gap: 8px; }
+.events-quick input { flex: 1 1 auto; min-width: 0; min-height: 38px; padding: 6px 9px; border: 1px solid var(--border-form); border-radius: 6px; background: var(--surface); color: var(--ink); }
+.events-quick .button { min-height: 38px; }
+.events-presets { gap: 4px; }
+.events-presets .button { min-height: 32px; padding: 3px 9px; font-size: .8rem; }
+.event-row-clickable { cursor: pointer; }
+.event-row-clickable:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.install-hub { gap: 12px; }
+.install-hub .text-block { max-width: 78ch; }
+.install-steps { margin: 0; padding-left: 20px; display: grid; gap: 6px; max-width: 86ch; line-height: 1.45; }
+.install-steps strong { font-weight: 680; }
+.install-actions { gap: 8px; }
+.install-actions .button { min-height: 40px; }
+.incident-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.panel-body .form > .disclosure { margin-top: 2px; }
+@media (max-width: 560px) {
+  .events-quick-bar { padding: 8px; }
+  .events-quick { flex-basis: 100%; }
+  .events-presets { width: 100%; }
+  .events-presets .button { flex: 1; }
+  .install-actions { display: grid; grid-template-columns: 1fr; }
+  .install-actions .button { width: 100%; }
+}

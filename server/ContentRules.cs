@@ -88,7 +88,7 @@ internal static class ContentRules
             SELECT coalesce(jsonb_agg(x ORDER BY created_at DESC),'[]')::text
             FROM (SELECT i.created_at,jsonb_build_object('id',i.id,'ruleId',i.rule_id,'label',i.rule_label,
                          'eventId',i.event_id,'severity',i.severity,'status',i.status,
-                         'createdAt',i.created_at,'deviceId',e.device_id,'action',e.action) x
+                         'createdAt',i.created_at,'occurredAt',e.occurred_at,'deviceId',e.device_id,'action',e.action) x
                   FROM incidents i JOIN events e ON e.id=i.event_id
                   WHERE ($1='00000000-0000-0000-0000-000000000000'::uuid OR i.event_id=$1)
                   ORDER BY i.created_at DESC LIMIT 300) r
