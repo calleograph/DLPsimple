@@ -466,6 +466,8 @@ def verify_observations(call, device_id, key, item, now):
     second = dict(observation, id=str(uuid.uuid4()), occurredAt=now.isoformat())
     session = dict(first, id=str(uuid.uuid4()), category="session", action="session-observed",
                    context={"activityState": "idle", "durationMs": "6000"})
+    full_segment = dict(session, id=str(uuid.uuid4()), occurredAt=now.isoformat(),
+                        context={"activityState": "active", "durationMs": "1200000"})
     invalid = dict(first, id=str(uuid.uuid4()), context=dict(first["context"], durationMs="1200001"))
     forged = dict(first, id=str(uuid.uuid4()), source="different-source")
     malformed = dict(session, id=str(uuid.uuid4()), session="0x1f")
@@ -476,15 +478,20 @@ def verify_observations(call, device_id, key, item, now):
     before = call("GET", params(endpoint, **window), actor="analyst")
     expect(not before["observations"], "legacy events do not supply estimated durations")
     collected = call("POST", "/device/events", key=key,
-                     data={"events": [first, second, session, invalid, forged, malformed, legacy, first]})
-    expect(collected == {"accepted": 4, "discarded": 3, "duplicates": 1}, "strict Windows observation projection")
+                     data={"events": [first, second, session, full_segment, invalid, forged, malformed, legacy, first]})
+    expect(collected == {"accepted": 5, "discarded": 3, "duplicates": 1},
+           "strict Windows observation projection accepts the full 20-minute segment")
     policy = call("GET", "/device/policy", key=key)
     call("POST", "/device/heartbeat", key=key, status=204,
          data={"version": "0.3.0", "policyVersion": policy["version"], "queueDepth": 0,
                "sourceStatus": {"focus": "ready", "session": "sampling-gap", "windows-administration": "access-denied"}})
     coverage = call("GET", params(endpoint, **window), actor="analyst")
-    expect({row["application"]: row["durationMs"] for row in coverage["observations"]} ==
-           {"synthetic.exe": 5000, "": 2000}, "duration clips to period and unions overlapping records")
+    expect({(row["application"], row["activityState"]): row["durationMs"] for row in coverage["observations"]} ==
+           {("synthetic.exe", "idle"): 5000, ("", "idle"): 2000, ("", "active"): 5000},
+           "duration clips to period and unions overlapping records")
+    stored = call("GET", params("/events", deviceId=device_id, category="session"), actor="analyst")
+    expect(any(row["id"] == full_segment["id"] and row["context"]["durationMs"] == "1200000" for row in stored),
+           "20-minute observation is stored in PostgreSQL")
     sources = {row["source"]: row for row in coverage["sources"]}
     expect(sources["focus"]["count"] == 3 and sources["session"]["status"] == "sampling-gap" and
            sources["windows-administration"]["status"] == "access-denied" and sources["windows-administration"]["count"] == 0,
