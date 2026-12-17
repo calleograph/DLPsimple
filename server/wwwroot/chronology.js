@@ -1,4 +1,4 @@
-import { button, h, val } from './ui.js';
+import { accountDisplay, button, h, val } from './ui.js';
 
 const DAY = 86_400_000;
 const monthLabel = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -88,7 +88,7 @@ export function timelineView(events, categoryName, description) {
       const timestamp = new Date(item.occurredAt);
       return h('li', {}, h('time', { datetime: item.occurredAt }, Number.isNaN(timestamp.valueOf()) ? '—' : localTime.format(timestamp)),
         h('div', { class: 'timeline-content' }, h('strong', {}, val(item.actionLabel || item.action)),
-          h('p', { class: 'timeline-meta' }, [categoryName(item.category), item.eventHostname, item.account, item.resultLabel || item.result]
+          h('p', { class: 'timeline-meta' }, [categoryName(item.category), item.eventHostname, accountDisplay(item), item.resultLabel || item.result]
             .filter(Boolean).join(' · ')), description(item)));
     })))));
 }

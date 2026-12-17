@@ -54,6 +54,9 @@ internal static partial class ScreenCapture
             throw new RequestError("Для снимка Windows требуется SID профиля.", 400);
         if (kind == "browser")
             account = "";
+        var accountName = "";
+        if (kind == "windows" && (await Devices.LoadAccountNames(db, device)).TryGetValue(account, out var mappedName))
+            accountName = mappedName;
         var policy = await Administration.DevicePolicy(db, registration.GetProperty("group").GetString()!, kind);
         if (!policy.GetProperty("enabled").GetBoolean() ||
             !policy.GetProperty("categories").EnumerateArray().Any(item => accepted.Contains(item.GetString())))
@@ -82,16 +85,16 @@ internal static partial class ScreenCapture
         var source = kind == "browser" ? "managed-browser" : "windows-screen";
         var action = kind == "browser" ? "tab-captured" : "screen-captured";
         if (await Store.Execute(db, """
-            INSERT INTO events(id,device_id,occurred_at,category,source,account,session,action,result,context,context_protected)
-            VALUES($1,$2,now(),'screen',$3,NULLIF($4,''),'',$5,'observed','{}',$6)
+            INSERT INTO events(id,device_id,occurred_at,category,source,account,account_name,session,action,result,context,context_protected)
+            VALUES($1,$2,now(),'screen',$3,NULLIF($4,''),$7,'',$5,'observed','{}',$6)
             ON CONFLICT(id) DO NOTHING
             """, id, device, source, account, action,
-            secrets.Protect(JsonSerializer.SerializeToUtf8Bytes(metadata), $"event:{id}")) != 1)
+            secrets.Protect(JsonSerializer.SerializeToUtf8Bytes(metadata), $"event:{id}"), accountName) != 1)
             throw new RequestError("Идентификатор события занят.", 409);
         await Store.Execute(db, """
-            INSERT INTO screenshots(id,device_id,account,sha256,size,width,height,content_protected)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8)
-            """, id, device, account, sha256, bytes.Length, width, height, secrets.Protect(bytes, $"screenshot:{id}"));
+            INSERT INTO screenshots(id,device_id,account,account_name,sha256,size,width,height,content_protected)
+            VALUES($1,$2,$3,$9,$4,$5,$6,$7,$8)
+            """, id, device, account, sha256, bytes.Length, width, height, secrets.Protect(bytes, $"screenshot:{id}"), accountName);
         await Store.Execute(db, "UPDATE devices SET last_seen=now(),last_event_received_at=now() WHERE id=$1", device);
         await tx.CommitAsync(token);
         return Results.NoContent();
@@ -111,7 +114,7 @@ internal static partial class ScreenCapture
         await Store.Audit(db, Accounts.Actor(http), "view_device_screenshots", deviceId.ToString());
         return Results.Ok(await Store.Json(db, """
             WITH filtered AS (
-              SELECT s.id,e.occurred_at,e.source,s.account,s.size,s.width,s.height,
+              SELECT s.id,e.occurred_at,e.source,s.account,s.account_name,s.size,s.width,s.height,
                 EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=s.id) AS in_case
               FROM screenshots s JOIN events e ON e.id=s.id WHERE e.device_id=$1
             ), totals AS (
@@ -123,7 +126,7 @@ internal static partial class ScreenCapture
             SELECT jsonb_build_object('total',t.total,'totalBytes',t.total_bytes,'inCases',t.in_cases,
               'page',$4,'size',$3,'retentionDays',(SELECT screenshot_retention_days FROM settings WHERE singleton),
               'items',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'occurredAt',occurred_at,'source',source,
-                'account',account,'size',size,'width',width,'height',height,'inCase',in_case)
+                'account',account,'accountName',account_name,'size',size,'width',width,'height',height,'inCase',in_case)
                 ORDER BY occurred_at DESC,id DESC) FROM entries),'[]'::jsonb))::text
             FROM totals t
             """, deviceId, (currentPage - 1) * pageSize, pageSize, currentPage));

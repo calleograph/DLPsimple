@@ -1,5 +1,6 @@
 import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, icon, inputTime,
-  id, link, list, listDetails, metadata, mfaKey, mono, panel, pill, reportControl, roleNames, safeDownload, severityNames, table, title, val } from './ui.js';
+  id, link, list, listDetails, metadata, mfaKey, mono, panel, pill, reportControl, roleNames, safeDownload, severityNames,
+  table, title, val, accountDisplay, applicationLabel, openScreenshotDialog, personLabel } from './ui.js';
 import { calendarView, dayBounds, monthStart, timelineView } from './chronology.js';
 import { subjectSearch, timelineHref } from './subject-search.js';
 import { openAddToCaseDialog } from './case-link.js';
@@ -29,6 +30,16 @@ const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журн�
 export const categoryName = (value) => policyCategories[value] || val(value);
 const number = (value) => typeof value === 'number' ? value.toLocaleString('ru-RU') : val(value);
 const bytes = (value) => Number.isFinite(value) ? `${(value / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ` : '—';
+const eventPerson = (item) => (item?.account || item?.accountName || item?.configuredAccount) ? personLabel(item) : '—';
+const durationLabel = (value) => {
+  const ms = Number(value || 0);
+  if (!Number.isFinite(ms) || ms <= 0) return '—';
+  const seconds = Math.round(ms / 100) / 10;
+  if (seconds < 60) return `${seconds.toLocaleString('ru-RU')} с`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} мин ${Math.floor(seconds % 60)} с`;
+  return `${Math.floor(minutes / 60)} ч ${minutes % 60} мин`;
+};
 const groupLabel = (group) => group || 'Общая политика';
 const defaultAiClients = ['chatgpt.exe', 'claude.exe', 'cursor.exe', 'windsurf.exe', 'codex.exe',
   'opencode.exe', 'ollama.exe', 'lm studio.exe', 'jan.exe', 'gemini.exe'];
@@ -55,12 +66,19 @@ function eventDetail(event, { caseId, forSubject, canReadScreenshots } = {}) {
     });
     return h('li', {}, image);
   });
+  const person = eventPerson(event);
+  const assigned = event.configuredAccount && event.configuredAccount !== accountDisplay(event) ? event.configuredAccount : null;
+  const userFilter = event.accountName ? { accountName: event.accountName }
+    : event.account && !/^S-1-/i.test(event.account) ? { accountName: event.account }
+    : event.account ? { account: event.account } : null;
+  const screenshotUrl = canReadScreenshots && event.context?.screenshotId && event.deviceId
+    ? apiPath(`/fleet/devices/${id(event.deviceId)}/screenshots/${id(event.context.screenshotId)}`) : null;
   return [listDetails([
-    ['Событие', mono(event.id)], ['Компьютер события', event.eventHostname],
+    ['Событие', mono(event.id)], ['Компьютер события', event.eventHostname || event.deliveryHostname],
     ['Источник доставки', event.deliveryHostname || event.hostname || mono(event.deviceId)],
     ['Произошло', date(event.occurredAt)], ['Получено сервером', date(event.receivedAt)],
-    ['Учётная запись из журнала', event.account], ['Назначенная учётная запись', event.configuredAccount],
-    ['Сессия', event.session], ['Разрешённый заголовок', event.context?.windowTitle],
+    ['Пользователь', person], ...(assigned ? [['Назначенная учётная запись', assigned]] : []),
+    ['Сеанс', event.session], ['Заголовок окна', event.context?.windowTitle],
     ['Источник', event.source], ['Действие', event.actionLabel || event.action], ['Результат', event.resultLabel || event.result],
   ]),
   event.context?.scriptText && h('section', { class: 'context' }, h('h3', {}, 'Команда или сценарий PowerShell'),
@@ -71,15 +89,18 @@ function eventDetail(event, { caseId, forSubject, canReadScreenshots } = {}) {
   forSubject && h('div', { class: 'actions' },
     event.deviceId && link(event.subjectDeviceId ? 'События компьютера' : 'События источника доставки',
       forSubject(device), { tone: 'quiet', symbol: 'devices' }),
-    event.account && link('События учётной записи', forSubject({ account: event.account }), { tone: 'quiet', symbol: 'users' }),
+    userFilter && link('События пользователя', forSubject(userFilter), { tone: 'quiet', symbol: 'users' }),
     event.configuredAccount && link('События назначенной учётной записи',
       forSubject({ configuredAccount: event.configuredAccount }), { tone: 'quiet', symbol: 'users' }),
-    event.subjectDeviceId && event.account &&
-      link('Пользователь на этом ПК', forSubject({ ...device, account: event.account }), { tone: 'quiet' })),
+    event.subjectDeviceId && userFilter &&
+      link('Пользователь на этом ПК', forSubject({ ...device, ...userFilter }), { tone: 'quiet' })),
   (materials?.length || event.moreMaterials) && h('section', { class: 'context' }, h('h3', {}, 'Материалы дела'),
     h('ul', { class: 'event-materials' }, materials), event.moreMaterials && h('a', { href: `#cases/${id(caseId)}` }, 'Открыть все материалы дела')),
-  canReadScreenshots && caseId && event.context?.screenshotId && h('div', { class: 'actions' },
-    link('Открыть снимок экрана', apiPath(`/screenshots/${id(event.context.screenshotId)}?caseId=${id(caseId)}`), { symbol: 'images' })),
+  screenshotUrl && h('div', { class: 'actions' },
+    button('Открыть снимок экрана', { symbol: 'images', onclick: () => openScreenshotDialog({
+      src: screenshotUrl, deviceName: event.eventHostname || event.deliveryHostname || event.hostname || '',
+      userName: person, occurredAt: event.occurredAt,
+    }) })),
   event.context && disclosure('Технический контекст', h('div', { class: 'context' }, metadata(event.context)))];
 }
 
@@ -97,17 +118,20 @@ function openEventDetail(event, options) {
 const eventDescription = (event, options) => disclosure('Сведения о событии', eventDetail(event, options));
 
 export function eventsTable(items, options) {
-  const view = table('События', ['Время', 'Действие', 'Компьютер и доставка', 'Учётная запись', 'Источник', 'Контекст'], items.map((item) => [
-    h('time', { datetime: item.occurredAt, class: 'tabular' }, date(item.occurredAt)),
-    h('div', { class: 'cell-stack' }, h('strong', {}, val(item.actionLabel || item.action)),
-      h('small', {}, [categoryName(item.category), item.resultLabel || item.result].filter(Boolean).join(' · '))),
-    h('div', { class: 'cell-stack' }, val(item.eventHostname),
-      item.deliveryHostname && item.deliveryHostname !== item.eventHostname && h('small', {}, item.deliveryHostname)),
-    item.configuredAccount ? h('div', { class: 'cell-stack' }, val(item.account),
-      h('small', {}, `Назначено: ${item.configuredAccount}`)) : val(item.account),
-    eventOrigins[item.origin] || val(item.source),
-    button('Подробнее', { tone: 'quiet', onclick: () => openEventDetail(item, options) }),
-  ]), 'События ещё не поступили или отсутствуют в выбранном диапазоне.', { stacked: true });
+  const view = table('События', ['Время', 'Действие', 'Компьютер и доставка', 'Пользователь', 'Источник', 'Контекст'], items.map((item) => {
+    const shown = eventPerson(item);
+    return [
+      h('time', { datetime: item.occurredAt, class: 'tabular' }, date(item.occurredAt)),
+      h('div', { class: 'cell-stack' }, h('strong', {}, val(item.actionLabel || item.action)),
+        h('small', {}, [categoryName(item.category), item.resultLabel || item.result].filter(Boolean).join(' · '))),
+      h('div', { class: 'cell-stack' }, val(item.eventHostname),
+        item.deliveryHostname && item.deliveryHostname !== item.eventHostname && h('small', {}, item.deliveryHostname)),
+      item.configuredAccount && item.configuredAccount !== accountDisplay(item)
+        ? h('div', { class: 'cell-stack' }, shown, h('small', {}, `Назначено: ${item.configuredAccount}`)) : shown,
+      eventOrigins[item.origin] || val(item.source),
+      button('Подробнее', { tone: 'quiet', onclick: () => openEventDetail(item, options) }),
+    ];
+  }), 'События ещё не поступили или отсутствуют в выбранном диапазоне.', { stacked: true });
   view.querySelectorAll('tbody tr').forEach((row, index) => {
     const item = items[index];
     if (!item) return;
@@ -241,9 +265,9 @@ export async function events(main, { key, session }) {
   const params = new URLSearchParams(location.hash.split('?')[1] || '');
   const caseId = params.get('caseId');
   const subject = { deviceId: params.get('deviceId'), subjectDeviceId: params.get('subjectDeviceId'),
-    account: params.get('account'), configuredAccount: params.get('configuredAccount') };
+    account: params.get('account'), accountName: params.get('accountName'), configuredAccount: params.get('configuredAccount') };
   const hasSubject = Object.values(subject).some(Boolean);
-  const filterKeys = ['category', 'origin', 'deviceId', 'subjectDeviceId', 'account', 'configuredAccount', 'q', 'caseId', 'material'];
+  const filterKeys = ['category', 'origin', 'deviceId', 'subjectDeviceId', 'account', 'accountName', 'configuredAccount', 'q', 'caseId', 'material'];
   const limit = 200;
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const count = h('span', { class: 'count', role: 'status' });
@@ -331,6 +355,8 @@ export async function events(main, { key, session }) {
   const coverage = !caseId && (subject.subjectDeviceId || subject.deviceId)
     ? sourceCoverage(subject.subjectDeviceId || subject.deviceId) : null;
   const related = !caseId && hasSubject ? subjectEvidence(subject) : null;
+  const userActivity = !caseId && (subject.account || subject.accountName || subject.configuredAccount)
+    ? userActivityView(subject, { canReadScreenshots: session?.role === 'owner' }) : null;
   main.classList.add('chronology-page');
   const filterLabel = h('span', {}, 'Фильтры');
   const filtersPanel = disclosure(filterLabel, controls);
@@ -339,7 +365,7 @@ export async function events(main, { key, session }) {
     extra.length > 0 && disclosure('Сведения об объекте', extra));
   const eventsPanel = panel('События', [progress, rendered], count);
   eventsPanel.querySelector('.panel-header').insertBefore(modes, count);
-  main.replaceChildren(...[head, scope, subjectPanel, quickBar, tools, eventsPanel, activityPanel].filter(Boolean));
+  main.replaceChildren(...[head, scope, userActivity?.section, subjectPanel, quickBar, tools, eventsPanel, activityPanel].filter(Boolean));
 
   function updateFilters(values, start, end) {
     const labels = ['origin', 'category', 'material'].map(name => {
@@ -381,7 +407,10 @@ export async function events(main, { key, session }) {
       ? event.subjectDeviceId === subject.subjectDeviceId : event.deviceId === subject.deviceId);
     const device = subject.subjectDeviceId ? observed?.eventHostname || subject.subjectDeviceId
       : observed?.deliveryHostname || subject.deviceId;
-    const label = [device, subject.account, subject.configuredAccount && `Назначено: ${subject.configuredAccount}`]
+    const personSubject = accountDisplay(subject) || observed && accountDisplay(observed);
+    const person = personSubject || (subject.account || subject.accountName || subject.configuredAccount) ? personSubject || 'Пользователь не определён' : '';
+    const label = [device, person,
+      subject.configuredAccount && subject.configuredAccount !== personSubject ? `Назначено: ${subject.configuredAccount}` : '']
       .filter(Boolean).join(' · ');
     const change = subjectPanel && button('Выбрать другой объект', { tone: 'quiet', onclick: () => {
       subjectPanel.hidden = !subjectPanel.hidden;
@@ -504,6 +533,7 @@ export async function events(main, { key, session }) {
       render();
       coverage?.select(state);
       related?.select(state);
+      userActivity?.select(state);
       activity.replaceChildren();
       if (activityPanel.open) await loadActivity(state);
     } finally { if (request === generation) rendered.removeAttribute('aria-busy'); }
@@ -529,7 +559,7 @@ export async function events(main, { key, session }) {
 function subjectEvidence(subject) {
   const content = h('div', { class: 'stack', 'aria-live': 'polite' });
   const section = disclosure('Компьютеры, инциденты и материалы', content);
-  section.open = Boolean(subject.account || subject.configuredAccount);
+  section.open = Boolean(subject.account || subject.accountName || subject.configuredAccount);
   let state = subject;
   section.addEventListener('toggle', () => {
     if (section.open && state && !content.hasChildNodes()) void load(state);
@@ -573,6 +603,106 @@ function subjectEvidence(subject) {
   }
 }
 
+function userActivityView(subject, { canReadScreenshots = false } = {}) {
+  const content = h('div', { class: 'panel-body stack user-activity', 'aria-live': 'polite' });
+  const section = panel('Что делал пользователь', content);
+  let state;
+  let revision = 0;
+  return { section, select(snapshot) {
+    state = snapshot;
+    content.replaceChildren(h('p', { class: 'loading', role: 'status' }, 'Загрузка активности пользователя…'));
+    void load(snapshot);
+  } };
+
+  async function load(snapshot) {
+    const request = ++revision;
+    const query = (extra) => new URLSearchParams(Object.entries({ ...subject, from: snapshot.from, to: snapshot.to, ...extra })
+      .filter(([, value]) => value));
+    try {
+      const [applications, typed, prints, screenshots] = await Promise.all([
+        api(`/events?${query({ category: 'application', limit: 1000 })}`).then(list),
+        api(`/events?${query({ category: 'keyboard', limit: 50 })}`).then(list),
+        api(`/events?${query({ category: 'print', limit: 100 })}`).then(list),
+        api(`/events?${query({ category: 'screen', limit: 24 })}`).then(list),
+      ]);
+      if (request !== revision || snapshot !== state) return;
+      const hosts = new Set();
+      const hostOf = (item) => item.eventHostname || item.deliveryHostname || item.hostname || '';
+      const rememberHost = (item) => { const value = hostOf(item); if (value) hosts.add(value); };
+      const apps = new Map();
+      for (const item of applications) {
+        const name = String(item.context?.application || item.context?.processName || '').trim();
+        if (!name) continue;
+        const key = name.toLowerCase();
+        if (!apps.has(key)) apps.set(key, { name, duration: 0, switches: 0, observations: 0, hosts: new Set(), lastAt: item.occurredAt || null });
+        const row = apps.get(key);
+        rememberHost(item);
+        if (hostOf(item)) row.hosts.add(hostOf(item));
+        if (item.action === 'foreground-observed') {
+          row.duration += Number(item.context?.durationMs || 0) || 0;
+          row.observations++;
+        }
+        if (item.action === 'foreground-entered') row.switches++;
+        if (item.occurredAt && (!row.lastAt || Date.parse(item.occurredAt) > Date.parse(row.lastAt))) row.lastAt = item.occurredAt;
+      }
+      const appRows = [...apps.values()].sort((a, b) => b.duration - a.duration || b.switches - a.switches
+        || a.name.localeCompare(b.name, 'ru'));
+      const typedItems = typed.filter(item => typeof item.context?.keyboardText === 'string' && item.context.keyboardText);
+      const printItems = prints.filter(item => item.context?.printer || item.category === 'print');
+      const screenItems = screenshots.filter(item => item.context?.screenshotId);
+      for (const item of [...typedItems, ...printItems, ...screenItems]) rememberHost(item);
+
+      const blocks = [];
+      blocks.push(h('p', { class: 'user-activity-summary' },
+        h('strong', {}, personLabel(subject)), ` · ${date(snapshot.from)} — ${date(snapshot.to)}`,
+        h('span', { class: 'subtle' }, ` · Компьютеры: ${hosts.size ? [...hosts].sort((a, b) => a.localeCompare(b, 'ru')).join(', ') : '—'}`)));
+      blocks.push(h('section', { class: 'user-activity-block' }, h('h3', {}, 'Приложения'),
+        appRows.length ? table('Приложения пользователя',
+          ['Приложение', 'Активное время', 'Переключений', 'Компьютеры', 'Последнее'], appRows.map(row => [
+            h('strong', {}, applicationLabel(row.name)), durationLabel(row.duration), number(row.switches),
+            [...row.hosts].sort((a, b) => a.localeCompare(b, 'ru')).join(', ') || '—', row.lastAt ? date(row.lastAt) : '—',
+          ]), 'Нет данных о приложениях.', { stacked: true, sortable: false })
+          : h('p', { class: 'subtle' }, 'Событий об активных приложениях за этот период нет.')));
+      if (typedItems.length) {
+        blocks.push(h('section', { class: 'user-activity-block' },
+          h('h3', {}, `Введённый текст · ${number(typedItems.length)}`),
+          h('ol', { class: 'user-typed-list' }, typedItems.slice(0, 20).map(item => h('li', {},
+            h('p', { class: 'user-event-meta' }, [
+              date(item.occurredAt), hostOf(item), applicationLabel(item.context?.application), eventPerson(item),
+            ].filter(Boolean).join(' · ')),
+            h('pre', { class: 'ws-typed', tabindex: '0' }, item.context.keyboardText))))));
+      }
+      if (printItems.length) {
+        blocks.push(h('section', { class: 'user-activity-block' }, h('h3', {}, 'Печать'),
+          table('Печать пользователя', ['Время', 'Компьютер', 'Принтер', 'Страниц'], printItems.slice(0, 50).map(item => [
+            date(item.occurredAt), hostOf(item) || '—', item.context?.printer || '—',
+            item.context?.pages ? number(Number(item.context.pages)) : '—',
+          ]), 'Заданий печати нет.', { stacked: true, sortable: false })));
+      }
+      if (screenItems.length) {
+        blocks.push(h('section', { class: 'user-activity-block' },
+          h('h3', {}, `Снимки экрана · ${number(screenItems.length)}`),
+          canReadScreenshots
+            ? h('div', { class: 'user-shot-grid' }, screenItems.slice(0, 12).map(item => {
+                const src = apiPath(`/fleet/devices/${id(item.deviceId)}/screenshots/${id(item.context.screenshotId)}`);
+                const caption = `${date(item.occurredAt)} · ${hostOf(item) || '—'} · ${eventPerson(item)}`;
+                return h('button', { type: 'button', class: 'user-shot', title: 'Открыть снимок экрана',
+                  onclick: () => openScreenshotDialog({ src, deviceName: hostOf(item), userName: eventPerson(item),
+                    occurredAt: item.occurredAt }) },
+                  h('img', { src, alt: caption, loading: 'lazy', decoding: 'async' }),
+                  h('span', {}, caption));
+              }))
+            : h('p', { class: 'subtle' }, `Снимков экрана за период: ${number(screenItems.length)}. Просмотр доступен роли владельца.`)));
+      }
+      content.replaceChildren(...blocks);
+    } catch (error) {
+      if (request !== revision || snapshot !== state) return;
+      content.replaceChildren(errorMessage(error),
+        button('Повторить загрузку', { symbol: 'refresh', onclick: () => void load(snapshot) }));
+    }
+  }
+}
+
 function sourceCoverage(deviceId) {
   const content = h('div', { class: 'stack', 'aria-live': 'polite' });
   const section = disclosure('Покрытие источников и наблюдавшееся время', content);
@@ -589,7 +719,7 @@ function sourceCoverage(deviceId) {
   async function load(snapshot) {
     content.replaceChildren(h('p', { class: 'loading', role: 'status' }, 'Загрузка сведений об источниках…'));
     const query = new URLSearchParams({ from: snapshot.from, to: snapshot.to });
-    for (const key of ['account', 'configuredAccount']) if (snapshot.values[key]) query.set(key, snapshot.values[key]);
+    for (const key of ['account', 'configuredAccount', 'accountName']) if (snapshot.values[key]) query.set(key, snapshot.values[key]);
     try {
       const { registration, sources, observations, policy } = await api(`/events/coverage/${id(deviceId)}?${query}`);
       if (state !== snapshot) return;
@@ -616,10 +746,12 @@ function sourceCoverage(deviceId) {
         registration.kind === 'windows' && h('p', { class: 'subtle' },
           'Показываются только измеренные интервалы. Время сеанса и время приложений пересекаются. Пробелы в наблюдении в расчёт не входят.'),
         registration.kind === 'windows' && table('Наблюдавшееся время',
-          ['Учётная запись', 'Сеанс Windows', 'Объект', 'Состояние', 'Длительность'],
-          list(observations).slice(0, 100).map(row => [mono(row.account), mono(row.session), row.application || 'Сеанс целиком',
+          ['Пользователь', 'Сеанс Windows', 'Объект', 'Состояние', 'Длительность'],
+          list(observations).slice(0, 100).map(row => [
+            (row.accountName || row.account) ? personLabel(row) : '—', mono(row.session),
+            row.application ? applicationLabel(row.application) : 'Сеанс целиком',
             ({ active: 'Активность', idle: 'Простой', unknown: 'Активность не определена' })[row.activityState],
-            `${number(Math.round(row.durationMs / 100) / 10)} с`]), 'Измеренных интервалов для этого среза нет.', { stacked: true }),
+            durationLabel(row.durationMs)]), 'Измеренных интервалов для этого среза нет.', { stacked: true }),
         observations.length > 100 && h('p', { class: 'subtle' }, 'Показано 100 самых длительных строк. Сузьте период для подробностей.')].filter(Boolean));
     } catch (error) {
       if (state === snapshot) content.replaceChildren(errorMessage(error),
@@ -629,7 +761,7 @@ function sourceCoverage(deviceId) {
 }
 
 const sourceLabels = {
-  session: 'Сеансы Windows', focus: 'Фокус приложений', 'windows-security': 'Процессы Windows Security',
+  session: 'Сеансы Windows', focus: 'Активные приложения', 'windows-security': 'Процессы Windows Security',
   'windows-session-audit': 'Сеансы Windows Security',
   'windows-administration': 'Администрирование Windows Security',
   'windows-file-audit': 'Доступ к файлам Windows Security',

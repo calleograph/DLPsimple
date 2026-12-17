@@ -419,9 +419,22 @@ internal static partial class Devices
         if (input.IpAddresses is { Length: > 16 } || input.IpAddresses?.Any(value =>
             value is not { Length: > 0 and <= 64 } || !IPAddress.TryParse(value, out _)) == true)
             throw new RequestError("Некорректный список IP-адресов устройства.");
+        var reportedAccounts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (input.Accounts is { Count: > 0 } accounts)
+        {
+            if (accounts.Count > 64)
+                throw new RequestError("Передано слишком много имён учётных записей.");
+            foreach (var item in accounts)
+            {
+                if (!IsSid(item.Key) || item.Value is null)
+                    throw new RequestError("Список учётных записей содержит недопустимый идентификатор.");
+                reportedAccounts[item.Key.ToLowerInvariant()] = Store.Require(item.Value, "Имя учётной записи", 160);
+            }
+        }
         var ipJson = input.IpAddresses is null ? null :
             JsonSerializer.Serialize(input.IpAddresses.Distinct(StringComparer.Ordinal).Take(8).ToArray(), JsonSerializerOptions.Web);
         await using var db = await store.Open();
+        await using var tx = await db.BeginTransactionAsync();
         var id = await Authenticate(db, http);
         var updated = await Store.Execute(db, """
             UPDATE devices SET version=$2,policy_version=$3,queue_depth=$4,error=$5,source_status=$6::jsonb,
@@ -432,7 +445,31 @@ internal static partial class Devices
               last_seen=now(),last_heartbeat_at=now() WHERE id=$1 AND NOT revoked
             """, id, version, input.PolicyVersion, input.QueueDepth, error,
             state.ValueKind == JsonValueKind.Object ? state.GetRawText() : "{}", hostDomain, ipJson, activeAccount, hostname);
-        return updated == 1 ? Results.NoContent() : Results.Unauthorized();
+        if (updated != 1)
+            return Results.Unauthorized();
+        if (reportedAccounts.Count > 0)
+        {
+            var existing = await LoadAccountNames(db, id);
+            foreach (var item in reportedAccounts)
+            {
+                if (existing.TryGetValue(item.Key, out var known) && string.Equals(known, item.Value, StringComparison.Ordinal))
+                    continue;
+                await Store.Execute(db, """
+                    INSERT INTO device_accounts(device_id,sid,display_name) VALUES($1,$2,$3)
+                    ON CONFLICT(device_id,sid) DO UPDATE SET display_name=excluded.display_name,updated_at=now()
+                    """, id, item.Key, item.Value);
+                await Store.Execute(db, """
+                    UPDATE events SET account_name=$3 WHERE device_id=$1 AND lower(account)=$2
+                      AND account_name IS DISTINCT FROM $3
+                    """, id, item.Key, item.Value);
+                await Store.Execute(db, """
+                    UPDATE screenshots SET account_name=$3 WHERE device_id=$1 AND lower(account)=$2
+                      AND account_name IS DISTINCT FROM $3
+                    """, id, item.Key, item.Value);
+            }
+        }
+        await tx.CommitAsync();
+        return Results.NoContent();
     }
 
     private static async Task<IResult> Revoke(Guid id, HttpContext http, Store store)
@@ -462,6 +499,23 @@ internal static partial class Devices
     private static async Task<string> DeviceGroup(NpgsqlConnection db, Guid id) =>
         await Store.Scalar<string>(db, "SELECT group_name FROM devices WHERE id=$1", id) ?? "";
 
+    internal static bool IsSid(string? value) =>
+        value is { Length: > 0 and <= 184 } && value.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase) &&
+        value[4..].Split('-').All(part => part.Length > 0 && part.All(char.IsAsciiDigit));
+
+    internal static async Task<Dictionary<string, string>> LoadAccountNames(NpgsqlConnection db, Guid deviceId)
+    {
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var raw = await Store.Scalar<string>(db, """
+            SELECT coalesce(jsonb_object_agg(sid,display_name),'{}')::text FROM device_accounts WHERE device_id=$1
+            """, deviceId) ?? "{}";
+        using var document = JsonDocument.Parse(raw);
+        foreach (var item in document.RootElement.EnumerateObject())
+            if (item.Value.GetString() is { Length: > 0 } name)
+                names[item.Name] = name;
+        return names;
+    }
+
     private static async Task<IResult> Ingest(Batch input, HttpContext http, Store store, Secrets secrets,
         StorageLimits limits)
     {
@@ -489,6 +543,7 @@ internal static partial class Devices
         var discarded = 0;
         var duplicates = 0;
         var rules = enabled ? (await ContentRules.Active(db)).Where(rule => rule.Effect == "detect").ToArray() : [];
+        var accountNames = await LoadAccountNames(db, device);
         foreach (var entry in input.Events)
         {
             if (entry is null || entry.Id == Guid.Empty || entry.OccurredAt < DateTimeOffset.UtcNow.AddYears(-10) ||
@@ -525,6 +580,10 @@ internal static partial class Devices
             var canIdentifyAccount = sourceKind is not ("browser" or "exchange");
             var account = canIdentifyAccount ? Store.Require(entry.Account, "Учётная запись", 160, 0) : "";
             var session = canIdentifyAccount ? Store.Require(entry.Session, "Сеанс", 96, 0) : "";
+            var accountName = canIdentifyAccount && account.Length > 0
+                ? accountNames.TryGetValue(account, out var knownName) && knownName.Length > 0 ? knownName
+                    : IsSid(account) ? "" : account
+                : "";
             var action = Store.Require(entry.Action, "Действие", 120);
             var source = Store.Require(entry.Source, "Источник", 128);
             if (source == DocumentGateway.Source)
@@ -643,14 +702,14 @@ internal static partial class Devices
             var binding = browserBinding is not null && entry.OccurredAt.UtcDateTime >= browserBinding.BoundAt ? browserBinding : null;
             // Event context remains encrypted. Browser subject fields come from the server's binding.
             var changed = await Store.Execute(db, """
-                INSERT INTO events(id,device_id,occurred_at,category,source,account,session,action,result,context,
+                INSERT INTO events(id,device_id,occurred_at,category,source,account,account_name,session,action,result,context,
                                    context_protected,subject_device_id,configured_account)
-                VALUES($1,$2,$3,$4,$5,NULLIF($6,''),NULLIF($7,''),$8,NULLIF($9,''),'{}',$10,
+                VALUES($1,$2,$3,$4,$5,NULLIF($6,''),$13,NULLIF($7,''),$8,NULLIF($9,''),'{}',$10,
                        NULLIF($11,'00000000-0000-0000-0000-000000000000'::uuid),NULLIF($12,''))
                 ON CONFLICT (id) DO NOTHING
                 """, entry.Id, device, entry.OccurredAt.UtcDateTime, category, source, account, session, action, result,
                 secrets.Protect(Encoding.UTF8.GetBytes(context), $"event:{entry.Id}"), binding?.DeviceId ?? Guid.Empty,
-                binding?.Account ?? "");
+                binding?.Account ?? "", accountName);
             if (changed == 1)
             {
                 accepted++;
@@ -987,7 +1046,7 @@ internal static partial class Devices
         await using var command = Store.Command(db, $$"""
             SELECT e.id,e.device_id,d.hostname,e.occurred_at,e.received_at,e.category,e.source,e.account,
                    e.session,e.action,e.result,e.context::text,e.context_protected,{{TimelineOrigin}},d.source_kind,
-                   e.subject_device_id,e.configured_account,subject.hostname
+                   e.subject_device_id,e.configured_account,subject.hostname,e.account_name
             FROM events e JOIN devices d ON d.id=e.device_id
             LEFT JOIN devices subject ON subject.id=e.subject_device_id
             """ + "\n" + tail, values);
@@ -1013,7 +1072,7 @@ internal static partial class Devices
                 category, source, kind == "browser" ? null : NullableString(rows, 7),
                 kind == "browser" ? null : NullableString(rows, 8), rows.GetString(9), NullableString(rows, 10),
                 fields, rows.GetString(13), eventHostname, subjectDevice, browserBound ? NullableString(rows, 16) : null,
-                browserBound ? BrowserBindingAttribution : null));
+                browserBound ? BrowserBindingAttribution : null, rows.GetString(18)));
         }
         return events;
     }
@@ -1066,15 +1125,43 @@ internal static partial class Devices
     internal sealed record EnrollInput(string? Token, string? Hostname, string? Os, string? Version);
     internal sealed record HeartbeatInput(string? Version, int PolicyVersion, int QueueDepth, string? Error,
         JsonElement SourceStatus, string? HostDomain = null, string[]? IpAddresses = null, string? ActiveAccount = null,
-        string? Hostname = null);
+        string? Hostname = null, Dictionary<string, string>? Accounts = null);
     internal sealed record Batch(EventInput?[]? Events);
     internal sealed record EventInput(Guid Id, DateTimeOffset OccurredAt, string? Category, string? Source,
         string? Account, string? Session, string? Action, string? Result, JsonElement Context);
     internal sealed record AuditEvent(Guid Id, Guid DeviceId, string Hostname, DateTime OccurredAt, DateTime ReceivedAt,
         string Category, string Source, string? Account, string? Session, string Action, string? Result, JsonElement Context,
-        string Origin, string? EventHostname, Guid? SubjectDeviceId, string? ConfiguredAccount, string? SubjectAttribution)
+        string Origin, string? EventHostname, Guid? SubjectDeviceId, string? ConfiguredAccount, string? SubjectAttribution,
+        string AccountName = "")
     {
         public string DeliveryHostname => Hostname;
+        private string ApplicationText() => Context.ValueKind == JsonValueKind.Object &&
+            Context.TryGetProperty("application", out var app) && app.ValueKind == JsonValueKind.String &&
+            app.GetString() is { Length: > 0 and <= 160 } raw ? FriendlyApplication(raw) : "";
+        private string WithApplication(string template, string fallback) =>
+            ApplicationText() is { Length: > 0 } app ? template.Replace("{0}", app) : fallback;
+        private static string FriendlyApplication(string name) => name.ToLowerInvariant() switch
+        {
+            "explorer.exe" => "Проводник (explorer.exe)",
+            "taskmgr.exe" => "Диспетчер задач (taskmgr.exe)",
+            "notepad.exe" => "Блокнот (notepad.exe)",
+            "winword.exe" or "word.exe" => "Microsoft Word (" + name + ")",
+            "excel.exe" => "Microsoft Excel (" + name + ")",
+            "powerpnt.exe" => "Microsoft PowerPoint (" + name + ")",
+            "outlook.exe" => "Microsoft Outlook (" + name + ")",
+            "chrome.exe" => "Google Chrome (" + name + ")",
+            "msedge.exe" => "Microsoft Edge (" + name + ")",
+            "firefox.exe" => "Mozilla Firefox (" + name + ")",
+            "yandex.exe" or "browser.exe" => "Яндекс Браузер (" + name + ")",
+            "cmd.exe" => "Командная строка (" + name + ")",
+            "powershell.exe" or "pwsh.exe" => "PowerShell (" + name + ")",
+            "code.exe" => "Visual Studio Code (" + name + ")",
+            "telegram.exe" => "Telegram (" + name + ")",
+            _ => name
+        };
+        private string PrinterText() => Context.ValueKind == JsonValueKind.Object &&
+            Context.TryGetProperty("printer", out var printer) && printer.ValueKind == JsonValueKind.String &&
+            printer.GetString() is { Length: > 0 and <= 160 } value ? value : "";
         public string ActionLabel => (Source, Action) switch
         {
             ("windows-security", "interactive-logon") => "Вход в интерактивный сеанс",
@@ -1082,12 +1169,22 @@ internal static partial class Devices
             ("windows-security", "user-initiated-logoff") => "Запрос выхода из сеанса",
             ("windows-security", "workstation-locked") => "Блокировка рабочего места",
             ("windows-security", "workstation-unlocked") => "Разблокировка рабочего места",
-            ("windows-session", "remote-connected") => "Удалённый сеанс подключён по уведомлению WTS",
-            ("windows-session", "remote-disconnected") => "Удалённый сеанс отключён по уведомлению WTS",
-            ("windows-security", "process-started") => "Запуск процесса",
-            ("windows-security", "process-exited") => "Завершение процесса",
+            ("windows-session", "remote-connected") => "Удалённый сеанс подключён",
+            ("windows-session", "remote-disconnected") => "Удалённый сеанс отключён",
+            ("windows-session", "console-connected") => "Консоль сеанса Windows подключена",
+            ("windows-session", "console-disconnected") => "Консоль сеанса Windows отключена",
+            ("windows-session", "logon") => "Вход пользователя в сеанс Windows",
+            ("windows-session", "logoff") => "Выход пользователя из сеанса Windows",
+            ("windows-session", "locked") => "Сеанс Windows заблокирован",
+            ("windows-session", "unlocked") => "Сеанс Windows разблокирован",
+            ("windows-session", "active") => "Сеанс Windows: активность пользователя",
+            ("windows-session", "idle") => "Сеанс Windows: простой",
+            ("windows-security", "process-started") => WithApplication("Запущено приложение {0}", "Запуск процесса"),
+            ("windows-security", "process-exited") => WithApplication("Завершено приложение {0}", "Завершение процесса"),
+            ("windows-security", "audit-log-cleared") => "Журнал безопасности Windows очищен",
             ("windows-security", "audit-policy-changed") => "Изменение системной политики аудита",
-            ("windows-print", "print-job-completed") => "Спулер завершил задание печати",
+            ("windows-print", "print-job-completed") => PrinterText() is { Length: > 0 } printer
+                ? $"Завершена печать на принтере {printer}" : "Завершена печать",
             ("windows-event-forwarding", "directory-attribute-value-added") => "Добавление значения атрибута каталога",
             ("windows-event-forwarding", "directory-attribute-value-removed") => "Удаление значения атрибута каталога",
             ("windows-event-forwarding", "usb-disk-recognized") => "Windows распознала USB-накопитель",
@@ -1105,11 +1202,11 @@ internal static partial class Devices
             ("windows-powershell" or "powershell-7", PowerShellAudit.Action) => "Наблюдался административный командлет",
             ("windows-powershell" or "powershell-7", "script-invocation-started") => "Начало вызова PowerShell",
             ("windows-powershell" or "powershell-7", "script-invocation-ended") => "Завершение вызова PowerShell",
-            ("windows-session", "session-observed") => "Интервал активности сеанса",
-            ("windows-session", "foreground-observed") => "Время в приложении под фокусом",
-            ("windows-session", "foreground-entered") => "Фокус перешёл в приложение",
-            ("windows-session", "foreground-left") => "Фокус ушёл из приложения",
-            ("windows-ai", "client-focused") => "Фокус перешёл в ИИ-клиент",
+            ("windows-session", "session-observed") => "Интервал активности сеанса Windows",
+            ("windows-session", "foreground-observed") => WithApplication("Приложение {0} оставалось активным", "Наблюдение за активным приложением"),
+            ("windows-session", "foreground-entered") => WithApplication("Активным приложением выбрано: {0}", "Активное приложение изменено"),
+            ("windows-session", "foreground-left") => WithApplication("Приложение {0} перестало быть активным", "Активное приложение изменено"),
+            ("windows-ai", "client-focused") => WithApplication("Открыто окно ИИ-клиента: {0}", "Открыто окно ИИ-клиента"),
             ("windows-ai", "secret-detected") => "В буфере найден формат секрета",
             ("keycloak-admin", "group-created") => "Создание группы",
             ("keycloak-admin", "group-updated") => "Изменение группы",
@@ -1125,8 +1222,13 @@ internal static partial class Devices
             (DocumentGateway.Source, "document-submitted") => "Проверка документа перед отправкой",
             (DocumentGateway.Source, "document-transferred") => "Документ принят хранилищем",
             (DocumentGateway.MailSource, "mail-attachment-checked") => "Проверка вложения Postfix",
-            ("windows-keyboard", "keys-recorded") => "Записан ввод с клавиатуры",
+            ("windows-keyboard", "keys-recorded") => WithApplication("Введён текст в приложении {0}", "Ввод с клавиатуры"),
             ("windows-screen", "screen-captured") => "Сделан снимок экрана",
+            (_, "usb-disk-recognized") => "Обнаружен USB-накопитель",
+            ("windows-file-audit", "file-read") => "Прочитан файл",
+            ("windows-file-audit", "file-written") => "Записан файл",
+            ("windows-file-audit", "file-read-written") => "Файл прочитан и изменён",
+            ("windows-file-audit", "file-access-denied") => "Отказано в доступе к файлу",
             ("managed-browser", "request-completed") => "Завершён запрос браузера",
             ("managed-browser", "tab-captured") => "Снимок при смене вкладки",
             ("approved-receipt-winforms", "request-approved") => "Согласование заявки",
@@ -1146,6 +1248,7 @@ internal static partial class Devices
             ("windows-screen", "observed") => "Снимок получен",
             ("windows-security" or "windows-event-forwarding" or "keycloak-admin", "success") => "Успех по аудиту",
             ("windows-security" or "keycloak-admin", "failure") => "Отказ по аудиту",
+            ("windows-security", "observed") => "Наблюдалось",
             ("windows-powershell" or "powershell-7", "completed") => "Вызов завершён",
             ("windows-powershell" or "powershell-7", "started") => "Вызов начат",
             ("windows-session" or "windows-ai", "observed") => "Наблюдалось",

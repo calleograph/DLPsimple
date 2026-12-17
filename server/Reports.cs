@@ -109,10 +109,13 @@ internal static class Reports
     private static Task<JsonElement> EvidenceSummary(NpgsqlConnection db, Investigations.CaseDetail report) =>
         Store.Json(db, """
             WITH linked AS (
-                SELECT id,device_id,account,session,occurred_at
+                SELECT id,device_id,account,account_name,session,occurred_at
                 FROM events WHERE id=ANY($1)
             ), intervals AS (
-                SELECT e.device_id,e.account,e.session,o.application,o.activity_state,
+                SELECT e.device_id,
+                    CASE WHEN e.account_name<>'' THEN e.account_name
+                         WHEN e.account ~* '^S-1-[0-9]+(-[0-9]+)*$' THEN '' ELSE coalesce(e.account,'') END account,
+                    e.session,o.application,o.activity_state,
                     tstzrange(greatest(e.occurred_at-o.duration_ms*interval '1 ms',$2),
                               least(e.occurred_at,$3),'[)') span
                 FROM linked e JOIN workstation_observations o ON o.event_id=e.id
@@ -151,8 +154,11 @@ internal static class Reports
         return previews;
     }
 
+    private static string DisplayAccount(Devices.AuditEvent item) =>
+        item.AccountName.Length > 0 ? item.AccountName : item.Account ?? "";
+
     private static string[] Values(Devices.AuditEvent item) =>
-        [item.Id.ToString(), Stamp(item.OccurredAt), Stamp(item.ReceivedAt), item.EventHostname ?? "—", item.Account ?? "",
+        [item.Id.ToString(), Stamp(item.OccurredAt), Stamp(item.ReceivedAt), item.EventHostname ?? "—", DisplayAccount(item),
          item.Session ?? "", item.Category, item.Source, item.Action, item.Result ?? "", item.DeliveryHostname,
          item.ConfiguredAccount ?? "", Details(item)];
 
@@ -344,7 +350,7 @@ internal static class Reports
                 html.Append("<tr><td class=\"event-time\">").Append(E(cells[1]));
                 Secondary("Получено " + cells[2]);
                 html.Append("</td><td>").Append(E(evt.EventHostname ?? "Компьютер не установлен"));
-                Secondary(evt.Account);
+                Secondary(DisplayAccount(evt));
                 if (evt.Session is { } session) Secondary("Сеанс " + session);
                 if (evt.ConfiguredAccount is { } configured) Secondary("Назначено " + configured);
                 html.Append("</td><td>").Append(E(evt.Source));

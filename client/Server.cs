@@ -37,9 +37,10 @@ internal sealed class Server(Uri baseAddress) : IDisposable
     public async Task HeartbeatAsync(
         Enrollment enrollment, string version, int policyVersion, int queueDepth,
         string? error, Dictionary<string, string> sourceStatus, CancellationToken cancellationToken,
-        string? hostDomain = null, string[]? ipAddresses = null, string? activeAccount = null, string? hostname = null)
+        string? hostDomain = null, string[]? ipAddresses = null, string? activeAccount = null, string? hostname = null,
+        IReadOnlyDictionary<string, string>? accounts = null)
     {
-        var request = new { version, policyVersion, queueDepth, error, sourceStatus, hostDomain, ipAddresses, activeAccount, hostname };
+        var request = new { version, policyVersion, queueDepth, error, sourceStatus, hostDomain, ipAddresses, activeAccount, hostname, accounts };
         await ExchangeAsync<object>(HttpMethod.Post, "/api/v1/device/heartbeat", enrollment, request, cancellationToken, parse: false);
     }
 

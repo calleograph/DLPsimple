@@ -335,3 +335,51 @@ export async function confirmAction(question, description, actionLabel, tone = '
     dialog.showModal();
   });
 }
+
+const sidPattern = /^S-1-[0-9]+(?:-[0-9]+)+$/i;
+export function accountDisplay(item) {
+  if (!item) return '';
+  const named = typeof item.accountName === 'string' ? item.accountName.trim() : '';
+  if (named) return named;
+  const account = typeof item.account === 'string' ? item.account.trim() : '';
+  if (account && !sidPattern.test(account)) return account;
+  const directory = typeof item.directoryName === 'string' ? item.directoryName.trim() : '';
+  if (directory) return directory;
+  return typeof item.configuredAccount === 'string' ? item.configuredAccount.trim() : '';
+}
+export const personLabel = (item, fallback = 'Пользователь не определён') => accountDisplay(item) || fallback;
+
+const applicationNames = {
+  'explorer.exe': 'Проводник', 'taskmgr.exe': 'Диспетчер задач', 'notepad.exe': 'Блокнот',
+  'winword.exe': 'Microsoft Word', 'word.exe': 'Microsoft Word', 'excel.exe': 'Microsoft Excel',
+  'powerpnt.exe': 'Microsoft PowerPoint', 'outlook.exe': 'Microsoft Outlook', 'chrome.exe': 'Google Chrome',
+  'msedge.exe': 'Microsoft Edge', 'firefox.exe': 'Mozilla Firefox', 'yandex.exe': 'Яндекс Браузер',
+  'browser.exe': 'Яндекс Браузер', 'cmd.exe': 'Командная строка', 'powershell.exe': 'PowerShell',
+  'pwsh.exe': 'PowerShell', 'code.exe': 'Visual Studio Code', 'telegram.exe': 'Telegram',
+};
+export function applicationLabel(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return 'Приложение не указано';
+  const friendly = applicationNames[raw.toLowerCase()];
+  return friendly ? `${friendly} (${raw})` : raw;
+}
+
+export function openScreenshotDialog({ src, deviceName = '', userName = '', occurredAt, alt = '' }) {
+  const image = h('img', { class: 'ws-lightbox-img', src,
+    alt: alt || `Снимок экрана${occurredAt ? ' за ' + date(occurredAt) : ''}` });
+  const status = h('div', { class: 'ws-lightbox-status', role: 'status' });
+  image.addEventListener('error', () => status.replaceChildren(h('p', { class: 'notice error' },
+    'Не удалось загрузить снимок. Возможно, он удалён по сроку хранения.')));
+  image.addEventListener('load', () => status.replaceChildren());
+  const subtitle = [deviceName, userName, occurredAt ? date(occurredAt) : null].filter(Boolean).join(' · ');
+  const dialog = h('dialog', { class: 'dialog ws-modal ws-lightbox', 'aria-label': 'Снимок экрана' },
+    h('div', { class: 'ws-dialog-shell' },
+      h('header', { class: 'ws-dialog-head' }, h('div', {},
+        h('h2', {}, 'Снимок экрана'),
+        h('p', { class: 'ws-dialog-sub' }, subtitle)),
+        button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() })),
+      h('div', { class: 'ws-lightbox-body' }, image, status)));
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+}

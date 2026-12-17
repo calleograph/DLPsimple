@@ -298,6 +298,73 @@ def verify_windows_operations(call, device_id, key, item):
            "suspicious PowerShell text triggers the built-in incident rule")
 
 
+def verify_account_names(call, item):
+    group = "Account names scope"
+    policy = call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["application", "screen"],
+        applications=["explorer.exe"], group=group, description="Synthetic account names"))
+    sid = "S-1-5-21-1-2-3-2001"
+    display = "CORP\\operator"
+    stations = {}
+    for hostname in ("accounts-a", "accounts-b"):
+        token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
+        registered = call("POST", "/enroll", data=dict(token=token, hostname=hostname, os="Windows test",
+                                                         version="0.16.1"))
+        stations[hostname] = registered
+
+    def event(hostname, event_id=None, action="foreground-entered", context=None):
+        return dict(id=event_id or str(uuid.uuid4()), occurredAt=dt.datetime.now(dt.timezone.utc).isoformat(),
+                    category="application", source="windows-session", account=sid, session="1", action=action,
+                    result="observed", context=context or {"application": "explorer.exe"})
+
+    first = stations["accounts-a"]
+    before = event("accounts-a")
+    call("POST", "/device/events", key=first["deviceToken"], data={"events": [before]})
+    screenshot_id = uuid.uuid4()
+    jpeg = (pathlib.Path(__file__).with_name("fixtures") / "tiny.jpg").read_bytes()
+    call("POST", "/device/screenshots/" + str(screenshot_id), key=first["deviceToken"], status=204,
+         headers={"Content-Type": "image/jpeg", "X-DLP-Account": sid}, raw=jpeg)
+    call("POST", "/device/heartbeat", key=first["deviceToken"], status=400,
+         data=dict(version="0.16.1", policyVersion=policy["version"], queueDepth=0, error="",
+                   sourceStatus={}, accounts={"not-a-sid": display}))
+    call("POST", "/device/heartbeat", key=first["deviceToken"], status=204,
+         data=dict(version="0.16.1", policyVersion=policy["version"], queueDepth=0, error="",
+                   sourceStatus={}, accounts={sid.lower(): display}))
+    second = stations["accounts-b"]
+    call("POST", "/device/heartbeat", key=second["deviceToken"], status=204,
+         data=dict(version="0.16.1", policyVersion=policy["version"], queueDepth=0, error="",
+                   sourceStatus={}, accounts={sid: display}))
+    later = event("accounts-b")
+    later_result = call("POST", "/device/events", key=second["deviceToken"], data={"events": [later]})
+    expect(later_result["accepted"] == 1, f"second station account event accepted: {later_result}")
+    call("POST", "/device/heartbeat", key=first["deviceToken"], status=204,
+         data=dict(version="0.16.1", policyVersion=policy["version"], queueDepth=0, error="",
+                   sourceStatus={}, accounts={sid: display}))
+
+    loaded = call("GET", params("/events", deviceId=first["deviceId"]), actor="analyst")
+    stored = next(row for row in loaded if row["id"] == before["id"])
+    expect(stored["account"] == sid and stored["accountName"] == display,
+           "heartbeat account map backfills previously stored events")
+    expect(stored["actionLabel"] == "Активным приложением выбрано: Проводник (explorer.exe)" and
+           stored["resultLabel"] == "Наблюдалось", "focus events are human-readable")
+    listing = call("GET", "/fleet/devices/" + first["deviceId"] + "/screenshots?page=1&size=50", actor="owner")
+    expect(next(row for row in listing["items"] if row["id"] == str(screenshot_id))["accountName"] == display,
+           "heartbeat account map backfills screenshots")
+
+    subjects = call("GET", params("/events/subjects", q="operator"), actor="analyst")["accounts"]
+    expect(len(subjects) == 1 and subjects[0]["accountName"] == display,
+           "user lookup finds a username and folds computers with the same account identity")
+    all_machines = call("GET", params("/events", accountName=display), actor="analyst")
+    expect({row["id"] for row in all_machines} == {before["id"], later["id"], str(screenshot_id)} and
+           {row["eventHostname"] for row in all_machines} == {"accounts-a", "accounts-b"} and
+           all(row["accountName"] == display for row in all_machines),
+           "accountName filter returns the user's events from every computer")
+    related = call("GET", params("/events/related", accountName=display), actor="analyst")
+    expect({row["hostname"]: row["events"] for row in related["devices"]} == {"accounts-a": 2, "accounts-b": 1},
+           "user activity lists every computer for the selected username")
+    counts = call("GET", params("/events/activity", accountName=display), actor="analyst")
+    expect(sum(row["count"] for row in counts) == 3, "activity summary uses the same username slice")
+
+
 def verify_forwarded_operations(call, item):
     registration = call("POST", "/sources", actor="owner", data={"name": "isolated-directory-forwarder", "kind": "wef"})
     source = registration["deviceId"]
@@ -1097,6 +1164,7 @@ def smoke(config):
         verify_timeline(call, device["deviceId"], key, item, portal_event, now)
         verify_wef_identity(call, item, directory)
         verify_browser_binding(call)
+        verify_account_names(call, item)
         verify_exchange_tracking(call, config, directory, source["deviceToken"])
         verify_windows_operations(call, device["deviceId"], key, item)
         verify_forwarded_operations(call, item)

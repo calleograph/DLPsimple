@@ -1,5 +1,6 @@
 import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, icon,
-  id, link, list, listDetails, metadata, mono, pill, table, title, val } from './ui.js';
+  id, link, list, listDetails, metadata, mono, pill, table, title, val, accountDisplay, applicationLabel,
+  openScreenshotDialog, personLabel } from './ui.js';
 import { categoryName } from './pages.js';
 import { timelineHref } from './subject-search.js';
 import { openAddToCaseDialog } from './case-link.js';
@@ -45,7 +46,7 @@ const categoryIcons = {
 const labelForCategory = (key) => categoryLabels[key] || categoryName(key);
 
 const sourceLabels = {
-  session: 'Сеансы Windows', focus: 'Фокус приложений', 'windows-security': 'Процессы Windows Security',
+  session: 'Сеансы Windows', focus: 'Активные приложения', 'windows-security': 'Процессы Windows Security',
   'windows-session-audit': 'Сеансы Windows Security', 'windows-administration': 'Администрирование Windows Security',
   'windows-file-audit': 'Доступ к файлам Windows', 'windows-usb-audit': 'Распознавание USB-накопителей',
   'windows-print': 'Журнал печати Windows', 'windows-powershell': 'Windows PowerShell', 'powershell-7': 'PowerShell 7',
@@ -97,9 +98,8 @@ const detectorLabels = {
   'aws-access-key': 'Ключ доступа AWS', 'github-token': 'Токен GitHub', 'private-key': 'Заголовок приватного ключа',
   'slack-token': 'Токен Slack', 'ai-api-key': 'Ключ API ИИ-сервиса', 'google-api-key': 'Ключ API Google',
 };
-const formatAccount = (account) => account || '—';
-const shortAccount = (account) => !account ? '—' : /^S-1-/.test(account) && account.length > 20
-  ? `${account.slice(0, 5)}…${account.slice(-4)}` : account;
+const formatAccount = (item) => (item?.account || item?.accountName || item?.configuredAccount) ? personLabel(item) : '—';
+const eventPerson = (item) => formatAccount(item);
 
 function safeUrlParts(value) {
   try {
@@ -121,8 +121,8 @@ function sourceListFromCoverage(coverage) {
 function accountsFromCoverage(coverage) {
   const accounts = new Map();
   for (const row of list(coverage?.observations)) {
-    const key = row.account || 'Сеанс без учётной записи';
-    if (!accounts.has(key)) accounts.set(key, { account: row.account || '', sessions: new Set(), applications: new Map(), duration: 0 });
+    const key = accountDisplay(row) || row.account || 'Сеанс без учётной записи';
+    if (!accounts.has(key)) accounts.set(key, { account: row.account || '', accountName: row.accountName || '', sessions: new Set(), applications: new Map(), duration: 0 });
     const entry = accounts.get(key);
     if (row.session) entry.sessions.add(row.session);
     if (row.application) entry.applications.set(row.application, (entry.applications.get(row.application) || 0) + Number(row.durationMs || 0));
@@ -133,7 +133,8 @@ function accountsFromCoverage(coverage) {
 
 function eventContextRows(event, limit = 7) {
   const context = event.context || {};
-  const hidden = new Set(['keyboardText', 'scriptText', 'screenshotId', 'sha256', 'width', 'height', 'eventId', 'recordId']);
+  const hidden = new Set(['keyboardText', 'scriptText', 'screenshotId', 'sha256', 'width', 'height', 'eventId', 'recordId',
+    'targetSid', 'groupSid', 'memberSid', 'runspaceId', 'scriptBlockId']);
   const labels = {
     application: 'Приложение', activityState: 'Активность', durationMs: 'Длительность', windowTitle: 'Заголовок окна',
     scopeId: 'Область файлов', relativePath: 'Файл', accessMask: 'Права', printer: 'Очередь печати', pages: 'Страниц',
@@ -149,6 +150,7 @@ function eventContextRows(event, limit = 7) {
     if (key === 'activityState') return [label, activityLabels[value] || val(value)];
     if (key === 'durationMs') return [label, durationText(value)];
     if (key === 'detector') return [label, detectorLabels[value] || val(value)];
+    if (key === 'application' || key === 'processName') return [label, applicationLabel(value)];
     return [label, val(value)];
   });
 }
@@ -160,31 +162,20 @@ function rawDetails(context) {
 
 function cardMeta(event) {
   const pieces = [];
-  if (event.account) pieces.push(h('span', { title: event.account }, 'Учётная запись ', mono(shortAccount(event.account))));
-  if (event.session) pieces.push(h('span', {}, 'Сеанс ', mono(event.session)));
+  if (event.account || event.accountName || event.configuredAccount) pieces.push(h('span', {}, 'Пользователь: ', eventPerson(event)));
   if (event.eventHostname && event.eventHostname !== event.hostname) pieces.push(h('span', {}, event.eventHostname));
   return pieces.length ? h('footer', { class: 'ws-card-meta' }, pieces) : null;
 }
 
-function openLightbox(item, device, titleText) {
+function openLightbox(item, device) {
   const screenshotId = item.context?.screenshotId;
   if (!screenshotId) return;
-  const src = apiPath(`/fleet/devices/${id(device.id)}/screenshots/${id(screenshotId)}`);
-  const image = h('img', { class: 'ws-lightbox-img', src, alt: `Снимок экрана за ${timeFormat.format(new Date(item.occurredAt))}` });
-  const status = h('div', { class: 'ws-lightbox-status', role: 'status' });
-  image.addEventListener('error', () => status.replaceChildren(h('p', { class: 'notice error' },
-    'Не удалось загрузить снимок. Возможно, он удалён по сроку хранения.')));
-  image.addEventListener('load', () => status.replaceChildren());
-  const dialog = h('dialog', { class: 'dialog ws-modal ws-lightbox', 'aria-label': 'Снимок экрана' },
-    h('div', { class: 'ws-dialog-shell' },
-      h('header', { class: 'ws-dialog-head' }, h('div', {},
-        h('h2', {}, 'Снимок экрана'),
-        h('p', { class: 'ws-dialog-sub' }, `${capitalize(dayFormat.format(new Date(item.occurredAt)))} · ${timeFormat.format(new Date(item.occurredAt))}`)),
-        button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() })),
-      h('div', { class: 'ws-lightbox-body' }, image, status)));
-  dialog.addEventListener('close', () => dialog.remove(), { once: true });
-  document.body.append(dialog);
-  dialog.showModal();
+  openScreenshotDialog({
+    src: apiPath(`/fleet/devices/${id(device.id)}/screenshots/${id(screenshotId)}`),
+    deviceName: item.eventHostname || device.hostname || '',
+    userName: eventPerson(item),
+    occurredAt: item.occurredAt,
+  });
 }
 
 function eventTableDetails(item) {
@@ -237,7 +228,7 @@ function openEventDialog(item, device, canViewScreenshots, canInvestigate = fals
     ['Время', date(item.occurredAt)], ['Категория', labelForCategory(item.category)],
     ['Событие', title],
     ...eventContextRows(item, 20),
-    ['Учётная запись', formatAccount(item.account)], ['Сеанс', val(item.session)],
+    ['Пользователь', eventPerson(item)], ['Сеанс', val(item.session)],
     ['Результат', val(item.resultLabel || item.result)],
   ];
   parts.push(listDetails(details));
@@ -284,7 +275,7 @@ function eventCard(item, device, canViewScreenshots) {
         h('p', { class: 'ws-empty-note ws-shot-locked' }, icon('lock', 18),
           'Просмотр снимков экрана доступен роли владельца.'),
         h('div', { class: 'ws-shot-meta' }, h('span', {}, `${context.width || '—'}×${context.height || '—'}`),
-          item.account ? h('span', { title: item.account }, shortAccount(item.account)) : null));
+          (item.account || item.accountName) ? h('span', {}, eventPerson(item)) : null));
     }
     const src = apiPath(`/fleet/devices/${id(device.id)}/screenshots/${id(context.screenshotId)}`);
     const image = h('img', { src, alt: `Снимок экрана за ${time}`, loading: 'lazy', decoding: 'async' });
@@ -298,7 +289,7 @@ function eventCard(item, device, canViewScreenshots) {
     return h('article', { class: 'ws-card ws-card-shot', 'data-category': kind },
       commonHead('Снимок экрана', 'image'),
       viewer,
-      h('div', { class: 'ws-shot-meta' }, h('span', {}, dimensions), item.account ? h('span', { title: item.account }, shortAccount(item.account)) : null));
+      h('div', { class: 'ws-shot-meta' }, h('span', {}, dimensions), (item.account || item.accountName) ? h('span', {}, eventPerson(item)) : null));
   }
 
   if (kind === 'browser' && item.action === 'page-opened' && context.pageUrl) {
@@ -332,7 +323,7 @@ function eventCard(item, device, canViewScreenshots) {
     const app = context.application || context.processName;
     return h('article', { class: 'ws-card ws-card-app', 'data-category': kind },
       commonHead(item.actionLabel || 'Приложение', 'monitor'),
-      h('h3', { class: 'ws-card-title' }, val(app)),
+      h('h3', { class: 'ws-card-title' }, applicationLabel(app)),
       (context.durationMs || context.activityState) && h('p', { class: 'ws-line' },
         [
           context.activityState && (activityLabels[context.activityState] || context.activityState),
@@ -451,7 +442,7 @@ export async function openScreenshotsDialog({ device, canViewScreenshots = false
         ? h('a', { href: apiPath(`/fleet/devices/${id(device.id)}/screenshots/${id(item.id)}`), target: '_blank', rel: 'noopener noreferrer' }, 'Открыть')
         : '—';
       return [checkbox, date(item.occurredAt), bytesText(item.size), `${number(item.width)}×${number(item.height)}`,
-        val(item.account), item.inCase ? pill('В расследовании', 'info') : pill('Можно удалить', 'neutral'), open];
+        accountDisplay(item) || '—', item.inCase ? pill('В расследовании', 'info') : pill('Можно удалить', 'neutral'), open];
     });
     const pageCount = Math.max(1, Math.ceil(data.total / data.size));
     const pager = h('div', { class: 'fleet-pages' },
@@ -462,7 +453,7 @@ export async function openScreenshotsDialog({ device, canViewScreenshots = false
       h('p', { class: 'ws-dialog-lead' }, `Снимков: ${number(data.total)} · ${bytesText(data.totalBytes)} · в расследованиях: ${number(data.inCases)} · срок хранения: ${number(data.retentionDays)} дн.`),
       h('div', { class: 'actions' }, deleteSelected, deleteAll),
       h('div', { class: 'actions ws-muted' }, h('label', { for: 'ws-shots-before' }, 'Удалить снимки до'), beforeInput, deleteBefore),
-      table('Снимки экрана компьютера', [selectAll, 'Снят', 'Размер', 'Кадр', 'Учётная запись', 'Доступность', 'Просмотр'],
+      table('Снимки экрана компьютера', [selectAll, 'Снят', 'Размер', 'Кадр', 'Пользователь', 'Доступность', 'Просмотр'],
         rows, 'Снимков экрана у этого компьютера нет.', { sortable: false }),
       pageCount > 1 && pager);
     beforeInput.id = 'ws-shots-before';
@@ -799,7 +790,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
       action: item => item.actionLabel || item.action || labelForCategory(item.category),
       screenshot: item => item.context?.screenshotId ? 1 : 0,
       details: item => eventTableDetails(item),
-      account: item => item.account || '',
+      account: item => eventPerson(item),
       session: item => item.session || '',
     };
     const left = values[key](a), right = values[key](b);
@@ -811,7 +802,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
   function renderEventTable(canViewScreenshots) {
     const columns = [
       ['time', 'Время'], ['category', 'Категория'], ['action', 'Что произошло'], ['screenshot', 'Снимок'],
-      ['details', 'Подробности'], ['account', 'Учётная запись'], ['session', 'Сеанс'],
+      ['details', 'Подробности'], ['account', 'Пользователь'], ['session', 'Сеанс'],
     ];
     const rows = [...dayEvents].sort((a, b) => compareTable(a, b, tableSort.key));
     const heads = columns.map(([key, label]) => h('th', { scope: 'col', 'aria-sort': tableSort.key === key ? (tableSort.desc ? 'descending' : 'ascending') : null },
@@ -846,7 +837,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
         h('td', {}, h('strong', {}, val(item.actionLabel || item.action || labelForCategory(item.category)))),
         h('td', {}, shot),
         h('td', { class: 'ws-details-cell' }, eventTableDetails(item)),
-        h('td', {}, formatAccount(item.account)),
+        h('td', {}, eventPerson(item)),
         h('td', {}, val(item.session)),
       ]);
       return row;
@@ -1069,7 +1060,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
         const apps = [...item.applications.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([name]) => name);
         return h('li', {},
           h('span', { class: 'ws-avatar', 'aria-hidden': 'true' }, icon('users', 16)),
-          h('div', { class: 'ws-person-main' }, h('strong', { title: item.account }, formatAccount(item.account)),
+          h('div', { class: 'ws-person-main' }, h('strong', {}, personLabel(item)),
             h('small', {}, [
               item.sessions.size ? `Сеансы: ${[...item.sessions].join(', ')}` : '',
               item.duration ? `наблюдалось ${durationText(item.duration)}` : '',

@@ -6,7 +6,7 @@ export function timelineHref(values) {
 }
 
 export function subjectSearch({ period = () => ({}), destination = timelineHref, onSelect, includeCases = false } = {}) {
-  const search = form([field(includeCases ? 'Компьютер, учётная запись или дело' : 'Компьютер или учётная запись', 'subject', {
+  const search = form([field(includeCases ? 'Компьютер, пользователь или дело' : 'Компьютер или пользователь', 'subject', {
     type: 'search', placeholder: includeCases ? 'Имя ПК, логин или название дела' : 'Имя ПК или логин', required: true,
     minlength: 2, maxlength: 160, autocomplete: 'off', spellcheck: 'false',
   })], 'Найти', async (values, message) => {
@@ -25,10 +25,12 @@ export function subjectSearch({ period = () => ({}), destination = timelineHref,
           value: item.sourceKind === 'windows' ? { subjectDeviceId: item.deviceId } : { deviceId: item.deviceId },
           hint: item.sourceKind === 'wef' ? 'Коллектор WEF' : item.sourceKind === 'windows' ? 'Рабочая станция' : 'Источник событий',
         }))],
-        ['Учётные записи', 'users', list(data.accounts).map(item => ({
-          label: item.directoryName || item.account, stamp: item.lastSeenAt, value: { account: item.account },
-          hint: item.directoryName ? `SID из события · ${item.account}` : 'Учётная запись из события',
-        }))],
+        ['Пользователи', 'users', list(data.accounts).map(item => {
+          const name = item.accountName || item.directoryName || item.account;
+          const selectedName = item.accountName || item.directoryName || (/^S-1-/i.test(item.account || '') ? '' : item.account);
+          return { label: name, stamp: item.lastSeenAt, value: { accountName: selectedName || item.account },
+            hint: item.devices ? `Учётная запись Windows · компьютеров: ${item.devices}` : 'Учётная запись Windows' };
+        })],
         ['Назначенные учётные записи', 'users', list(data.configuredAccounts).map(item => ({
           label: item.configuredAccount, stamp: item.lastSeenAt, value: { configuredAccount: item.configuredAccount },
           hint: 'Назначена в настройке браузера',
@@ -39,8 +41,8 @@ export function subjectSearch({ period = () => ({}), destination = timelineHref,
       ];
       if (!groups.some(([, , items]) => items.length)) {
         message.replaceChildren(h('p', { class: 'subtle' }, includeCases
-          ? 'Совпадений нет. Проверьте начало имени, логина или название дела.'
-          : 'Совпадений нет. Проверьте начало имени или расширьте период событий.'));
+          ? 'Совпадений нет. Проверьте имя, логин или название дела.'
+          : 'Совпадений нет. Проверьте имя или логин и расширьте период событий.'));
         return;
       }
       message.replaceChildren(h('div', { class: 'subject-results' }, groups.filter(([, , items]) => items.length)

@@ -4,7 +4,9 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
+using System.Security;
 using System.Security.Principal;
+using Microsoft.Win32;
 using System.Text.Json;
 
 namespace DLPsimple.Client;
@@ -66,6 +68,7 @@ internal sealed class AgentContext : ApplicationContext
     private readonly string hostDomain;
     private readonly string[] ipAddresses;
     private readonly string activeAccount;
+    private readonly Dictionary<string, string> accountNames;
     private readonly NotifyIcon icon;
     private ToolStripMenuItem? mode;
     private ToolStripMenuItem? register;
@@ -113,6 +116,7 @@ internal sealed class AgentContext : ApplicationContext
         hostDomain = ReadHostDomain();
         ipAddresses = ReadIpAddresses();
         activeAccount = ReadActiveAccount();
+        accountNames = ReadAccountNames(account, activeAccount);
         registeredClient = MachineRegistration.Read();
         if (registeredClient is null)
         {
@@ -324,7 +328,7 @@ internal sealed class AgentContext : ApplicationContext
                     ? session.PendingGap : null;
                 await server.HeartbeatAsync(registered.Credentials, Program.Version, cachedPolicy?.Policy.Version ?? 0,
                     storage.Count + storage.CaptureCount, QueueState, sourceStatus, stop.Token,
-                    hostDomain, ipAddresses, activeAccount, Environment.MachineName);
+                    hostDomain, ipAddresses, activeAccount, Environment.MachineName, accountNames);
                 session.AcknowledgeGap(reportedGap);
             }
         }
@@ -794,6 +798,42 @@ internal sealed class AgentContext : ApplicationContext
     {
         try { return WindowsIdentity.GetCurrent().Name; }
         catch (Exception exception) when (exception is InvalidOperationException or PlatformNotSupportedException) { return ""; }
+    }
+
+    private static Dictionary<string, string> ReadAccountNames(string currentSid, string currentName)
+    {
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        Add(currentSid, currentName);
+        try
+        {
+            using var profiles = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList");
+            if (profiles is not null)
+                foreach (var sid in profiles.GetSubKeyNames()
+                    .Where(value => value.StartsWith("S-1-5-21-", StringComparison.OrdinalIgnoreCase)).Take(64))
+                    Add(sid, ResolveAccountName(sid));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            // The current profile name still remains available if the profile list cannot be read.
+        }
+        return names;
+
+        void Add(string? sid, string? name)
+        {
+            if (names.Count >= 64 || sid is not { Length: > 0 and <= 184 } ||
+                !sid.StartsWith("S-1-5-21-", StringComparison.OrdinalIgnoreCase) ||
+                !sid.Skip(4).All(part => part is '-' or >= '0' and <= '9') ||
+                name is not { Length: > 0 and <= 160 } || name.Trim() is not { Length: > 0 } trimmed ||
+                trimmed.Any(char.IsControl))
+                return;
+            names[sid.ToLowerInvariant()] = trimmed;
+        }
+    }
+
+    private static string ResolveAccountName(string sid)
+    {
+        try { return new SecurityIdentifier(sid).Translate(typeof(NTAccount)).Value; }
+        catch (Exception exception) when (exception is ArgumentException or SystemException or InvalidOperationException) { return ""; }
     }
 
     private static bool NetworkFailure(Exception exception) =>

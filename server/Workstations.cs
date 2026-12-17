@@ -29,11 +29,12 @@ internal static class Workstations
     }
 
     private static async Task<IResult> Coverage(Guid id, DateTimeOffset? from, DateTimeOffset? to, string? account,
-        string? configuredAccount, HttpContext http, Store store)
+        string? configuredAccount, string? accountName, HttpContext http, Store store)
     {
         var (start, end) = Devices.Period(from, to);
         var actor = Store.Require(account, "Учётная запись события", 160, 0);
         var assigned = Store.Require(configuredAccount, "Назначенная учётная запись", 160, 0);
+        var person = Store.Require(accountName, "Пользователь", 160, 0);
         await using var db = await store.Open(http.RequestAborted);
         var registration = await Store.Json(db, """
             SELECT jsonb_build_object('name',hostname,'kind',source_kind,'policyGroup',group_name)::text
@@ -76,6 +77,9 @@ internal static class Workstations
                 JOIN devices d ON d.id=e.device_id
                 WHERE (e.device_id=$1 OR e.subject_device_id=$1) AND e.occurred_at BETWEEN $2 AND $3
                   AND ($4='' OR lower(e.account)=lower($4)) AND ($5='' OR lower(e.configured_account)=lower($5))
+                  AND ($6='' OR lower(COALESCE(NULLIF(e.account_name,''),
+                      CASE WHEN e.account ~* '^S-1-[0-9]+(-[0-9]+)*$' THEN '' ELSE e.account END))=lower($6)
+                    OR lower(COALESCE(e.configured_account,''))=lower($6))
             ), counts AS (
                 SELECT device_id,CASE WHEN source_kind<>'windows' THEN source_kind
                   WHEN source='windows-session' AND category='session' THEN 'session'
@@ -102,30 +106,36 @@ internal static class Workstations
                 ORDER BY d.hostname,coalesce(c.bucket,n.bucket)),'[]')::text
             FROM channels c FULL JOIN counts n ON c.id=n.device_id AND c.bucket=n.bucket
             JOIN devices d ON d.id=coalesce(c.id,n.device_id)
-            """, id, start, end, actor, assigned);
+            """, id, start, end, actor, assigned, person);
         var observations = await Store.Json(db, """
             WITH intervals AS (
-                SELECT e.account,e.session,o.application,o.activity_state,
+                SELECT e.account,
+                    CASE WHEN e.account_name<>'' THEN e.account_name
+                         WHEN e.account ~* '^S-1-[0-9]+(-[0-9]+)*$' THEN '' ELSE e.account END account_name,
+                    e.session,o.application,o.activity_state,
                     tstzrange(greatest(e.occurred_at - o.duration_ms * interval '1 ms',$2),
                               least(e.occurred_at,$3),'[)') span
                 FROM events e JOIN workstation_observations o ON o.event_id=e.id
                 WHERE e.device_id=$1 AND e.occurred_at>$2 AND e.occurred_at<$3 + interval '1 minute'
                   AND e.occurred_at-o.duration_ms*interval '1 ms'<$3 AND $2<$3 AND $5=''
                   AND ($4='' OR lower(e.account)=lower($4))
+                  AND ($6='' OR lower(COALESCE(NULLIF(e.account_name,''),
+                      CASE WHEN e.account ~* '^S-1-[0-9]+(-[0-9]+)*$' THEN '' ELSE e.account END))=lower($6)
+                    OR lower(COALESCE(e.configured_account,''))=lower($6))
             ), unions AS (
-                SELECT account,session,application,activity_state,range_agg(span) spans
-                FROM intervals GROUP BY account,session,application,activity_state
+                SELECT account,account_name,session,application,activity_state,range_agg(span) spans
+                FROM intervals GROUP BY account,account_name,session,application,activity_state
             ), totals AS (
-                SELECT account,session,application,activity_state,
+                SELECT account,account_name,session,application,activity_state,
                     round(sum(extract(epoch FROM upper(span)-lower(span))*1000))::bigint duration_ms
                 FROM unions CROSS JOIN LATERAL unnest(spans) span
-                GROUP BY account,session,application,activity_state
+                GROUP BY account,account_name,session,application,activity_state
                 ORDER BY duration_ms DESC,account,session,application,activity_state LIMIT 101
             )
-            SELECT coalesce(jsonb_agg(jsonb_build_object('account',account,'session',session,'application',application,
-                'activityState',activity_state,'durationMs',duration_ms) ORDER BY duration_ms DESC,
-                account,session,application,activity_state),'[]')::text FROM totals
-            """, id, start, end, actor, assigned);
+            SELECT coalesce(jsonb_agg(jsonb_build_object('account',account,'accountName',account_name,'session',session,
+                'application',application,'activityState',activity_state,'durationMs',duration_ms)
+                ORDER BY duration_ms DESC,account,session,application,activity_state),'[]')::text FROM totals
+            """, id, start, end, actor, assigned, person);
         await Store.Audit(db, Accounts.Actor(http), "view_source_coverage", id.ToString());
         return Results.Ok(new { registration, sources, observations, from = start, to = end,
             policy = new { version = policy.GetProperty("version"), enabled = policy.GetProperty("enabled"),

@@ -1,4 +1,4 @@
-import { api, button, errorMessage, field, form, h, id, link, list, severityNames } from './ui.js';
+import { api, button, errorMessage, field, form, h, id, link, list, personLabel, severityNames } from './ui.js';
 
 export async function openAddToCaseDialog({ event, onAdded } = {}) {
   if (!event?.id) return;
@@ -53,7 +53,7 @@ export async function openAddToCaseDialog({ event, onAdded } = {}) {
   const to = new Date(center.valueOf() + hours).toISOString();
   const actionLabel = String(event.actionLabel || event.action || 'Событие').trim();
   const eventHost = event.eventHostname || event.hostname || '';
-  const eventAccount = event.account || event.configuredAccount || '';
+  const eventAccount = (event.account || event.accountName || event.configuredAccount) ? personLabel(event) : '';
   const defaultTitle = `Проверка: ${actionLabel}${eventHost ? ` · ${eventHost}` : ''}`.slice(0, 180);
   const defaultBasis = [
     `Событие «${actionLabel}»`,

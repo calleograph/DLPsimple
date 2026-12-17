@@ -73,6 +73,30 @@ internal static partial class DirectoryProfiles
             ON CONFLICT(integration_id) DO UPDATE SET synchronized_at=excluded.synchronized_at,
                 state_protected=excluded.state_protected
             """, id, at, SealSnapshot(secrets, id, state));
+        var directorySids = new List<string>();
+        var directoryNames = new List<string>();
+        foreach (var user in state.Users)
+        {
+            var display = user.Principal ?? (user.Login.Length > 0 ? user.Login : user.Name);
+            if (user.Sid is not { Length: > 0 and <= 184 } sid || display is not { Length: > 0 and <= 160 } name ||
+                name.Any(char.IsControl))
+                continue;
+            directorySids.Add(sid);
+            directoryNames.Add(name);
+        }
+        if (directorySids.Count > 0)
+        {
+            await Store.Execute(write, """
+                UPDATE events e SET account_name=n.name
+                FROM unnest($1::text[],$2::text[]) n(sid,name)
+                WHERE e.account_name='' AND lower(e.account)=lower(n.sid)
+                """, directorySids.ToArray(), directoryNames.ToArray());
+            await Store.Execute(write, """
+                UPDATE screenshots s SET account_name=n.name
+                FROM unnest($1::text[],$2::text[]) n(sid,name)
+                WHERE s.account_name='' AND lower(s.account)=lower(n.sid)
+                """, directorySids.ToArray(), directoryNames.ToArray());
+        }
         await Store.Execute(write, """
             UPDATE integration_settings SET last_flow_at=$2,last_flow_status='ok',last_flow_operation='directory_sync'
             WHERE id=$1 AND (last_flow_at IS NULL OR last_flow_at <= $3)
