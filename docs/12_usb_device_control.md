@@ -58,9 +58,11 @@
 
 ### Что проверено
 
-- Временная служба с тем же `DLPsimple.Client.exe --device-control` запускалась на W002 под LocalSystem, оставалась в состоянии `RUNNING` и писала `usb-control-status.json`; после исправления импорта `WTSGetActiveConsoleSessionId` (kernel32) служба переходит в рабочий статус и не завершается при ошибках перечисления устройств.
-- Сборка, установка/удаление службы проверяются в Windows CI (`test-installer.ps1`, `test-msi.ps1`: служба `DLPsimpleDeviceControl` должна быть запущена после установки и отсутствовать после удаления).
-- Сценарий WMI-ограничений подтверждён на VHD (см. выше).
+- Выпуск 0.20.1 опубликован (run `50291116201`, `test-authenticode`): Windows CI прошёл установку, запуск и удаление службы в `test-installer.ps1` и `test-msi.ps1`, серверный smoke и Linux-проверки. Стенд dlp1 обновлён операцией `cfa657aa-1876-4690-912b-20153a3830a9` до 0.20.1 (schema 39, commit `8e7070a90ddcf8aa9d113cfbc824b6b6aeecbb85`), пакет импортирован операцией `cc5f6d1b-601a-4ff0-9288-b75a8dd4da9b`. Первая попытка операции `fcf1c057-2c6c-4e91-ba63-45e9fd9981a9` отклонена проверкой свободного места (<1 ГиБ на разделе комплектов); старые комплекты релизов удалены (оставлены v0.19.2 и v0.20.1), после чего обновление прошло.
+- W002 автоматически обновился 0.19.2 → 0.20.1 за 9 секунд (`auto-update.log`: `installing 0.20.1 from 0.19.2` 12:22:44Z, `updated 0.19.2 -> 0.20.1` 12:22:53Z), `ProductVersion 0.20.1+8e7070a90ddcf8aa9d113cfbc824b6b6aeecbb85`. Установщик создал и запустил службу `DLPsimpleDeviceControl` (Automatic, процесс от `NT AUTHORITY\SYSTEM` в сеансе 0 с `--device-control`), heartbeat показал `usb-control: monitor`, `usb-device: disabled`, `queueDepth: 0`.
+- Проверка доставки политики: временная версия 17 с `usbControlEnabled: true`, `usbControlMode: block`, `usbAllowedDevices: ["SERIAL123", "vid:1234:abcd"]`, `usbAllowedClasses: ["flash"]`, `usbExceptedUsers: ["S-1-5-21-1-2-3-1001"]` применена; `usb-control-status.json` на W002: `status: blocking`, `mode: block`, `enabled: true`, `policyVersion: 17`, `activeUser: W002\user1`, `lastError: ""`; heartbeat — `usb-control: blocking`. Исходная политика восстановлена версией 18 (`usbControlEnabled: false`, `usbControlMode: monitor`), служба вернулась в `monitor`, очередь 0.
+- Установка/запуск/удаление `DeviceControlService.ps1` дополнительно проверены на W002 вручную на временной службе с новым исполняемым файлом (статус `monitor`, policyVersion 16, activeUser `W002\user1`); после удаления служба и каталог состояния отсутствуют.
+- Сценарий WMI-ограничений подтверждён на VHD (см. выше): `MSFT_Disk.Offline/Online/SetAttributes` работают на реальном Windows 10 W002.
 
 ### Физический USB-том на W002
 
