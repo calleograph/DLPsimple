@@ -66,6 +66,7 @@ internal sealed class Retention(Store store, Secrets secrets, ILogger<Retention>
         await Store.Execute(db, "DELETE FROM enrollment_tokens WHERE expires_at<now()");
         await Store.Execute(db, "DELETE FROM visual_upload_tickets WHERE expires_at<now()");
         await Store.Execute(db, "DELETE FROM notifications WHERE created_at < now() - interval '180 days'");
+        await Store.Execute(db, "DELETE FROM webhook_deliveries WHERE created_at < now() - interval '90 days'");
         var software = await SoftwareInventory.Prune(db);
         var hardware = await HardwareInventory.Prune(db);
         var aiInventory = await AiInventory.Prune(db);

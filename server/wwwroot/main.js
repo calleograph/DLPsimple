@@ -7,6 +7,7 @@ import { subjectSearch } from './subject-search.js';
 import { incidents, integrations, retention, rules, sources } from './governance.js';
 import { reportsPage } from './reports.js';
 import { notifications } from './notifications.js';
+import { apiKeys } from './api-keys.js';
 import { fileStores } from './file-stores.js';
 
 const routes = [
@@ -22,6 +23,7 @@ const routes = [
   ['Управление', [
     ['policies', 'Политики', policies, 'настройки сбора исключения'],
     ['retention', 'Хранение данных', retention, 'ретеншн очистка сроки категории'],
+    ['api', 'Публичный API', apiKeys, 'api ключи интеграции события доступ вебхуки'],
     ['software', 'Приложения Windows', software, 'инвентаризация установленное ПО версии'],
     ['rules', 'Правила анализа', rules, 'события шаблоны контент условия'],
     ['sources', 'Источники аудита', sources, 'интеграции события корпоративные системы'],
@@ -39,7 +41,7 @@ const routes = [
   ]],
 ];
 
-const adminOnly = ['devices', 'policies', 'retention', 'software', 'settings', 'releases', 'remote-install', 'diagnostics', 'operations', 'rules', 'sources', 'integrations'];
+const adminOnly = ['devices', 'policies', 'retention', 'api', 'software', 'settings', 'releases', 'remote-install', 'diagnostics', 'operations', 'rules', 'sources', 'integrations'];
 const ownerOnly = ['users', 'audit', 'file-stores'];
 const analystOnly = ['events', 'cases', 'incidents', 'reports', 'notifications'];
 const canManage = (role) => role === 'admin' || role === 'owner';

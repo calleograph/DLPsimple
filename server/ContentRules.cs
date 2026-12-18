@@ -94,7 +94,22 @@ internal static class ContentRules
         new("powershell-suspicious", "Подозрительная команда PowerShell",
             "Ищет в блоках сценария PowerShell загрузку и запуск кода.", "powershell", "high", "all",
             "scriptText", "regex",
-            @"(?i)(downloadstring|invoke-expression|(^|[^a-z])iex([^a-z]|$)|frombase64string|net[.]webclient|encodedcommand|mimikatz|sekurlsa)", [])
+            @"(?i)(downloadstring|invoke-expression|(^|[^a-z])iex([^a-z]|$)|frombase64string|net[.]webclient|encodedcommand|mimikatz|sekurlsa)", []),
+        new("clipboard-bank-card", "Номер банковской карты в буфере",
+            "Проверяет цифровые последовательности по алгоритму Луна.", "clipboard", "high", "all",
+            "clipboardText", "detector", "bank-card", []),
+        new("clipboard-inn", "ИНН в буфере обмена",
+            "Находит ИНН из 10 или 12 цифр с проверкой контрольного разряда.", "clipboard", "medium", "all",
+            "clipboardText", "detector", "ru-inn", []),
+        new("clipboard-snils", "СНИЛС в буфере обмена",
+            "Находит СНИЛС с проверкой контрольной суммы.", "clipboard", "medium", "all",
+            "clipboardText", "detector", "ru-snils", []),
+        new("clipboard-email", "Адрес электронной почты в буфере",
+            "Реагирует на адрес почты в скопированном тексте.", "clipboard", "low", "all",
+            "clipboardText", "detector", "email", []),
+        new("document-inn", "ИНН в документе",
+            "Проверяет извлечённый текст документа, переданного через документный шлюз.", "file", "medium", "all",
+            "documentText", "detector", "ru-inn", [])
     ];
 
     private static IResult PresetsRoute() => Results.Ok(Presets);
@@ -339,7 +354,7 @@ internal static class ContentRules
         if (field is not ("action" or "result" or "source" or "account" or "documentText" or "keyboardText" or "clipboardText" or "scriptText") &&
             !Devices.IsMetadata(field))
             throw new RequestError("Укажите поддерживаемое поле правила.");
-        var mode = Store.EnumValue(input.Mode, "Сравнение", "equals", "contains", "regex", "dictionary");
+        var mode = Store.EnumValue(input.Mode, "Сравнение", "equals", "contains", "regex", "dictionary", "detector");
         var pattern = mode == "dictionary"
             ? Store.Paragraph(input.Pattern, "Словарь", 8192, 1)
             : Store.Require(input.Pattern, "Условие", 256);
@@ -370,7 +385,13 @@ internal static class ContentRules
             if (words.Length is < 1 or > 64 || words.Any(word => word.Length > 128))
                 throw new RequestError("Словарь должен содержать от 1 до 64 строк по 128 символов.");
         }
-        return new CompiledCondition(input.Field!, input.Mode!, input.Pattern!, regex, words);
+        string? detector = null;
+        if (input.Mode == "detector")
+        {
+            Detectors.Validate(input.Pattern);
+            detector = input.Pattern;
+        }
+        return new CompiledCondition(input.Field!, input.Mode!, input.Pattern!, regex, words, detector);
     }
 
     internal static async Task<IReadOnlyList<Rule>> Active(NpgsqlConnection db)
@@ -403,7 +424,13 @@ internal static class ContentRules
             while (await rows.ReadAsync())
                 added.Add((rows.GetGuid(0), rows.GetString(1), rows.GetString(2)));
         foreach (var item in added)
+        {
             await Notifications.CreateIncident(db, item.Id, item.Label, item.Severity);
+            await Webhooks.Enqueue(db, "incident.created", new
+            {
+                incidentId = item.Id, rule = item.Label, severity = item.Severity, eventId, createdAt = DateTime.UtcNow
+            });
+        }
         return added.Count;
     }
 
@@ -458,7 +485,13 @@ internal static class ContentRules
                 VALUES($1,$2,$3,$4,$5) ON CONFLICT(rule_id,event_id) DO NOTHING RETURNING id
                 """, Guid.NewGuid(), rule.Id, rule.Label, eventId, rule.Severity);
             if (id != Guid.Empty)
+            {
                 await Notifications.CreateIncident(db, id, rule.Label, rule.Severity);
+                await Webhooks.Enqueue(db, "incident.created", new
+                {
+                    incidentId = id, rule = rule.Label, severity = rule.Severity, eventId, createdAt = DateTime.UtcNow
+                });
+            }
         }
     }
 
@@ -476,7 +509,8 @@ internal static class ContentRules
         string Group, string Description, Condition First, Condition[] Additional, CompiledCondition[] Compiled);
     internal sealed record Rule(Guid Id, string Label, string Category, string Severity, string Effect, string Logic,
         CompiledCondition[] Conditions);
-    internal sealed record CompiledCondition(string Field, string Mode, string Pattern, Regex? Regex, string[] Words)
+    internal sealed record CompiledCondition(string Field, string Mode, string Pattern, Regex? Regex, string[] Words,
+        string? Detector = null)
     {
         internal bool Matches(string? raw, bool failClosed)
         {
@@ -489,6 +523,7 @@ internal static class ContentRules
                     "contains" => raw.Contains(Pattern, StringComparison.OrdinalIgnoreCase),
                     "regex" => Regex!.IsMatch(raw),
                     "dictionary" => Words.Any(word => raw.Contains(word, StringComparison.OrdinalIgnoreCase)),
+                    "detector" => Detector is not null && Detectors.Matches(Detector, raw),
                     _ => false
                 };
             }

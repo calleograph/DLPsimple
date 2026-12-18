@@ -829,7 +829,9 @@ function workstationDetails(deviceId) {
 }
 
 export async function policies(main, { refresh }) {
-  const items = list(await api('/policies')).sort((a, b) => Number(b.version) - Number(a.version));
+  const [policyItems, presetItems] = await Promise.all([api('/policies'), api('/policies/presets').catch(() => [])]);
+  const presets = list(presetItems);
+  const items = list(policyItems).sort((a, b) => Number(b.version) - Number(a.version));
   const versions = new Map();
   for (const item of items) if (!versions.has(item.group || '')) versions.set(item.group || '', item);
   const scope = new URLSearchParams(location.hash.split('?')[1] || '').get('group') || '';
@@ -902,6 +904,38 @@ export async function policies(main, { refresh }) {
       if (group !== scope) location.hash = navigate(group);
       else await refresh();
     });
+  const presetControl = field('Шаблон политики', 'policyPreset', {
+    choices: { '': 'Выберите готовый шаблон…', ...Object.fromEntries(presets.map(item => [item.key, item.name])) },
+    hint: 'Шаблон заполнит категории и параметры. Проверьте значения и опубликуйте политику.',
+  });
+  const presetSelect = presetControl.querySelector('select');
+  presetSelect.addEventListener('change', () => {
+    const preset = presets.find(item => item.key === presetSelect.value);
+    if (!preset) return;
+    edit.querySelector('input[name="enabled"]').checked = preset.enabled === true;
+    for (const box of edit.querySelectorAll('input[name="category"]')) {
+      box.checked = list(preset.categories).includes(box.value);
+    }
+    edit.elements.applications.value = list(preset.applications).join('\n');
+    edit.elements.keyboardApplications.value = list(preset.keyboardApplications).join('\n') || '*';
+    edit.elements.keyboardExcludedApplications.value = list(preset.keyboardExcludedApplications).join('\n');
+    edit.elements.screenIntervalSeconds.value = preset.screenIntervalSeconds ?? 300;
+    edit.elements.screenEventDelaySeconds.value = preset.screenEventDelaySeconds ?? 60;
+    edit.elements.screenJpegQuality.value = preset.screenJpegQuality ?? 55;
+    edit.elements.screenMaxSide.value = preset.screenMaxSide ?? 1280;
+    edit.elements.aiClients.value = list(preset.aiClients).join('\n') || defaultAiClients.join('\n');
+    edit.querySelector('input[name="aiDetectSecrets"]').checked = preset.aiDetectSecrets === true;
+    edit.querySelector('input[name="aiCaptureOnFocus"]').checked = preset.aiCaptureOnFocus === true;
+    edit.elements.description.value = preset.description || '';
+    feedback.replaceChildren(h('p', { class: 'notice success' }, `Применён шаблон «${preset.name}». Проверьте параметры перед публикацией.`));
+  });
+  const activeCategories = list(current.categories);
+  const modulePanel = panel('Активные модули политики', h('div', { class: 'panel-body stack' },
+    h('p', { class: 'subtle' }, 'Состав текущей версии политики на момент открытия страницы. Пароли, поля ввода паролей и экран входа не записываются всегда.'),
+    h('div', { class: 'actions' }, Object.entries(policyCategories).map(([key, text]) =>
+      pill(text, activeCategories.includes(key) ? 'good' : 'neutral'))),
+    h('small', { class: 'subtle' }, `Клавиатура: приложения — ${list(current.keyboardApplications).join(', ') || '*'}`
+      + `; исключено — ${list(current.keyboardExcludedApplications).join(', ') || 'нет'}.`)));
   const history = items.map((item) => [mono(item.version), groupLabel(item.group), pill(item.enabled ? 'Включён' : 'Выключен', item.enabled ? 'good' : 'neutral'),
     list(item.categories).map(categoryName).join(', ') || '—', val(item.description), item === versions.get(item.group || '') ? 'Текущая версия' : button('Вернуть', { onclick: async () => {
       if (!await confirmAction('Вернуть настройки политики?', `Версия ${item.version} станет основой действующей политики.`, 'Вернуть настройки')) return;
@@ -909,7 +943,9 @@ export async function policies(main, { refresh }) {
       catch (error) { feedback.replaceChildren(errorMessage(error)); }
     } })]);
   main.replaceChildren(title('Политики мониторинга', 'Настройте разрешённые категории и состав сбора на рабочих станциях.'), feedback,
-    panel('Редактор политики', h('div', { class: 'panel-body limited stack' }, scopeControl, edit), current.version !== undefined && mono(current.version)),
+    panel('Редактор политики', h('div', { class: 'panel-body limited stack' },
+      scopeControl, presets.length > 0 && presetControl, edit), current.version !== undefined && mono(current.version)),
+    modulePanel,
     panel('История изменений', table('Версии политик', ['Версия', 'Группа', 'Сбор', 'Категории', 'Описание', 'Восстановление'], history, 'Политики ещё не опубликованы.')));
 }
 
@@ -1029,7 +1065,7 @@ export async function audits(main, { refresh }) {
     view_directory_snapshot: 'Просмотр снимка каталога', view_related_investigations: 'Просмотр связанных расследований',
     view_source_coverage: 'Просмотр покрытия источников', view_workstation_inventory: 'Просмотр инвентаря компьютера',
     view_incidents: 'Просмотр инцидентов', update_incident: 'Изменение инцидента', update_settings: 'Изменение настроек', check_origin: 'Проверка адреса сервера',
-    configure_keyboard_policy: 'Настройка политики ввода с клавиатуры', save_retention_rule: 'Сохранение правила хранения', remove_retention_rule: 'Удаление правила хранения', bulk_status_incidents: 'Массовое изменение инцидентов', archive_incident: 'Архивирование инцидента', restore_incident: 'Восстановление инцидента', create_report_definition: 'Создание отчёта', update_report_definition: 'Изменение отчёта', remove_report_definition: 'Удаление отчёта', send_saved_report: 'Отправка отчёта', run_report_definition: 'Запуск отчёта', read_notification: 'Прочтение уведомления', read_all_notifications: 'Прочтение уведомлений',
+    configure_keyboard_policy: 'Настройка политики ввода с клавиатуры', create_api_key: 'Создание ключа API', revoke_api_key: 'Отзыв ключа API', api_access: 'Доступ к публичному API', retry_webhook_delivery: 'Повтор доставки Webhook', save_retention_rule: 'Сохранение правила хранения', remove_retention_rule: 'Удаление правила хранения', bulk_status_incidents: 'Массовое изменение инцидентов', archive_incident: 'Архивирование инцидента', restore_incident: 'Восстановление инцидента', create_report_definition: 'Создание отчёта', update_report_definition: 'Изменение отчёта', remove_report_definition: 'Удаление отчёта', send_saved_report: 'Отправка отчёта', run_report_definition: 'Запуск отчёта', read_notification: 'Прочтение уведомления', read_all_notifications: 'Прочтение уведомлений',
     write_policy: 'Публикация политики', rollback_policy: 'Возврат политики', retention_delete_events: 'Удаление событий по сроку хранения',
     retention_delete_ai: 'Удаление событий контроля ИИ по сроку', retention_delete_ai_inventory: 'Удаление ИИ-инвентаря по сроку',
     queue_backup: 'Запуск резервного копирования', queue_update: 'Запуск обновления', queue_rollback: 'Запуск отката',
@@ -1286,12 +1322,15 @@ export async function settings(main, { session, refresh }) {
       value: data.screenshotRetentionDays ?? 14, hint: 'Снимки, привязанные к расследованиям, не удаляются автоматически.' }),
     field('Срок хранения данных контроля ИИ, дней', 'aiRetentionDays', { type: 'number', required: true, min: 1, max: 3650,
       value: data.aiRetentionDays ?? 30, hint: 'События контроля ИИ и ИИ-инвентарь. Связанные с расследованиями события не удаляются.' }),
+    h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'apiEnabled', checked: data.apiEnabled === true }),
+      'Разрешить публичный API (по умолчанию выключен)'),
     originField,
   ], 'Сохранить настройки', async (values, message) => {
     const body = Object.fromEntries(values);
     body.retentionDays = Number(body.retentionDays);
     body.screenshotRetentionDays = Number(body.screenshotRetentionDays);
     body.aiRetentionDays = Number(body.aiRetentionDays);
+    body.apiEnabled = values.has('apiEnabled');
     const updated = await api('/settings', { method: 'PATCH', body });
     savedAddress.textContent = updated.publicOrigin;
     message.replaceChildren(h('p', { class: 'notice success' }, 'Настройки сохранены.'));
@@ -1339,6 +1378,8 @@ function configuration(general, refresh, savedAddress) {
     try {
       const current = await api('/settings');
       for (const key of ['organization', 'timezone', 'retentionDays', 'publicOrigin']) general.elements.namedItem(key).value = current[key] ?? '';
+      const apiBox = general.querySelector('input[name="apiEnabled"]');
+      if (apiBox) apiBox.checked = current.apiEnabled === true;
       savedAddress.textContent = current.publicOrigin || 'Не задан';
       general.elements.namedItem('publicOrigin').dispatchEvent(new Event('input', { bubbles: true }));
     } catch (error) {

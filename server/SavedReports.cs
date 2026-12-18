@@ -114,13 +114,19 @@ internal static class SavedReports
     private static async Task<IResult> Run(Guid id, string? format, DateTimeOffset? from, DateTimeOffset? to,
         HttpContext http, Store store, Secrets secrets)
     {
-        var type = Store.EnumValue(string.IsNullOrWhiteSpace(format) ? "json" : format, "Формат отчёта", "json", "csv", "html");
         await using var db = await store.Open(http.RequestAborted);
+        return await RunCore(db, secrets, id, format, from, to, Accounts.Actor(http));
+    }
+
+    internal static async Task<IResult> RunCore(NpgsqlConnection db, Secrets secrets, Guid id, string? format,
+        DateTimeOffset? from, DateTimeOffset? to, string actor)
+    {
+        var type = Store.EnumValue(string.IsNullOrWhiteSpace(format) ? "json" : format, "Формат отчёта", "json", "csv", "html");
         var definition = (await ReadDefinitions(db, "WHERE id=$1", id)).FirstOrDefault()
             ?? throw new RequestError("Отчёт не найден.", 404);
         var (start, end) = ReportPeriod(definition, from, to);
-        var result = await Build(db, secrets, definition, start, end, http.RequestAborted);
-        await Store.Audit(db, Accounts.Actor(http), "run_report_definition", $"{id:D}:{type}");
+        var result = await Build(db, secrets, definition, start, end, CancellationToken.None);
+        await Store.Audit(db, actor, "run_report_definition", $"{id:D}:{type}");
         return type switch
         {
             "csv" => Results.File(Csv(result.Columns, result.Rows), "text/csv; charset=utf-8",

@@ -33,6 +33,7 @@ internal static class Administration
         api.MapPatch("/settings", UpdateSettings).RequireAuthorization("manage");
         api.MapPost("/settings/origin-check", CheckOrigin).RequireAuthorization("manage");
         api.MapGet("/policies", Policies).RequireAuthorization("manage");
+        api.MapGet("/policies/presets", PresetsRoute).RequireAuthorization("manage");
         api.MapGet("/policies/effective", ReadFleetPolicy).RequireAuthorization("manage");
         api.MapPost("/policies", WritePolicy).RequireAuthorization("manage");
         api.MapPost("/policies/{version:int}/rollback", RollbackPolicy).RequireAuthorization("manage");
@@ -195,7 +196,8 @@ internal static class Administration
     internal static Task<JsonElement> GetSettings(NpgsqlConnection db) => Store.Json(db, """
         SELECT jsonb_build_object('organization',organization,'timezone',timezone,
                                   'retentionDays',retention_days,'screenshotRetentionDays',screenshot_retention_days,
-                                  'aiRetentionDays',ai_retention_days,'publicOrigin',public_origin)::text
+                                  'aiRetentionDays',ai_retention_days,'publicOrigin',public_origin,
+                                  'apiEnabled',api_enabled)::text
         FROM settings WHERE singleton
         """);
 
@@ -219,8 +221,8 @@ internal static class Administration
         await using var tx = await db.BeginTransactionAsync();
         await Store.Execute(db, """
             UPDATE settings SET organization=$1,timezone=$2,retention_days=$3,public_origin=$4,
-                screenshot_retention_days=$5,ai_retention_days=$6 WHERE singleton
-            """, organization, timezone, input.RetentionDays, origin, screenshotRetention, aiRetention);
+                screenshot_retention_days=$5,ai_retention_days=$6,api_enabled=COALESCE($7,api_enabled) WHERE singleton
+            """, organization, timezone, input.RetentionDays, origin, screenshotRetention, aiRetention, input.ApiEnabled);
         await Store.Audit(db, Accounts.Actor(http), "update_settings", "settings");
         await tx.CommitAsync();
         return Results.Ok(await GetSettings(db));
@@ -282,6 +284,23 @@ internal static class Administration
         return Results.Ok(await Store.Json(db,
             $"SELECT {PolicyJson}::text FROM ({query}) p", target));
     }
+
+    private static readonly PolicyPreset[] Presets =
+    [
+        new("basic-audit", "Базовый аудит", "Сеансы, приложения, процессы, PowerShell и административные события.",
+            true, ["session", "application", "process", "powershell", "administration", "security",
+                "software-inventory", "hardware-inventory"], ["*"], ["*"], [], 300, 60, 55, 1280, [], false, false),
+        new("dlp-standard", "DLP-контроль", "Расширенный контроль каналов: файлы, USB, печать, буфер, клавиатура, экран и браузер.",
+            true, ["session", "application", "process", "powershell", "administration", "security", "browser",
+                "file", "usb", "keyboard", "clipboard", "screen", "screen-events", "software-inventory",
+                "hardware-inventory"], ["*"], ["*"], [], 300, 60, 55, 1280, [], false, false),
+        new("ai-control", "Контроль ИИ-клиентов", "Фокус ИИ-клиентов, проверка буфера на секреты и снимки экрана при переходе.",
+            true, ["session", "application", "process", "ai", "screen", "screen-events"], ["*"], ["*"], [],
+            300, 60, 55, 1280, ["chatgpt.exe", "claude.exe", "cursor.exe", "windsurf.exe", "codex.exe", "opencode.exe"],
+            true, true)
+    ];
+
+    private static IResult PresetsRoute() => Results.Ok(Presets);
 
     private static async Task<IResult> Policies(Store store)
     {
@@ -613,7 +632,7 @@ internal static class Administration
     }
 
     internal sealed record SettingInput(string? Organization, string? Timezone, int RetentionDays, string? PublicOrigin,
-        int? ScreenshotRetentionDays = null, int? AiRetentionDays = null);
+        int? ScreenshotRetentionDays = null, int? AiRetentionDays = null, bool? ApiEnabled = null);
     internal sealed record OriginCheckInput(string? PublicOrigin);
     internal sealed record PolicyInput(bool Enabled, string[]? Categories, string[]? Applications, string? Contact,
         string? Description, string? Group, string[]? ContentFields, string[]? WindowTitles = null,
@@ -622,6 +641,10 @@ internal static class Administration
         AiControlInput? AiControl = null, string[]? KeyboardApplications = null,
         string[]? KeyboardExcludedApplications = null);
     internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
+    internal sealed record PolicyPreset(string Key, string Name, string Description, bool Enabled, string[] Categories,
+        string[] Applications, string[] KeyboardApplications, string[] KeyboardExcludedApplications,
+        int ScreenIntervalSeconds, int ScreenEventDelaySeconds, int ScreenJpegQuality, int ScreenMaxSide,
+        string[] AiClients, bool AiDetectSecrets, bool AiCaptureOnFocus);
     internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
         DateTimeOffset ReleasedAt, string Notes, string CompatibleServer,
         string? MsiName = null, string? MsiSha256 = null, long? MsiSize = null,

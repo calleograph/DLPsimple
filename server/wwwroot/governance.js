@@ -25,7 +25,8 @@ const supportedFields = {
   pageUrl: 'Адрес страницы', requestUrl: 'Адрес запроса', requestStatus: 'Код или состояние запроса',
   requestType: 'Тип ресурса', requestMethod: 'Метод запроса', requestError: 'Ошибка запроса',
 };
-const modes = { equals: 'Точное совпадение', contains: 'Содержит', regex: 'Регулярное выражение', dictionary: 'Словарь' };
+const modes = { equals: 'Точное совпадение', contains: 'Содержит', regex: 'Регулярное выражение', dictionary: 'Словарь',
+  detector: 'Встроенный детектор (ru-inn, ru-snils, bank-card, email, password-like)' };
 const logicNames = { all: 'Все условия (И)', any: 'Любое условие (ИЛИ)' };
 const statuses = { new: 'Новый', review: 'На рассмотрении', resolved: 'Решён' };
 const priorities = { low: 'Низкий', medium: 'Средний', high: 'Высокий', critical: 'Критический' };
@@ -100,7 +101,7 @@ function ruleCondition() {
   return h('div', { class: 'rule-condition' }, field('Поле', 'field', { choices: supportedFields, required: true }),
     field('Сравнение', 'mode', { choices: modes, value: 'contains' }),
     field('Значение или шаблон', 'pattern', { type: 'textarea', rows: 2, required: true, maxlength: 8192,
-      hint: 'Для словаря укажите по одному слову или выражению в строке.' }));
+      hint: 'Словарь — по одному слову в строке. Детектор — имя: ru-inn, ru-snils, bank-card, email или password-like.' }));
 }
 
 function setRuleCondition(container, condition = {}) {
@@ -381,7 +382,8 @@ export async function retention(main, { refresh }) {
 }
 
 const integrationTypes = { ldaps: 'Каталог AD по LDAPS', smtp: 'SMTP с STARTTLS', exchange: 'HTTPS-интерфейс Exchange',
-  syslog: 'Syslog по TLS', s3: 'S3-совместимое хранилище', ollama: 'Локальный API Ollama' };
+  syslog: 'Syslog по TLS', s3: 'S3-совместимое хранилище', ollama: 'Локальный API Ollama',
+  webhook: 'Webhook (HTTPS)' };
 const schemes = { ldaps: 'ldaps', smtp: 'smtp', syslog: 'tls' };
 const integrationStatus = (value) => value === 'ok' ? pill('Связь подтверждена', 'good')
   : value === 'error' ? pill('Ошибка проверки', 'bad') : pill('Не проверено');
@@ -389,7 +391,7 @@ const probeStages = { address: 'Адрес каталога', bind: 'TLS и сл
 const integrationOperations = { incident_notice: 'Уведомление об инциденте', incident_syslog: 'Отправка события в SIEM',
   document_delivery: 'Передача проверенного документа',
   material_analysis: 'Анализ материала', material_s3_copy: 'Сохранение копии в S3', material_s3_read: 'Чтение копии из S3',
-  directory_sync: 'Синхронизация каталога', saved_report: 'Рассылка отчёта' };
+  directory_sync: 'Синхронизация каталога', saved_report: 'Рассылка отчёта', webhook_delivery: 'Доставка Webhook' };
 
 export async function integrations(main, { refresh, session }) {
   const items = list(await api('/integrations'));
@@ -399,14 +401,18 @@ export async function integrations(main, { refresh, session }) {
   const renderParameters = () => {
     const kind = kindControl.querySelector('select').value;
     const scheme = schemes[kind] || 'https';
-    const identity = kind !== 'syslog';
+    const identity = !['syslog', 'webhook'].includes(kind);
     const needAuth = ['ldaps', 's3'].includes(kind);
     parameters.replaceChildren(field(kind === 'ldaps' ? 'Адрес контроллера домена' : 'Адрес службы', 'endpoint', { type: 'url', required: true, maxlength: 800,
-      placeholder: kind === 'ldaps' ? 'ldaps://dc01.example.org:636' : `${scheme}://server.example.org`,
-      hint: kind === 'ldaps' ? 'Используйте служебную запись с правом чтения. DNS-имя должно совпадать с именем в сертификате контроллера домена.' : `Схема подключения ${scheme}://.` }), ...(identity ? [h('div', { class: 'field-row' },
+      placeholder: kind === 'ldaps' ? 'ldaps://dc01.example.org:636' : kind === 'webhook' ? 'https://hooks.example.org/dlpsimple' : `${scheme}://server.example.org`,
+      hint: kind === 'ldaps' ? 'Используйте служебную запись с правом чтения. DNS-имя должно совпадать с именем в сертификате контроллера домена.'
+        : kind === 'webhook' ? 'HTTPS-адрес приёмника событий. Подпись HMAC-SHA256 передаётся в заголовке X-DLP-Signature.' : `Схема подключения ${scheme}://.` }), ...(identity ? [h('div', { class: 'field-row' },
       field(kind === 'ldaps' ? 'Служебное имя (Bind DN или UPN)' : kind === 's3' ? 'Ключ доступа' : 'Учётная запись',
         'username', { required: needAuth, maxlength: 512, autocomplete: 'off' }),
       field(kind === 's3' ? 'Секретный ключ' : 'Пароль или секрет', 'password', { type: 'password', required: needAuth, maxlength: 512, autocomplete: 'new-password' }))] : []),
+    ...(kind === 'webhook' ? [field('Секрет подписи (HMAC-SHA256)', 'password', { type: 'password', required: true,
+      minlength: 16, maxlength: 128, autocomplete: 'new-password',
+      hint: 'Не менее 16 символов. Не отображается после сохранения.' })] : []),
     ...(kind === 'ldaps' ? [field('Base DN проверяемой области', 'scope', { placeholder: 'DC=example,DC=org', maxlength: 512, required: true,
       hint: 'Укажите точную запись, на которую у служебной учётной записи есть право чтения.' }),
       disclosure('УЦ этого профиля', [h('p', { class: 'subtle' }, 'Оставьте поле пустым, чтобы использовать системные УЦ.'), directoryCaField()])] : []),
@@ -451,7 +457,7 @@ export async function integrations(main, { refresh, session }) {
       pill(item.flowStatus === 'ok' ? 'Обмен подтверждён' : 'Ошибка обмена', item.flowStatus === 'ok' ? 'good' : 'bad'),
       h('small', {}, integrationOperations[item.flowOperation] || item.flowOperation),
       h('small', {}, date(item.flowAt)))
-      : ['smtp', 'syslog', 'ollama', 's3', 'ldaps'].includes(item.kind) ? 'Обмена ещё не было' : '—';
+      : ['smtp', 'syslog', 'ollama', 's3', 'ldaps', 'webhook'].includes(item.kind) ? 'Обмена ещё не было' : '—';
     return [h('strong', {}, item.name), integrationTypes[item.kind], mono(item.endpoint), status, tested, flow,
       h('div', { class: 'actions' }, check, remove)];
   });

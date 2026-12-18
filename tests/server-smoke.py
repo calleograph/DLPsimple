@@ -1285,6 +1285,52 @@ def verify_reports_notifications_and_retention(call):
            "retention rule removal")
 
 
+def verify_detectors_and_presets(call, enrollment):
+    presets = call("GET", "/policies/presets", actor="admin")
+    expect(len(presets) >= 3 and all(item["categories"] for item in presets), "policy presets are available")
+    call("GET", "/policies/presets", actor="analyst", status=403)
+    rule_presets = call("GET", "/rules/presets", actor="admin")
+    expect(any(item["key"] == "clipboard-bank-card" and item["mode"] == "detector" for item in rule_presets),
+           "built-in detector rule presets are available")
+    group = "Detector Trial"
+    token = call("POST", "/enrollment-tokens", actor="admin", data={"group": group, "minutes": 5})["token"]
+    device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname="detector-client"))
+    call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["clipboard"], applications=[],
+         group=group, description="Detector clipboard policy"))
+    call("POST", "/rules", actor="admin", status=400, data=dict(label="Unknown detector", category="clipboard",
+         field="clipboardText", mode="detector", pattern="not-a-detector", severity="low", effect="detect"))
+    card_rule = call("POST", "/rules", actor="admin", data=dict(label="Card detector", category="clipboard",
+        field="clipboardText", mode="detector", pattern="bank-card", severity="high", effect="detect"))
+    inn_rule = call("POST", "/rules", actor="admin", data=dict(label="INN detector", category="clipboard",
+        field="clipboardText", mode="detector", pattern="ru-inn", severity="medium", effect="detect"))
+    snils_rule = call("POST", "/rules", actor="admin", data=dict(label="SNILS detector", category="clipboard",
+        field="clipboardText", mode="detector", pattern="ru-snils", severity="medium", effect="detect"))
+    now = dt.datetime.now(dt.timezone.utc)
+
+    def event(text):
+        return dict(id=str(uuid.uuid4()), occurredAt=now.isoformat(), category="clipboard", source="windows-clipboard",
+                    account="S-1-5-21-1-2-3-1000", session="2", action="text-copied", result="observed",
+                    context={"application": "notepad.exe", "clipboardText": text})
+
+    valid_card = event("Оплата картой 4111 1111 1111 1111")
+    invalid_card = event("Число 4111 1111 1111 1112")
+    valid_inn = event("ИНН организации 7707083893")
+    invalid_inn = event("ИНН организации 7707083894")
+    valid_snils = event("СНИЛС 112-233-445 95")
+    invalid_snils = event("СНИЛС 112-233-445 96")
+    batch = [valid_card, invalid_card, valid_inn, invalid_inn, valid_snils, invalid_snils]
+    result = call("POST", "/device/events", key=device["deviceToken"], data={"events": batch})
+    expect(result["accepted"] == 6, f"detector clipboard events accepted: {result}")
+    for good, rule, label in ((valid_card, card_rule, "card"), (valid_inn, inn_rule, "INN"), (valid_snils, snils_rule, "SNILS")):
+        hits = call("GET", params("/incidents", eventId=good["id"]), actor="analyst")
+        expect(any(row["ruleId"] == rule["id"] for row in hits), f"{label} detector rule matched")
+    for bad in (invalid_card, invalid_inn, invalid_snils):
+        hits = call("GET", params("/incidents", eventId=bad["id"]), actor="analyst")
+        expect(not hits, "invalid detector checksum does not create an incident")
+    for rule in (card_rule, inn_rule, snils_rule):
+        call("POST", "/rules/" + rule["id"] + "/disable", actor="admin", status=204)
+
+
 def verify_keyboard_policy(call, enrollment):
     for bad in (
         dict(enabled=True, categories=["keyboard"], applications=[], keyboardApplications=["notepad.exe", "*"],
@@ -1325,6 +1371,79 @@ def verify_keyboard_policy(call, enrollment):
     expect(any(row["source"] == "keyboard" and row["count"] == 1 for row in coverage["sources"]),
            "keyboard events appear in source coverage")
     call("POST", "/devices/" + device["deviceId"] + "/revoke", actor="admin", status=204)
+
+
+def verify_api_and_webhooks(call, enrollment):
+    settings = call("GET", "/settings", actor="admin")
+    expect(settings.get("apiEnabled") is False, "public API is disabled by default")
+    common = {key: settings[key] for key in ("organization", "timezone", "retentionDays",
+                                             "screenshotRetentionDays", "aiRetentionDays", "publicOrigin")}
+    call("POST", "/api-keys", actor="analyst", status=403, data={"name": "Forbidden", "scopes": ["events.read"]})
+    call("POST", "/api-keys", actor="admin", status=400, data={"name": "No scopes", "scopes": []})
+    call("POST", "/api-keys", actor="admin", status=400, data={"name": "Bad scope", "scopes": ["unknown.scope"]})
+    key = call("POST", "/api-keys", actor="admin", data={"name": "Synthetic API key",
+        "scopes": ["events.read", "incidents.read", "reports.read"]})
+    expect(len(key["token"]) == 64 and key["prefix"] == key["token"][:8], "API key token issued once")
+    keys = call("GET", "/api-keys", actor="admin")
+    expect(any(row["id"] == key["id"] and row["prefix"] == key["prefix"] and row["enabled"] for row in keys) and
+           "token" not in json.dumps(keys), "API key list hides secret token")
+    token = key["token"]
+    call("GET", "/public/events", key=token, status=403)
+    call("PATCH", "/settings", actor="admin", data=dict(common, apiEnabled=True))
+    expect(call("GET", "/settings", actor="admin")["apiEnabled"] is True, "public API can be enabled explicitly")
+    now = dt.datetime.now(dt.timezone.utc)
+    events = call("GET", params("/public/events", limit=5,
+        **{"from": (now - dt.timedelta(hours=2)).isoformat(), "to": (now + dt.timedelta(minutes=5)).isoformat()}),
+        key=token)
+    expect(isinstance(events, list) and len(events) >= 1 and "id" in events[0], "public events API returns timeline")
+    incidents = call("GET", "/public/incidents?limit=5", key=token)
+    expect(isinstance(incidents, list) and len(incidents) >= 1 and "status" in incidents[0],
+           "public incidents API returns incidents")
+    report = call("POST", "/reports/definitions", actor="analyst", data=dict(name="API report", description="",
+        kind="events", filters={"category": "clipboard"}, groupBy="", periodDays=7, scheduleKind="none"))
+    report_json = call("GET", f"/public/reports/{report['id']}/run?format=json", key=token)
+    expect(report_json["columns"][0] == "Время UTC" and isinstance(report_json["rows"], list),
+           "public report API runs saved report")
+    report_csv = call("GET", f"/public/reports/{report['id']}/run?format=csv", key=token, binary=True)
+    expect(report_csv.startswith(b"\xef\xbb\xbf"), "public report API exports CSV")
+    narrow = call("POST", "/api-keys", actor="admin", data={"name": "Events only", "scopes": ["events.read"]})
+    call("GET", "/public/incidents", key=narrow["token"], status=403)
+    call("GET", "/public/events", key="0" * 64, status=401)
+    call("DELETE", f"/api-keys/{key['id']}", actor="admin", status=204)
+    call("GET", "/public/events", key=token, status=401)
+    call("DELETE", f"/api-keys/{narrow['id']}", actor="admin", status=204)
+    call("DELETE", f"/reports/definitions/{report['id']}", actor="analyst", status=204)
+    audit = call("GET", "/audit?action=create_api_key&limit=2", actor="owner")
+    expect(len(audit) >= 1, "API key creation is audited")
+
+    group = "Webhook Trial"
+    token = call("POST", "/enrollment-tokens", actor="admin", data={"group": group, "minutes": 5})["token"]
+    device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname="webhook-client"))
+    call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["clipboard"], applications=[],
+         group=group, description="Webhook clipboard policy"))
+    call("POST", "/integrations", actor="admin", status=400, data={"name": "Short secret", "kind": "webhook",
+         "endpoint": "https://hooks.example.test/hook", "username": "", "password": "short", "scope": "", "target": ""})
+    webhook = call("POST", "/integrations", actor="admin", data={"name": "Synthetic webhook", "kind": "webhook",
+         "endpoint": "https://hooks.example.test/hook", "username": "", "password": "Synthetic webhook secret 123",
+         "scope": "", "target": ""})
+    listed = call("GET", "/integrations", actor="admin")
+    expect(any(row["id"] == webhook["id"] and row["kind"] == "webhook" for row in listed), "webhook integration listed")
+    rule = call("POST", "/rules", actor="admin", data=dict(label="Webhook trigger rule", category="clipboard",
+        field="clipboardText", mode="contains", pattern="Synthetic webhook token", severity="medium", effect="detect"))
+    event = dict(id=str(uuid.uuid4()), occurredAt=now.isoformat(), category="clipboard", source="windows-clipboard",
+                 account="S-1-5-21-1-2-3-1000", session="2", action="text-copied", result="observed",
+                 context={"application": "notepad.exe", "clipboardText": "Synthetic webhook token"})
+    expect(call("POST", "/device/events", key=device["deviceToken"], data={"events": [event]})["accepted"] == 1,
+           "webhook test event accepted")
+    deliveries = call("GET", f"/webhook-deliveries?integrationId={webhook['id']}", actor="admin")
+    expect(isinstance(deliveries, list) and any(row["eventType"] == "incident.created" and
+           row["integrationName"] == "Synthetic webhook" for row in deliveries),
+           "incident creation enqueues webhook delivery")
+    call("POST", "/webhook-deliveries/999999/retry", actor="admin", status=404)
+    call("POST", "/rules/" + rule["id"] + "/disable", actor="admin", status=204)
+    call("DELETE", f"/integrations/{webhook['id']}", actor="admin", status=204)
+    call("PATCH", "/settings", actor="admin", data=dict(common, apiEnabled=False))
+    expect(call("GET", "/settings", actor="admin")["apiEnabled"] is False, "public API disabled again")
 
 
 def smoke(config):
@@ -1768,6 +1887,8 @@ def smoke(config):
         check_usage(0, 0, 1)
         verify_multiuser(call, analyst["username"])
         verify_keyboard_policy(call, enrollment)
+        verify_detectors_and_presets(call, enrollment)
+        verify_api_and_webhooks(call, enrollment)
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 
 

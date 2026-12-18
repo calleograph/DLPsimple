@@ -36,7 +36,7 @@ internal static class Integrations
     private static async Task<IResult> Create(IntegrationInput input, HttpContext http, Store store, Secrets secrets)
     {
         var name = Store.Require(input.Name, "Имя интеграции", 128);
-        var kind = Store.EnumValue(input.Kind, "Тип", "ldaps", "smtp", "exchange", "syslog", "s3", "ollama");
+        var kind = Store.EnumValue(input.Kind, "Тип", "ldaps", "smtp", "exchange", "syslog", "s3", "ollama", "webhook");
         var endpoint = Endpoint(input.Endpoint, kind);
         var password = kind == "ldaps"
             ? input.Password is { Length: > 0 and <= 512 } && !input.Password.Contains('\0')
@@ -46,10 +46,16 @@ internal static class Integrations
             ? Store.Require(input.Scope, "Base DN проверяемой области", 512)
             : Store.Require(input.Scope, "Область", 512, 0);
         if (kind != "ldaps" && !string.IsNullOrWhiteSpace(input.CaPem))
-            throw new RequestError("Профильный УЦ доступен для LDAPS.");
-        var credentials = new Details(Store.Require(input.Username, "Пользователь", 512, 0),
-            password, scope,
-            Store.Require(input.Target, "Цель", 512, 0),
+            throw new RequestError("Профильный УЦ доступен только для LDAPS.");
+        if (kind == "webhook")
+        {
+            if (password.Length is < 16 or > 128 || password.Any(char.IsControl))
+                throw new RequestError("Укажите секрет подписи вебхочу от 16 до 128 символов.");
+            password = password.Trim();
+        }
+        var credentials = new Details(kind == "webhook" ? "" : Store.Require(input.Username, "Пользователь", 512, 0),
+            password, kind == "webhook" ? "" : scope,
+            kind == "webhook" ? "" : Store.Require(input.Target, "Цель", 512, 0),
             kind == "ldaps" ? DirectoryProfiles.NormalizeCa(input.CaPem) : null);
         if (kind is "ldaps" or "s3" && (credentials.Username.Length == 0 || credentials.Password.Length == 0))
             throw new RequestError("Введите учётные данные с правом проверки интеграции.");
@@ -127,6 +133,14 @@ internal static class Integrations
                     await HttpProbe(uri, details, limit.Token);
                     message = "Указанный HTTPS-интерфейс Exchange ответил. Поток писем проверяется отдельно.";
                     break;
+                case "webhook":
+                    stage = "delivery";
+                    var testBody = Encoding.UTF8.GetBytes("{\"event\":\"integration.check\"}");
+                    var (statusCode, _) = await Webhooks.Send(uri, details.Password, "integration.check", 0, testBody, limit.Token);
+                    if (statusCode is < 200 or >= 300)
+                        throw new RequestError($"Вебхук ответил HTTP {statusCode}.");
+                    message = "Конечная точка приняла тестовое событие.";
+                    break;
             }
         }
         catch (LdapProbeFailure failure)
@@ -182,7 +196,7 @@ internal static class Integrations
         if (address is not { Length: > 0 and <= 800 } ||
             !Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme != expected ||
             uri.UserInfo.Length > 0 || uri.Fragment.Length > 0 || uri.Query.Length > 0 || uri.Host.Length == 0 ||
-            (kind != "exchange" && uri.AbsolutePath is not ("" or "/")))
+            (kind is not ("exchange" or "webhook") && uri.AbsolutePath is not ("" or "/")))
             throw new RequestError($"Укажите адрес с протоколом {expected} без учётных данных и параметров URL.");
         return uri;
     }

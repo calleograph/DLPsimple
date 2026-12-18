@@ -71,8 +71,9 @@ internal static class Configuration
         await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185742)");
         await Store.Execute(db, """
             UPDATE settings SET organization=$1,timezone=$2,retention_days=$3,screenshot_retention_days=$4,
-                ai_retention_days=$5 WHERE singleton
-            """, organization, timezone, document.Settings.RetentionDays, screenshotRetention, aiRetention);
+                ai_retention_days=$5,api_enabled=COALESCE($6,api_enabled) WHERE singleton
+            """, organization, timezone, document.Settings.RetentionDays, screenshotRetention, aiRetention,
+            document.Settings.ApiEnabled);
         foreach (var policy in clauses)
             _ = await Administration.InsertPolicy(db, policy, actor);
         await Store.Audit(db, actor, "import_configuration", "settings_and_policies");
