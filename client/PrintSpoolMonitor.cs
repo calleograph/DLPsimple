@@ -131,7 +131,7 @@ internal sealed class PrintSpoolMonitor : IDisposable
                 ["fileSize"] = info.Length.ToString(CultureInfo.InvariantCulture),
                 ["mediaType"] = "application/octet-stream"
             };
-            publish(at, context, content, name, "application/octet-stream", info.Length > read);
+            publish(at, context, content, name, "application/octet-stream", info.Length >= maxBytes || info.Length > read);
             return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or

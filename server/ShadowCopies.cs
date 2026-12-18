@@ -65,7 +65,7 @@ internal static partial class ShadowCopies
             expectedTruncated.GetString() != ((truncated ?? false) ? "true" : "false") ||
             !context.RootElement.TryGetProperty("fileSize", out var sizeValue) ||
             !long.TryParse(sizeValue.GetString(), NumberStyles.None, CultureInfo.InvariantCulture, out var expectedSize) ||
-            ((truncated ?? false) ? expectedSize <= bytes.Length : expectedSize != bytes.Length))
+            ((truncated ?? false) ? expectedSize < bytes.Length : expectedSize != bytes.Length))
             throw new RequestError("Метаданные события не совпадают с теневой копией.", 409);
         var existing = await Store.Json(db, """
             SELECT jsonb_build_object('device',device_id,'event',event_id,'hash',sha256,'size',size,
