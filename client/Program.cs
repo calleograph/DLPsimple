@@ -85,6 +85,7 @@ internal sealed class AgentContext : ApplicationContext
     private readonly FileOperationMonitor fileMonitor;
     private readonly PrintSpoolMonitor printSpool;
     private readonly RemovableMediaMonitor usbMonitor;
+    private readonly System.Windows.Forms.Timer spoolTimer;
     private readonly EventCollector collector;
     private readonly InventoryDelivery<SoftwareInventory.Snapshot> softwareInventory;
     private readonly InventoryDelivery<HardwareInventory.Snapshot> hardwareInventory;
@@ -157,6 +158,8 @@ internal sealed class AgentContext : ApplicationContext
         _ = GetOrigin();
         UpdateTray();
 
+        spoolTimer = new System.Windows.Forms.Timer { Interval = 100, Enabled = true };
+        spoolTimer.Tick += (_, _) => printSpool.Observe(ActivePolicy);
         sampleTimer = new System.Windows.Forms.Timer { Interval = 2000, Enabled = true };
         sampleTimer.Tick += (_, _) =>
         {
@@ -166,7 +169,6 @@ internal sealed class AgentContext : ApplicationContext
             keyboard.FlushDue();
             clipboard.Observe(ActivePolicy, inputStatus);
             fileMonitor.Observe(ActivePolicy);
-            printSpool.Observe(ActivePolicy);
             usbMonitor.Observe(ActivePolicy);
             aiMonitor.Observe(ActivePolicy);
             var foreground = session.ForegroundWindow;
@@ -979,6 +981,7 @@ internal sealed class AgentContext : ApplicationContext
         if (disposing)
         {
             sampleTimer.Dispose();
+            spoolTimer.Dispose();
             screenTimer.Dispose();
             continuousTimer.Dispose();
             syncTimer.Dispose();

@@ -30,7 +30,7 @@
 - Исходная реализация UI Automation через `Microsoft.WindowsDesktop.App.WPF` тянула в self-contained публикацию весь WPF: каталог `win-x64` занимал около 172 МБ, установщик EXE раздувался примерно до 53 МБ.
 - Вместо WPF добавлен `client/UiaFocus.cs` — минимальная COM-обёртка над документированными интерфейсами Windows UI Automation (`IUIAutomation::GetFocusedElement`, `IUIAutomationElement::GetCurrentPropertyValue` с идентификатором свойства `30019` — `IsPassword`). COM-объекты освобождаются в `finally`; при ошибке COM/доступа возвращается `false`, а защита Win32 `ES_PASSWORD` и список чувствительных процессов продолжают работать.
 - Проверка на W002 (`uia_probe3`): WinForms-поле с `UseSystemPasswordChar = true` возвращает `IsPassword = True`, обычное поле — `False`, работают и `GetFocusedElement`, и `ElementFromHandle`.
-- После удаления `FrameworkReference` WPF self-contained публикация `win-x64` уменьшилась до 119 МБ (около −53 МБ); ожидаемый размер установщика — около 37 МБ. Фактический размер подписанного EXE/MSI фиксируется в `docs/TESTING.md` после следующего релиза.
+- После удаления `FrameworkReference` WPF self-contained публикация `win-x64` уменьшилась до 119 МБ (около −53 МБ). В выпуске 0.19.0 подписанный установщик EXE занимает 37 375 344 байта (около 35,6 МиБ) вместо ~53 МБ; MSI — 48 730 112 байт, размеры и SHA-256 зафиксированы в `docs/TESTING.md`.
 
 ## Проверки
 

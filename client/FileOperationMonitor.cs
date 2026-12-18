@@ -48,7 +48,7 @@ internal sealed class FileOperationMonitor : IDisposable
             return;
         }
         var nextSignature = string.Join("\n", policy.FileScopes);
-        if (nextSignature != signature)
+        if (nextSignature != signature || status is "watch-unavailable" or "access-denied" or "file-scope-missing")
             Rebuild(policy.FileScopes);
         policyVersion = policy.Version;
         shadowEnabled = policy.FileShadowCopyEnabled;
@@ -65,6 +65,7 @@ internal sealed class FileOperationMonitor : IDisposable
         pending.Clear();
         queue.Clear();
         signature = string.Join("\n", scopes);
+        status = "ready";
         foreach (var value in scopes)
         {
             if (!WindowsFileScope.TryParse(value, out var scope) || !Directory.Exists(scope.Root))
@@ -91,7 +92,8 @@ internal sealed class FileOperationMonitor : IDisposable
                 status = exception is UnauthorizedAccessException ? "access-denied" : "watch-unavailable";
             }
         }
-        status = watchers.Count == 0 ? "file-scope-missing" : status is "access-denied" or "watch-unavailable" ? status : "ready";
+        if (watchers.Count == 0)
+            status = "file-scope-missing";
     }
 
     private void Enqueue(RawEvent item)
