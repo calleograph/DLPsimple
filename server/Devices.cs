@@ -26,7 +26,8 @@ internal static partial class Devices
         "wtsSessionId", "auditChange", "directoryAttribute", "scopeId", "relativePath", "accessMask",
         "printJobId", "printer", "pages", "commandName", "requestStatus", "screenshotId", "detector",
         "fileName", "fileSize", "mediaType", "shadowId", "shadowTruncated", "previousPath",
-        "mountPoint", "volumeLabel", "fileSystem", "volumeSerial"
+        "mountPoint", "volumeLabel", "fileSystem", "volumeSerial", "deviceClass", "deviceInstanceId",
+        "vidPid", "hardwareSerial", "totalBytes", "usbPolicyMode", "usbDecision"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -534,6 +535,7 @@ internal static partial class Devices
         var device = await Authenticate(db, http, lockRow: true);
         await limits.Check(db, http.RequestAborted);
         var sourceKind = await Store.Scalar<string>(db, "SELECT source_kind FROM devices WHERE id=$1", device);
+        var deviceHostname = await Store.Scalar<string>(db, "SELECT hostname FROM devices WHERE id=$1", device) ?? "";
         var browserBinding = sourceKind == "browser" ? await ReadBrowserBinding(db, device) : null;
         var exchangeScope = sourceKind == "exchange" ? await Store.Scalar<string>(db,
             "SELECT exchange_scope FROM devices WHERE id=$1", device) : null;
@@ -679,6 +681,12 @@ internal static partial class Devices
                 discarded++;
                 continue;
             }
+            if (source == "windows-usb-control" &&
+                !WindowsAssetAudit.ValidateUsbControl(category, action, result, account, session, policy, fields))
+            {
+                discarded++;
+                continue;
+            }
             if (sourceKind == "windows" && !ValidateWindowsOperation(category, source, action, result, account, session, fields))
             {
                 discarded++;
@@ -730,6 +738,11 @@ internal static partial class Devices
                         """, entry.Id, duration, fields["activityState"],
                         category == "application" ? app!.ToLowerInvariant() : "");
                 await ContentRules.Match(db, rules, entry.Id, category, source, account, action, result, fields);
+                if (source == "windows-usb-control" &&
+                    action is "usb-volume-mounted" or "usb-volume-unmounted" or "usb-device-blocked" or
+                        "usb-device-readonly" or "usb-file-copied")
+                    await RecordExternalMedia(db, device, deviceHostname, fields, accountName.Length > 0 ? accountName : account,
+                        entry.OccurredAt.UtcDateTime);
             }
             else
                 duplicates++;
@@ -752,6 +765,36 @@ internal static partial class Devices
                 .All(key => IsId(fields.GetValueOrDefault(key)));
 
         static bool IsId(string? value) => Guid.TryParseExact(value, "D", out var id) && id != Guid.Empty;
+    }
+
+    private static async Task RecordExternalMedia(NpgsqlConnection db, Guid device, string hostname,
+        Dictionary<string, string> fields, string account, DateTime occurredAt)
+    {
+        var serial = fields.GetValueOrDefault("volumeSerial") ?? "";
+        if (serial.Length is 0 or > 120)
+            return;
+        var hardware = fields.GetValueOrDefault("hardwareSerial") ?? "";
+        var deviceClass = fields.GetValueOrDefault("deviceClass") ?? "unknown";
+        var size = long.TryParse(fields.GetValueOrDefault("totalBytes"), NumberStyles.None, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed : 0;
+        await Store.Execute(db, """
+            INSERT INTO external_media(id,volume_serial,hardware_serial,device_instance_id,vid_pid,device_class,
+                volume_label,file_system,size_bytes,first_seen,last_seen,last_device_id,last_hostname,last_account)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11,$12,$13)
+            ON CONFLICT (volume_serial,hardware_serial) DO UPDATE SET
+                device_instance_id=CASE WHEN EXCLUDED.device_instance_id<>'' THEN EXCLUDED.device_instance_id ELSE external_media.device_instance_id END,
+                vid_pid=CASE WHEN EXCLUDED.vid_pid<>'' THEN EXCLUDED.vid_pid ELSE external_media.vid_pid END,
+                device_class=CASE WHEN EXCLUDED.device_class<>'unknown' THEN EXCLUDED.device_class ELSE external_media.device_class END,
+                volume_label=CASE WHEN EXCLUDED.volume_label<>'' THEN EXCLUDED.volume_label ELSE external_media.volume_label END,
+                file_system=CASE WHEN EXCLUDED.file_system<>'' THEN EXCLUDED.file_system ELSE external_media.file_system END,
+                size_bytes=GREATEST(external_media.size_bytes,EXCLUDED.size_bytes),
+                last_seen=GREATEST(external_media.last_seen,EXCLUDED.last_seen),
+                last_device_id=EXCLUDED.last_device_id,
+                last_hostname=EXCLUDED.last_hostname,
+                last_account=EXCLUDED.last_account
+            """, Guid.NewGuid(), serial, hardware, fields.GetValueOrDefault("deviceInstanceId") ?? "",
+            fields.GetValueOrDefault("vidPid") ?? "", deviceClass, fields.GetValueOrDefault("volumeLabel") ?? "",
+            fields.GetValueOrDefault("fileSystem") ?? "", Math.Min(size, 1L << 50), occurredAt, device, hostname, account);
     }
 
     private static bool ValidateWindowsPrint(string? kind, string category, string source, string action, string result,
@@ -1207,6 +1250,11 @@ internal static partial class Devices
             "telegram.exe" => "Telegram (" + name + ")",
             _ => name
         };
+        private string UsbDeviceText() => Context.ValueKind == JsonValueKind.Object &&
+            Context.TryGetProperty("volumeLabel", out var label) && label.ValueKind == JsonValueKind.String &&
+            label.GetString() is { Length: > 0 and <= 64 } text ? text :
+            Context.ValueKind == JsonValueKind.Object && Context.TryGetProperty("hardwareSerial", out var serial) &&
+            serial.ValueKind == JsonValueKind.String && serial.GetString() is { Length: > 0 and <= 80 } code ? code : "";
         private string PrinterText() => Context.ValueKind == JsonValueKind.Object &&
             Context.TryGetProperty("printer", out var printer) && printer.ValueKind == JsonValueKind.String &&
             printer.GetString() is { Length: > 0 and <= 160 } value ? value : "";
@@ -1286,6 +1334,11 @@ internal static partial class Devices
             ("windows-file-ops", "file-moved") => "Перемещён файл",
             ("windows-usb-device", "usb-volume-mounted") => "Подключён съёмный носитель",
             ("windows-usb-device", "usb-volume-unmounted") => "Отключён съёмный носитель",
+            ("windows-usb-control", "usb-volume-mounted") => UsbDeviceText() is { Length: > 0 } usb ? $"Подключён носитель {usb}" : "Подключён внешний носитель",
+            ("windows-usb-control", "usb-volume-unmounted") => UsbDeviceText() is { Length: > 0 } usb ? $"Отключён носитель {usb}" : "Отключён внешний носитель",
+            ("windows-usb-control", "usb-device-blocked") => UsbDeviceText() is { Length: > 0 } usb ? $"Заблокирован носитель {usb}" : "Подключение носителя заблокировано",
+            ("windows-usb-control", "usb-device-readonly") => UsbDeviceText() is { Length: > 0 } usb ? $"Носитель {usb} переведён в режим только чтения" : "Носитель переведён в режим только чтения",
+            ("windows-usb-control", "usb-file-copied") => "Файл записан на внешний носитель",
             ("windows-print-spool", "print-shadow-captured") => "Сохранена теневая копия задания печати",
             ("managed-browser", "request-completed") => "Завершён запрос браузера",
             ("managed-browser", "tab-captured") => "Снимок при смене вкладки",

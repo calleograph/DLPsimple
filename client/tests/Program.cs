@@ -137,8 +137,30 @@ Require(shadowJson is { FileShadowCopyEnabled: true, PrintShadowEnabled: true, S
         shadowJson.EffectiveShadowMaxBytes == 4096, "server shadow policy fields deserialize");
 var oldShadowJson = JsonSerializer.Deserialize<ClientPolicy>(
     """{"version":1,"enabled":true,"categories":["file"],"applications":[],"contact":null,"description":null}""", options);
-Require(oldShadowJson is { FileShadowCopyEnabled: false, PrintShadowEnabled: false, ShadowMaxBytes: 1048576 },
-    "older server policy disables shadow copies by default");
+Require(oldShadowJson is { FileShadowCopyEnabled: false, PrintShadowEnabled: false, ShadowMaxBytes: 1048576,
+        UsbControlEnabled: false, UsbControlMode: "monitor" },
+    "older server policy disables shadow copies and USB control by default");
+var usbJson = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":4,"enabled":true,"categories":["usb"],"applications":[],"contact":null,"description":null,"usbControlEnabled":true,"usbControlMode":"readonly","usbAllowedDevices":["SERIAL123","vid:1234:abcd"],"usbAllowedClasses":["flash"],"usbExceptedUsers":["W002\\user1"],"usbMediaRules":[{"serial":"1A2B3C4D","hardwareSerial":"SERIAL123","mode":"allow"}]}""", options);
+Require(usbJson is { UsbControlEnabled: true, UsbControlMode: "readonly" } &&
+        usbJson.UsbAllowedDevices?.SequenceEqual(["SERIAL123", "vid:1234:abcd"]) == true &&
+        usbJson.UsbAllowedClasses?.SequenceEqual(["flash"]) == true &&
+        usbJson.UsbExceptedUsers?.Length == 1 && usbJson.UsbMediaRules is [{ Serial: "1A2B3C4D", HardwareSerial: "SERIAL123", Mode: "allow" }],
+    "server USB control policy fields deserialize");
+var usbBlock = usbJson! with { UsbControlMode = "block" };
+Require(UsbPolicy.Decide(usbBlock, "flash", "USBSTOR\\DISK\\SERIAL123", "VID_1234&PID_ABCD", "SERIAL123",
+        ["1A2B3C4D"], false) == ("allowed", "block") &&
+    UsbPolicy.Decide(usbBlock, "external-disk", "USBSTOR\\DISK\\OTHER", "", "OTHER", ["9999"], false) == ("blocked", "block") &&
+    UsbPolicy.Decide(usbBlock, "external-disk", "USBSTOR\\DISK\\OTHER", "", "OTHER", ["9999"], true) == ("allowed", "block"),
+    "USB policy applies allowlists and user exceptions");
+var usbMedia = usbJson! with { UsbControlMode = "readonly", UsbAllowedDevices = [], UsbAllowedClasses = [],
+    UsbMediaRules = [new UsbMediaRule("9999", "OTHER", "allow"), new UsbMediaRule("8888", "BLOCKME", "block")] };
+Require(UsbPolicy.Decide(usbMedia, "external-disk", "USBSTOR\\DISK\\OTHER", "", "OTHER", ["9999"], false) == ("allowed", "readonly") &&
+    UsbPolicy.Decide(usbMedia, "external-disk", "USBSTOR\\DISK\\BLOCKME", "", "BLOCKME", ["8888"], false) == ("blocked", "block") &&
+    UsbPolicy.Decide(usbMedia, "flash", "USBSTOR\\DISK\\UNKNOWN", "", "UNKNOWN", ["7777"], false) == ("readonly", "readonly") &&
+    UsbPolicy.Status(usbMedia with { UsbControlEnabled = false }) == "monitor" &&
+    UsbPolicy.Status(usbMedia with { Categories = ["file"] }) == "disabled",
+    "USB media overrides and module status");
 var screenDefaults = new ClientPolicy(1, true, ["screen"], [], null, null);
 Require(screenDefaults.ScreenIntervalSeconds == 300 && screenDefaults.ScreenEventDelaySeconds == 60 &&
         screenDefaults.ScreenJpegQuality == 55 && screenDefaults.ScreenMaxSide == 1280,

@@ -24,7 +24,8 @@ const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журн�
   'windows-screen': 'Снимки экрана Windows',
   'windows-file-audit': 'Доступ к файлам Windows', 'windows-file-ops': 'Файловые операции Windows',
   'windows-usb-audit': 'USB-накопители Windows', 'windows-usb-device': 'Съёмные носители Windows',
-  'windows-print-spool': 'Спулер печати Windows', 'windows-ai': 'Контроль ИИ Windows',
+  'windows-print-spool': 'Спулер печати Windows', 'windows-usb-control': 'Управление USB и ВНИ',
+  'windows-ai': 'Контроль ИИ Windows',
   'nextcloud-talk': 'Сообщения Nextcloud Talk', 'nextcloud-files-search': 'Поиск Nextcloud Files',
   'postfix-delivery': 'Доставка почты Postfix', 'postfix-milter': 'Проверка вложений Postfix',
   security: 'Система безопасности' };
@@ -772,7 +773,7 @@ const sourceLabels = {
   'windows-administration': 'Администрирование Windows Security',
   'windows-file-audit': 'Доступ к файлам Windows Security', 'file-ops': 'Файловые операции Windows',
   'windows-usb-audit': 'Распознавание USB-накопителей', 'usb-device': 'Съёмные носители Windows',
-  'print-spool': 'Спулер печати Windows',
+  'usb-control': 'Управление USB и ВНИ', 'print-spool': 'Спулер печати Windows',
   'windows-print': eventOrigins['windows-print'],
   'windows-powershell': 'Windows PowerShell', 'powershell-7': 'PowerShell 7', 'windows-events': 'Прочие события Windows',
   browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности', exchange: 'Exchange', keycloak: 'Keycloak Admin Events',
@@ -796,6 +797,10 @@ const sourceStates = {
   'watch-unavailable': 'Наблюдение за каталогом недоступно', 'file-ops-throttled': 'Часть файловых операций пропущена',
   'print-spool-access-denied': 'Нет доступа к спулеру печати', 'print-spool-unavailable': 'Спулер печати недоступен',
   'usb-monitor-unavailable': 'Мониторинг съёмных носителей недоступен',
+  monitor: 'Мониторинг без ограничений', blocking: 'Блокировка устройств', readonly: 'Только чтение',
+  'not-registered': 'Служба не зарегистрирована', 'registration-rejected': 'Регистрация службы отклонена',
+  'waiting-for-policy': 'Ожидание политики', 'service-unavailable': 'Служба управления USB недоступна',
+  'stopped': 'Служба остановлена',
   'source-unavailable': 'Нет доступа к API источника', 'unsupported-records': 'Есть записи вне утверждённой схемы',
   'no-matching-events': 'Источник не нашёл записей в области сбора', 'matching-events-observed': 'Есть записи штатного аудита',
   'input-desktop-unavailable': 'Недоступен интерактивный рабочий стол', 'batch-limit': 'Слишком большой период импорта',
@@ -870,6 +875,19 @@ export async function policies(main, { refresh }) {
       hint: 'От 1024 до 8388608 байт. Файлы больше лимита сохраняются частично с признаком усечения.' }),
     h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'printShadowEnabled',
       checked: current.printShadowEnabled === true }), 'Сохранять теневые копии заданий печати из спулера (нужен доступ к спулеру)'),
+    h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'usbControlEnabled',
+      checked: current.usbControlEnabled === true }), 'Применять режим управления USB (нужна категория «USB-накопители»)'),
+    field('Режим управления USB', 'usbControlMode', { choices: { monitor: 'Мониторинг', block: 'Блокировка', readonly: 'Только чтение' },
+      value: current.usbControlMode || 'monitor', hint: 'Режим действует для устройств вне белого списка и кроме исключённых пользователей.' }),
+    field('Белый список USB-устройств', 'usbAllowedDevices', { type: 'textarea', rows: 3,
+      value: list(current.usbAllowedDevices).join('\n'),
+      hint: 'По одному значению на строку: серийный номер, vid:VVVV:PPPP или id:префикс идентификатора устройства.' }),
+    field('Разрешённые классы USB', 'usbAllowedClasses', { type: 'textarea', rows: 2,
+      value: list(current.usbAllowedClasses).join('\n'),
+      hint: 'flash, external-disk, cd-dvd, mtp — по одному на строку. Пустые списки устройств и классов не ограничивают белый список.' }),
+    field('Исключения USB по пользователю или группе', 'usbExceptedUsers', { type: 'textarea', rows: 2,
+      value: list(current.usbExceptedUsers).join('\n'),
+      hint: 'SID или ДОМЕН\\пользователь; для групп указывайте SID.' }),
     field('Интервал периодических снимков, сек', 'screenIntervalSeconds', { type: 'number', required: true, min: 30, max: 3600,
       value: current.screenIntervalSeconds ?? 300, hint: 'Для категории «Периодические снимки экрана»: от 30 до 3600 секунд.' }),
     field('Пауза между снимками при смене окна, сек', 'screenEventDelaySeconds', { type: 'number', required: true, min: 5, max: 3600,
@@ -916,6 +934,10 @@ export async function policies(main, { refresh }) {
         keyboardExcludedApplications: data.get('keyboardExcludedApplications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         fileShadowCopyEnabled: data.has('fileShadowCopyEnabled'), printShadowEnabled: data.has('printShadowEnabled'),
         shadowMaxBytes: Number(data.get('shadowMaxBytes')),
+        usbControlEnabled: data.has('usbControlEnabled'), usbControlMode: data.get('usbControlMode'),
+        usbAllowedDevices: data.get('usbAllowedDevices').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        usbAllowedClasses: data.get('usbAllowedClasses').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        usbExceptedUsers: data.get('usbExceptedUsers').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         aiControl: { clients: data.get('aiClients').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
           detectSecrets: data.has('aiDetectSecrets'), captureOnFocus: data.has('aiCaptureOnFocus') },
         applications: data.get('applications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean), contact: data.get('contact'), description: data.get('description') } });
@@ -944,6 +966,11 @@ export async function policies(main, { refresh }) {
     edit.querySelector('input[name="fileShadowCopyEnabled"]').checked = preset.fileShadowCopyEnabled === true;
     edit.querySelector('input[name="printShadowEnabled"]').checked = preset.printShadowEnabled === true;
     edit.elements.shadowMaxBytes.value = preset.shadowMaxBytes ?? 1048576;
+    edit.querySelector('input[name="usbControlEnabled"]').checked = preset.usbControlEnabled === true;
+    edit.elements.usbControlMode.value = preset.usbControlMode || 'monitor';
+    edit.elements.usbAllowedDevices.value = list(preset.usbAllowedDevices).join('\n');
+    edit.elements.usbAllowedClasses.value = list(preset.usbAllowedClasses).join('\n');
+    edit.elements.usbExceptedUsers.value = list(preset.usbExceptedUsers).join('\n');
     edit.elements.aiClients.value = list(preset.aiClients).join('\n') || defaultAiClients.join('\n');
     edit.querySelector('input[name="aiDetectSecrets"]').checked = preset.aiDetectSecrets === true;
     edit.querySelector('input[name="aiCaptureOnFocus"]').checked = preset.aiCaptureOnFocus === true;
@@ -994,6 +1021,48 @@ function duration(seconds) {
   if (minutes < 60) return minutes + ' мин';
   if (minutes < 1440) return Math.floor(minutes / 60) + ' ч ' + minutes % 60 + ' мин';
   return Math.floor(minutes / 1440) + ' дн. ' + Math.floor(minutes / 60) % 24 + ' ч';
+}
+
+export async function externalMedia(main, { session, refresh }) {
+  const items = list(await api('/external-media'));
+  const canManage = session?.role === 'admin' || session?.role === 'owner';
+  const classNames = { flash: 'USB-флешка', 'external-disk': 'Внешний диск', 'cd-dvd': 'CD/DVD', mtp: 'Смартфон (MTP)', unknown: 'Неизвестно' };
+  const modeNames = { default: 'По политике', allow: 'Разрешить', readonly: 'Только чтение', block: 'Блокировать' };
+  const feedback = h('div', { role: 'status' });
+  const rows = items.map(item => [mono(item.volumeSerial), val(item.hardwareSerial || '—'), val(classNames[item.deviceClass] || item.deviceClass),
+    val(item.volumeLabel || '—'), val(item.fileSystem || '—'), val(item.lastHostname), val(item.lastAccount),
+    pill(modeNames[item.accessMode] || item.accessMode, item.accessMode === 'block' ? 'bad' : item.accessMode === 'readonly' ? 'warn' : item.accessMode === 'allow' ? 'good' : 'neutral'),
+    val(item.ownerLabel || '—'), val(item.description || '—'),
+    canManage ? button('Изменить', { tone: 'quiet', onclick: () => edit(item) }) : '']);
+  const tableNode = table('Внешние носители', ['Серийный номер', 'Аппаратный серийный номер', 'Класс', 'Метка', 'ФС',
+    'Компьютер', 'Пользователь', 'Режим', 'Ответственный', 'Описание', ''], rows, 'Внешние носители ещё не зарегистрированы.');
+  if (!canManage) main.replaceChildren(title('Внешние носители (ВНИ)', 'Учёт съёмных носителей и правила доступа.'), feedback,
+    panel('Учёт носителей', h('div', { class: 'panel-body table-scroll' }, tableNode)));
+  else main.replaceChildren(title('Внешние носители (ВНИ)', 'Учёт съёмных носителей и правила доступа.'), feedback,
+    panel('Учёт носителей', h('div', { class: 'panel-body table-scroll' }, tableNode)));
+
+  function edit(item) {
+    const dialog = h('dialog', { class: 'dialog', 'aria-label': 'Внешний носитель' });
+    const close = () => { dialog.close(); dialog.remove(); };
+    const owner = field('Ответственный', 'owner', { value: item.ownerLabel || '', maxlength: 160 });
+    const description = field('Описание', 'description', { type: 'textarea', rows: 2, value: item.description || '', maxlength: 360 });
+    const mode = field('Режим доступа', 'accessMode', { choices: modeNames, value: item.accessMode || 'default' });
+    const cls = field('Классификация', 'deviceClass', { choices: classNames, value: item.deviceClass || 'unknown' });
+    dialog.replaceChildren(h('div', { class: 'dialog-body' },
+      h('header', {}, h('h2', {}, 'Внешний носитель'), button('Закрыть', { tone: 'quiet', onclick: close })),
+      h('p', { class: 'subtle' }, `Серийный номер: ${item.volumeSerial}`),
+      form([owner, description, mode, cls], 'Сохранить', async data => {
+        try {
+          await api(`/external-media/${id(item.id)}`, { method: 'PATCH', body: {
+            ownerLabel: data.get('owner'), description: data.get('description'),
+            accessMode: data.get('accessMode'), deviceClass: data.get('deviceClass') } });
+          close();
+          await refresh();
+        } catch (error) { feedback.replaceChildren(errorMessage(error)); }
+      })));
+    document.body.append(dialog);
+    dialog.showModal();
+  }
 }
 
 export async function diagnostics(main, { refresh }) {
@@ -1086,7 +1155,7 @@ export async function audits(main, { refresh }) {
     view_directory_snapshot: 'Просмотр снимка каталога', view_related_investigations: 'Просмотр связанных расследований',
     view_source_coverage: 'Просмотр покрытия источников', view_workstation_inventory: 'Просмотр инвентаря компьютера',
     view_incidents: 'Просмотр инцидентов', update_incident: 'Изменение инцидента', update_settings: 'Изменение настроек', check_origin: 'Проверка адреса сервера',
-    configure_keyboard_policy: 'Настройка политики ввода с клавиатуры', view_shadow_copy: 'Просмотр теневой копии', file_shadow_copy: 'Сохранение теневой копии файла', print_shadow_copy: 'Сохранение теневой копии печати', create_api_key: 'Создание ключа API', revoke_api_key: 'Отзыв ключа API', api_access: 'Доступ к публичному API', retry_webhook_delivery: 'Повтор доставки Webhook', save_retention_rule: 'Сохранение правила хранения', remove_retention_rule: 'Удаление правила хранения', bulk_status_incidents: 'Массовое изменение инцидентов', archive_incident: 'Архивирование инцидента', restore_incident: 'Восстановление инцидента', create_report_definition: 'Создание отчёта', update_report_definition: 'Изменение отчёта', remove_report_definition: 'Удаление отчёта', send_saved_report: 'Отправка отчёта', run_report_definition: 'Запуск отчёта', read_notification: 'Прочтение уведомления', read_all_notifications: 'Прочтение уведомлений',
+    configure_keyboard_policy: 'Настройка политики ввода с клавиатуры', update_external_media: 'Изменение внешнего носителя', view_shadow_copy: 'Просмотр теневой копии', file_shadow_copy: 'Сохранение теневой копии файла', print_shadow_copy: 'Сохранение теневой копии печати', create_api_key: 'Создание ключа API', revoke_api_key: 'Отзыв ключа API', api_access: 'Доступ к публичному API', retry_webhook_delivery: 'Повтор доставки Webhook', save_retention_rule: 'Сохранение правила хранения', remove_retention_rule: 'Удаление правила хранения', bulk_status_incidents: 'Массовое изменение инцидентов', archive_incident: 'Архивирование инцидента', restore_incident: 'Восстановление инцидента', create_report_definition: 'Создание отчёта', update_report_definition: 'Изменение отчёта', remove_report_definition: 'Удаление отчёта', send_saved_report: 'Отправка отчёта', run_report_definition: 'Запуск отчёта', read_notification: 'Прочтение уведомления', read_all_notifications: 'Прочтение уведомлений',
     write_policy: 'Публикация политики', rollback_policy: 'Возврат политики', retention_delete_events: 'Удаление событий по сроку хранения',
     retention_delete_ai: 'Удаление событий контроля ИИ по сроку', retention_delete_ai_inventory: 'Удаление ИИ-инвентаря по сроку',
     queue_backup: 'Запуск резервного копирования', queue_update: 'Запуск обновления', queue_rollback: 'Запуск отката',

@@ -25,6 +25,14 @@ internal static class Administration
                            'fileShadowCopyEnabled',file_shadow_copy_enabled,
                            'printShadowEnabled',print_shadow_enabled,
                            'shadowMaxBytes',shadow_max_bytes,
+                           'usbControlEnabled',usb_control_enabled,
+                           'usbControlMode',usb_control_mode,
+                           'usbAllowedDevices',usb_allowed_devices,
+                           'usbAllowedClasses',usb_allowed_classes,
+                           'usbExceptedUsers',usb_excepted_users,
+                           'usbMediaRules',(SELECT coalesce(jsonb_agg(jsonb_build_object(
+                               'serial',volume_serial,'hardwareSerial',hardware_serial,'mode',access_mode)),'[]')
+                               FROM external_media WHERE access_mode<>'default'),
                            'aiControl',ai_control)
         """;
 
@@ -293,16 +301,16 @@ internal static class Administration
         new("basic-audit", "Базовый аудит", "Сеансы, приложения, процессы, PowerShell и административные события.",
             true, ["session", "application", "process", "powershell", "administration", "security",
                 "software-inventory", "hardware-inventory"], ["*"], ["*"], [], 300, 60, 55, 1280, [], false, false,
-            false, false, 1048576),
+            false, false, 1048576, false, "monitor", [], [], []),
         new("dlp-standard", "DLP-контроль", "Расширенный контроль каналов: файлы, USB, печать, буфер, клавиатура, экран и браузер.",
             true, ["session", "application", "process", "powershell", "administration", "security", "browser",
                 "file", "usb", "keyboard", "clipboard", "screen", "screen-events", "software-inventory",
                 "hardware-inventory"], ["*"], ["*"], [], 300, 60, 55, 1280, [], false, false,
-            true, false, 1048576),
+            true, false, 1048576, true, "monitor", [], [], []),
         new("ai-control", "Контроль ИИ-клиентов", "Фокус ИИ-клиентов, проверка буфера на секреты и снимки экрана при переходе.",
             true, ["session", "application", "process", "ai", "screen", "screen-events"], ["*"], ["*"], [],
             300, 60, 55, 1280, ["chatgpt.exe", "claude.exe", "cursor.exe", "windsurf.exe", "codex.exe", "opencode.exe"],
-            true, true, false, false, 1048576)
+            true, true, false, false, 1048576, false, "monitor", [], [], [])
     ];
 
     private static IResult PresetsRoute() => Results.Ok(Presets);
@@ -428,12 +436,86 @@ internal static class Administration
             throw new RequestError("Для теневых копий файлов включите категорию «Файлы и передача».");
         if (printShadow && !categories.Contains("print"))
             throw new RequestError("Для теневых копий печати включите категорию «Печать Windows».");
+        var usbEnabled = input.UsbControlEnabled ?? false;
+        var usbMode = Store.EnumValue(input.UsbControlMode ?? "monitor", "Режим USB-контроля", "monitor", "block", "readonly");
+        if (usbEnabled && !categories.Contains("usb"))
+            throw new RequestError("Для управления USB включите категорию «USB-накопители».");
+        var usbAllowedDevices = NormalizeUsbDevices(input.UsbAllowedDevices);
+        var usbAllowedClasses = NormalizeUsbClasses(input.UsbAllowedClasses);
+        var usbExceptedUsers = NormalizeUsbUsers(input.UsbExceptedUsers);
         return new PolicyInput(input.Enabled, categories, apps,
             Store.Require(input.Contact, "Связь с администратором", 240, 0),
             Store.Require(input.Description, "Описание", 360), group, contentFields, windowTitles,
             scopes.Select(scope => scope.Id + "|" + scope.Root).ToArray(), printers,
             screenInterval, screenEventDelay, screenQuality, screenMaxSide, aiControl,
-            keyboardApplications, keyboardExcluded, fileShadow, printShadow, shadowMax);
+            keyboardApplications, keyboardExcluded, fileShadow, printShadow, shadowMax,
+            usbEnabled, usbMode, usbAllowedDevices, usbAllowedClasses, usbExceptedUsers);
+    }
+
+    private static string[] NormalizeUsbDevices(string[]? input)
+    {
+        if (input is { Length: > 100 })
+            throw new RequestError("Список разрешённых USB-устройств превышает 100 записей.");
+        var result = new List<string>();
+        foreach (var raw in input ?? [])
+        {
+            var value = Store.Require(raw, "Устройство в списке USB", 200).Trim();
+            if (value.Any(char.IsControl))
+                throw new RequestError("Список USB-устройств содержит недопустимые символы.");
+            if (value.StartsWith("vid:", StringComparison.OrdinalIgnoreCase))
+            {
+                var parts = value[4..].Split(':');
+                if (parts.Length != 2 || parts[0].Length != 4 || parts[1].Length != 4 ||
+                    !parts[0].All(Uri.IsHexDigit) || !parts[1].All(Uri.IsHexDigit))
+                    throw new RequestError("Укажите VID/PID в формате vid:VVVV:PPPP.");
+                value = "vid:" + parts[0].ToLowerInvariant() + ":" + parts[1].ToLowerInvariant();
+            }
+            else if (value.StartsWith("id:", StringComparison.OrdinalIgnoreCase))
+            {
+                if (value.Length is <= 3 or > 200)
+                    throw new RequestError("Укажите префикс идентификатора устройства после id:.");
+                value = "id:" + value[3..];
+            }
+            else if (value.Length is < 1 or > 120)
+                throw new RequestError("Серийный номер USB-устройства должен быть от 1 до 120 символов.");
+            if (!result.Contains(value, StringComparer.OrdinalIgnoreCase))
+                result.Add(value);
+        }
+        return result.ToArray();
+    }
+
+    private static string[] NormalizeUsbClasses(string[]? input)
+    {
+        if (input is { Length: > 10 })
+            throw new RequestError("Слишком много классов USB-устройств.");
+        var allowed = new HashSet<string>(StringComparer.Ordinal) { "flash", "external-disk", "cd-dvd", "mtp" };
+        var result = new List<string>();
+        foreach (var raw in input ?? [])
+        {
+            var value = Store.Require(raw, "Класс USB-устройства", 32).Trim().ToLowerInvariant();
+            if (!allowed.Contains(value))
+                throw new RequestError("Поддерживаются классы USB: flash, external-disk, cd-dvd, mtp.");
+            if (!result.Contains(value))
+                result.Add(value);
+        }
+        return result.ToArray();
+    }
+
+    private static string[] NormalizeUsbUsers(string[]? input)
+    {
+        if (input is { Length: > 100 })
+            throw new RequestError("Список исключений USB превышает 100 записей.");
+        var result = new List<string>();
+        foreach (var raw in input ?? [])
+        {
+            var value = Store.Require(raw, "Пользователь в исключениях USB", 160).Trim();
+            if (value.Any(char.IsControl) || value.Any(char.IsWhiteSpace) ||
+                !(value.StartsWith("S-1-", StringComparison.OrdinalIgnoreCase) || value.Contains('\\')))
+                throw new RequestError("Укажите SID или имя учётной записи в формате ДОМЕН\\пользователь.");
+            if (!result.Contains(value, StringComparer.OrdinalIgnoreCase))
+                result.Add(value);
+        }
+        return result.ToArray();
     }
 
     internal static string AiControlJson(PolicyInput input) =>
@@ -444,14 +526,18 @@ internal static class Administration
             INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,
                 window_titles,windows_file_scopes,printers,screen_interval_seconds,screen_event_delay_seconds,
                 screen_jpeg_quality,screen_max_side,ai_control,keyboard_applications,keyboard_excluded_applications,
-                file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21) RETURNING version
+                file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
+                usb_control_enabled,usb_control_mode,usb_allowed_devices,usb_allowed_classes,usb_excepted_users)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21,
+                $22,$23,$24,$25,$26) RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
             input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers,
             input.ScreenIntervalSeconds ?? 300, input.ScreenEventDelaySeconds ?? 60,
             input.ScreenJpegQuality ?? 55, input.ScreenMaxSide ?? 1280, AiControlJson(input),
             input.KeyboardApplications ?? ["*"], input.KeyboardExcludedApplications ?? [],
-            input.FileShadowCopyEnabled ?? false, input.PrintShadowEnabled ?? false, input.ShadowMaxBytes ?? 1048576);
+            input.FileShadowCopyEnabled ?? false, input.PrintShadowEnabled ?? false, input.ShadowMaxBytes ?? 1048576,
+            input.UsbControlEnabled ?? false, input.UsbControlMode ?? "monitor",
+            input.UsbAllowedDevices ?? [], input.UsbAllowedClasses ?? [], input.UsbExceptedUsers ?? []);
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -467,10 +553,12 @@ internal static class Administration
             INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,
                 window_titles,windows_file_scopes,printers,screen_interval_seconds,screen_event_delay_seconds,
                 screen_jpeg_quality,screen_max_side,ai_control,keyboard_applications,keyboard_excluded_applications,
-                file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes)
+                file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
+                usb_control_enabled,usb_control_mode,usb_allowed_devices,usb_allowed_classes,usb_excepted_users)
             SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers,
                 screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side,ai_control,
-                keyboard_applications,keyboard_excluded_applications,file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes
+                keyboard_applications,keyboard_excluded_applications,file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
+                usb_control_enabled,usb_control_mode,usb_allowed_devices,usb_allowed_classes,usb_excepted_users
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -657,13 +745,16 @@ internal static class Administration
         int? ScreenEventDelaySeconds = null, int? ScreenJpegQuality = null, int? ScreenMaxSide = null,
         AiControlInput? AiControl = null, string[]? KeyboardApplications = null,
         string[]? KeyboardExcludedApplications = null, bool? FileShadowCopyEnabled = null,
-        bool? PrintShadowEnabled = null, int? ShadowMaxBytes = null);
+        bool? PrintShadowEnabled = null, int? ShadowMaxBytes = null, bool? UsbControlEnabled = null,
+        string? UsbControlMode = null, string[]? UsbAllowedDevices = null, string[]? UsbAllowedClasses = null,
+        string[]? UsbExceptedUsers = null);
     internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
     internal sealed record PolicyPreset(string Key, string Name, string Description, bool Enabled, string[] Categories,
         string[] Applications, string[] KeyboardApplications, string[] KeyboardExcludedApplications,
         int ScreenIntervalSeconds, int ScreenEventDelaySeconds, int ScreenJpegQuality, int ScreenMaxSide,
         string[] AiClients, bool AiDetectSecrets, bool AiCaptureOnFocus, bool FileShadowCopyEnabled,
-        bool PrintShadowEnabled, int ShadowMaxBytes);
+        bool PrintShadowEnabled, int ShadowMaxBytes, bool UsbControlEnabled, string UsbControlMode,
+        string[] UsbAllowedDevices, string[] UsbAllowedClasses, string[] UsbExceptedUsers);
     internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
         DateTimeOffset ReleasedAt, string Notes, string CompatibleServer,
         string? MsiName = null, string? MsiSha256 = null, long? MsiSize = null,

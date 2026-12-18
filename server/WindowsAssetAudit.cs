@@ -9,12 +9,84 @@ internal static class WindowsAssetAudit
     private const string FileOpsSource = "windows-file-ops";
     internal const string UsbSource = "windows-usb-audit";
     internal const string UsbDeviceSource = "windows-usb-device";
+    internal const string UsbControlSource = "windows-usb-control";
     private static readonly string[] FileFields =
         ["eventId", "recordId", "scopeId", "relativePath", "accessMask", "application", "policyVersion"];
     private static readonly string[] FileOpsFields = ["scopeId", "relativePath", "previousPath", "application",
         "policyVersion", "shadowId", "sha256", "fileName", "fileSize", "mediaType", "shadowTruncated"];
     private static readonly string[] UsbFields = ["eventId", "recordId", "protocol"];
     private static readonly string[] UsbDeviceFields = ["mountPoint", "volumeLabel", "fileSystem", "volumeSerial"];
+    private static readonly string[] UsbControlFields = ["deviceClass", "deviceInstanceId", "volumeSerial",
+        "hardwareSerial", "vidPid", "mountPoint", "volumeLabel", "fileSystem", "totalBytes", "usbPolicyMode",
+        "usbDecision"];
+    private static readonly string[] UsbControlCopyFields = [.. UsbControlFields, "relativePath", "fileName",
+        "fileSize", "mediaType"];
+
+    internal static bool ValidateUsbControl(string category, string action, string result, string account,
+        string session, JsonElement policy, Dictionary<string, string> fields)
+    {
+        var mount = action is "usb-volume-mounted" or "usb-volume-unmounted";
+        var enforcement = action is "usb-device-blocked" or "usb-device-readonly";
+        var copy = action == "usb-file-copied";
+        if (category != "usb" || result != "observed" || !Devices.IsSid(account) ||
+            session is not { Length: > 0 and <= 32 } || !session.All(char.IsAsciiDigit) ||
+            (!mount && !enforcement && !copy))
+            return false;
+        if (fields.GetValueOrDefault("deviceClass") is not ("flash" or "external-disk" or "cd-dvd" or "mtp" or "unknown") ||
+            fields.GetValueOrDefault("deviceInstanceId") is not { Length: > 0 and <= 300 } instanceId ||
+            instanceId.Any(char.IsControl) ||
+            fields.GetValueOrDefault("volumeSerial") is not { Length: > 0 and <= 120 } serial ||
+            serial.Any(char.IsControl) ||
+            fields.GetValueOrDefault("usbPolicyMode") is not ("monitor" or "block" or "readonly") ||
+            fields.GetValueOrDefault("usbDecision") is not ("allowed" or "blocked" or "readonly" or "monitored"))
+            return false;
+        if (fields.TryGetValue("vidPid", out var vidPid) && !Regex.IsMatch(vidPid, @"\AVID_[0-9A-Fa-f]{4}&PID_[0-9A-Fa-f]{4}\z"))
+            return false;
+        if (fields.TryGetValue("hardwareSerial", out var hardware) && (hardware.Length > 120 || hardware.Any(char.IsControl)))
+            return false;
+        if (fields.TryGetValue("mountPoint", out var mountPoint) && mountPoint.Length > 0 &&
+            (mountPoint is not { Length: 2 or 3 } || !Regex.IsMatch(mountPoint, @"\A[A-Za-z]:\\?\z")))
+            return false;
+        if (fields.TryGetValue("volumeLabel", out var label) && (label.Length > 64 || label.Any(char.IsControl)))
+            return false;
+        if (fields.TryGetValue("fileSystem", out var fileSystem) && (fileSystem.Length > 16 || fileSystem.Any(char.IsControl)))
+            return false;
+        if (fields.TryGetValue("totalBytes", out var total) &&
+            (!ulong.TryParse(total, NumberStyles.None, CultureInfo.InvariantCulture, out var bytes) || bytes > 10_000_000_000_000_000UL))
+            return false;
+        if (enforcement)
+        {
+            if (!policy.TryGetProperty("usbControlEnabled", out var enabled) || !enabled.GetBoolean())
+                return false;
+            if (action == "usb-device-blocked" &&
+                (fields.GetValueOrDefault("usbPolicyMode") != "block" || fields.GetValueOrDefault("usbDecision") != "blocked"))
+                return false;
+            if (action == "usb-device-readonly" &&
+                (fields.GetValueOrDefault("usbPolicyMode") != "readonly" || fields.GetValueOrDefault("usbDecision") != "readonly"))
+                return false;
+        }
+        if (copy)
+        {
+            if (!WindowsFileScope.IsRelativePath(fields.GetValueOrDefault("relativePath")) ||
+                fields.GetValueOrDefault("fileName") is not { Length: > 0 and <= 160 } name ||
+                name.Any(character => char.IsControl(character) || character is '/' or '\\' or ':') ||
+                fields.GetValueOrDefault("fileSize") is not { Length: > 0 and <= 12 } sizeText ||
+                !long.TryParse(sizeText, NumberStyles.None, CultureInfo.InvariantCulture, out var size) || size <= 0 ||
+                fields.GetValueOrDefault("mediaType") is not { Length: > 0 and <= 128 } media ||
+                !Regex.IsMatch(media, @"\A[A-Za-z0-9][A-Za-z0-9.+-]*/[A-Za-z0-9][A-Za-z0-9.+-]*\z"))
+                return false;
+            Keep(UsbControlCopyFields);
+            return true;
+        }
+        Keep(UsbControlFields);
+        return true;
+
+        void Keep(string[] allowed)
+        {
+            foreach (var key in fields.Keys.Where(key => !allowed.Contains(key)).ToArray())
+                fields.Remove(key);
+        }
+    }
 
     internal static bool ValidateShadowFields(Dictionary<string, string> fields, bool require)
     {
@@ -36,6 +108,8 @@ internal static class WindowsAssetAudit
     internal static bool Validate(string? kind, string category, string source, string action, string result,
         string account, string session, JsonElement policy, HashSet<string?> apps, Dictionary<string, string> fields)
     {
+        if (source == UsbControlSource)
+            return true;
         if (source == FileOpsSource)
         {
             if (kind != "windows" || category != "file" ||

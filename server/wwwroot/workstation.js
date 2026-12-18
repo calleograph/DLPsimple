@@ -50,13 +50,14 @@ const sourceLabels = {
   'windows-session-audit': 'Сеансы Windows Security', 'windows-administration': 'Администрирование Windows Security',
   'windows-file-audit': 'Доступ к файлам Windows', 'file-ops': 'Файловые операции Windows',
   'windows-usb-audit': 'Распознавание USB-накопителей', 'usb-device': 'Съёмные носители Windows',
-  'print-spool': 'Спулер печати Windows',
+  'usb-control': 'Управление USB и ВНИ',
   'windows-print': 'Журнал печати Windows', 'windows-powershell': 'Windows PowerShell', 'powershell-7': 'PowerShell 7',
   'windows-events': 'Прочие события Windows', browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности',
   exchange: 'Exchange', keycloak: 'Keycloak Admin Events', 'document-gateway': 'Документный шлюз S3',
   'postfix-milter': 'Проверка вложений Postfix', 'windows-keyboard': 'Ввод с клавиатуры Windows',
   'windows-clipboard': 'Буфер обмена Windows', 'windows-file-ops': 'Файловые операции Windows',
-  'windows-usb-device': 'Съёмные носители Windows', 'windows-print-spool': 'Спулер печати Windows',
+  'windows-usb-device': 'Съёмные носители Windows', 'windows-usb-control': 'Управление USB и ВНИ',
+  'print-spool': 'Спулер печати Windows',
   'windows-screen': 'Снимки экрана Windows',
   'windows-ai': 'Контроль ИИ Windows',
 };
@@ -78,12 +79,15 @@ const statusLabels = {
   'watch-unavailable': 'Наблюдение недоступно', 'file-ops-throttled': 'Часть операций пропущена',
   'print-spool-access-denied': 'Нет доступа к спулеру печати', 'print-spool-unavailable': 'Спулер печати недоступен',
   'usb-monitor-unavailable': 'Мониторинг носителей недоступен',
+  monitor: 'Мониторинг', blocking: 'Блокировка', readonly: 'Только чтение',
+  'not-registered': 'Служба не зарегистрирована', 'registration-rejected': 'Регистрация отклонена',
+  'waiting-for-policy': 'Ожидание политики', 'service-unavailable': 'Служба недоступна', stopped: 'Остановлена',
   'session-state-unavailable': 'Состояние сеанса недоступно', ready_text: 'Готов',
 };
 const statusTone = (status) => {
-  if (['ready', 'matching-events-observed', 'bookmark-recovered', 'no-matching-events'].includes(status)) return 'good';
+  if (['ready', 'matching-events-observed', 'bookmark-recovered', 'no-matching-events', 'monitor', 'blocking', 'readonly'].includes(status)) return 'good';
   if (['disabled', 'waiting-for-sample', 'capture-pending', 'outside-application-policy'].includes(status)) return 'neutral';
-  if (['access-denied', 'unavailable', 'source-unavailable', 'event-upload-failed', 'queue-full'].includes(status)) return 'bad';
+  if (['access-denied', 'unavailable', 'source-unavailable', 'event-upload-failed', 'queue-full', 'not-registered', 'registration-rejected', 'service-unavailable'].includes(status)) return 'bad';
   return 'warn';
 };
 const deviceState = (device) => device.revoked ? ['Отозвано', 'bad']
@@ -150,6 +154,8 @@ function eventContextRows(event, limit = 7) {
     scopeId: 'Область файлов', relativePath: 'Файл', previousPath: 'Прежний путь', fileName: 'Имя файла',
     fileSize: 'Размер файла, байт', mediaType: 'Тип файла', accessMask: 'Права', printer: 'Очередь печати', pages: 'Страниц',
     mountPoint: 'Точка монтирования', volumeLabel: 'Метка тома', fileSystem: 'Файловая система', volumeSerial: 'Серийный номер тома',
+    hardwareSerial: 'Аппаратный серийный номер', deviceClass: 'Класс устройства', deviceInstanceId: 'ID устройства',
+    vidPid: 'VID/PID', totalBytes: 'Размер, байт', usbPolicyMode: 'Режим USB', usbDecision: 'Решение USB',
     processId: 'Процесс', parentProcessId: 'Родительский процесс', commandName: 'Команда', targetSid: 'Целевая запись',
     wtsSessionId: 'Сеанс WTS', auditChange: 'Изменение аудита', pageUrl: 'Страница', requestUrl: 'Запрос',
     requestMethod: 'Метод', requestStatus: 'Код', requestType: 'Тип ресурса', requestError: 'Ошибка запроса',

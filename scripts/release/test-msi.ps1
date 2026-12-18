@@ -62,6 +62,13 @@ try {
     if (!(Test-Path -LiteralPath (Join-Path $program 'MsiActions.ps1') -PathType Leaf)) {
         throw 'MSI не установил скрипт настройки.'
     }
+    if (!(Test-Path -LiteralPath (Join-Path $program 'DeviceControlService.ps1') -PathType Leaf)) {
+        throw 'MSI не установил скрипт службы управления USB.'
+    }
+    $deviceService = Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue
+    if (!$deviceService -or $deviceService.Status -ne 'Running') {
+        throw 'MSI не зарегистрировал и не запустил службу управления USB.'
+    }
     if ((Get-ItemProperty -LiteralPath $startup -Name DLPsimple).DLPsimple -ne ('"' + $executable + '"')) {
         throw 'MSI не создал запись автозапуска.'
     }
@@ -80,6 +87,9 @@ try {
     }
     if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
         throw 'После удаления MSI осталась задача автообновления.'
+    }
+    if (Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue) {
+        throw 'После удаления MSI осталась служба управления USB.'
     }
     if ((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -ne $existingHash) {
         throw 'Удаление MSI изменило конфигурацию.'
@@ -107,6 +117,10 @@ try {
 finally {
     if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
         try { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false } catch { }
+    }
+    if (Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue) {
+        try { Stop-Service -Name 'DLPsimpleDeviceControl' -Force -ErrorAction SilentlyContinue } catch { }
+        & sc.exe delete DLPsimpleDeviceControl | Out-Null
     }
     $running = Get-Process -Name 'DLPsimple.Client' -ErrorAction SilentlyContinue
     if ($running) { $running | Stop-Process -Force }

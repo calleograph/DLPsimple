@@ -185,6 +185,7 @@ SavedReports.Map(api);
 ApiKeys.Map(api);
 Webhooks.Map(api);
 ShadowCopies.Map(api);
+ExternalMedia.Map(api);
 Operations.Map(api);
 Integrations.Map(api);
 IntegrationFlows.Map(api);

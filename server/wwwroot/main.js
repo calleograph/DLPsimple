@@ -1,6 +1,6 @@
 import { summary } from './summary.js';
 import { api, button, errorMessage, field, form, h, icon, mfaKey, roleNames, root } from './ui.js';
-import { overview, events, policies, diagnostics, audits, users, settings, operations } from './pages.js';
+import { overview, events, policies, diagnostics, audits, users, settings, operations, externalMedia } from './pages.js';
 import { cases } from './cases.js';
 import { devices, releases, remoteInstalls, software } from './fleet.js';
 import { subjectSearch } from './subject-search.js';
@@ -22,6 +22,7 @@ const routes = [
   ]],
   ['Управление', [
     ['policies', 'Политики', policies, 'настройки сбора исключения'],
+    ['external-media', 'Внешние носители', externalMedia, 'vni usb носители серийные номера'],
     ['retention', 'Хранение данных', retention, 'ретеншн очистка сроки категории'],
     ['api', 'Публичный API', apiKeys, 'api ключи интеграции события доступ вебхуки'],
     ['software', 'Приложения Windows', software, 'инвентаризация установленное ПО версии'],

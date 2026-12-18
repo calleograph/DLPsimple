@@ -15,7 +15,9 @@ public sealed record ClientPolicy(
     int ScreenIntervalSeconds = 300, int ScreenEventDelaySeconds = 60, int ScreenJpegQuality = 55, int ScreenMaxSide = 1280,
     AiControlSettings? AiControl = null, string[]? KeyboardApplications = null,
     string[]? KeyboardExcludedApplications = null, bool FileShadowCopyEnabled = false,
-    int ShadowMaxBytes = 1048576, bool PrintShadowEnabled = false)
+    int ShadowMaxBytes = 1048576, bool PrintShadowEnabled = false, bool UsbControlEnabled = false,
+    string UsbControlMode = "monitor", string[]? UsbAllowedDevices = null, string[]? UsbAllowedClasses = null,
+    string[]? UsbExceptedUsers = null, UsbMediaRule[]? UsbMediaRules = null)
 {
     public int EffectiveShadowMaxBytes => Math.Clamp(ShadowMaxBytes, 1024, 8388608);
 
@@ -41,6 +43,8 @@ public sealed record ClientPolicy(
         WindowTitles?.Contains(application.ToLowerInvariant() + "|" + title, StringComparer.Ordinal) == true
             ? title : null;
 }
+
+public sealed record UsbMediaRule(string Serial, string HardwareSerial, string Mode);
 
 public static class WindowsEvents
 {

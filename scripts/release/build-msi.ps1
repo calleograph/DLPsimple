@@ -47,6 +47,7 @@ foreach ($file in Get-ChildItem -LiteralPath $publish -File -Recurse | Sort-Obje
     Add-FileNode $node $file.FullName ('F{0:D4}' -f $fileNumber)
 }
 Add-FileNode $root (Join-Path $repo 'scripts/windows/AutoUpdateClient.ps1') 'AutoUpdateClientScript'
+Add-FileNode $root (Join-Path $repo 'scripts/windows/DeviceControlService.ps1') 'DeviceControlServiceScript'
 Add-FileNode $root (Join-Path $installer 'client.example.json') 'ClientExampleConfig'
 Add-FileNode $root (Join-Path $installer 'msi/MsiActions.ps1') 'MsiActionsScript'
 Add-FileNode $root (Join-Path $installer 'msi/MsiActions.cmd') 'MsiActionsCmd'
@@ -98,9 +99,11 @@ function Write-ComponentRefs($Node, [Text.StringBuilder]$Builder) {
 Write-ComponentRefs $root $wxs
 [void]$wxs.AppendLine('      <ComponentRef Id="RegistryRun" />')
 [void]$wxs.AppendLine('    </Feature>')
+[void]$wxs.AppendLine('    <CustomAction Id="StopDeviceControl" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c &quot;&quot;[INSTALLFOLDER]MsiActions.cmd&quot; -Mode stop&quot;" />')
 [void]$wxs.AppendLine('    <CustomAction Id="ConfigureAgent" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="no" Return="check" ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c &quot;&quot;[INSTALLFOLDER]MsiActions.cmd&quot; -Mode install -ServerUrl &quot;[SERVER_URL]&quot;&quot;" />')
 [void]$wxs.AppendLine('    <CustomAction Id="RemoveAutoUpdate" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c &quot;&quot;[INSTALLFOLDER]MsiActions.cmd&quot; -Mode uninstall&quot;" />')
 [void]$wxs.AppendLine('    <InstallExecuteSequence>')
+[void]$wxs.AppendLine('      <Custom Action="StopDeviceControl" Before="InstallFiles"><![CDATA[NOT REMOVE]]></Custom>')
 [void]$wxs.AppendLine('      <Custom Action="ConfigureAgent" After="InstallFiles"><![CDATA[NOT REMOVE]]></Custom>')
 [void]$wxs.AppendLine('      <Custom Action="RemoveAutoUpdate" Before="RemoveFiles"><![CDATA[REMOVE="ALL"]]></Custom>')
 [void]$wxs.AppendLine('    </InstallExecuteSequence>')

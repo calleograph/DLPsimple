@@ -17,8 +17,13 @@ internal static class Program
         .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
 
     [STAThread]
-    public static void Main()
+    public static void Main(string[] args)
     {
+        if (args.Any(arg => string.Equals(arg, "--device-control", StringComparison.OrdinalIgnoreCase)))
+        {
+            DeviceControlWindowsService.Run();
+            return;
+        }
         ApplicationConfiguration.Initialize();
         var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DLPsimple");
         try
@@ -169,7 +174,7 @@ internal sealed class AgentContext : ApplicationContext
             keyboard.FlushDue();
             clipboard.Observe(ActivePolicy, inputStatus);
             fileMonitor.Observe(ActivePolicy);
-            usbMonitor.Observe(ActivePolicy);
+            usbMonitor.Observe(DeviceControlStatusReader.ReadFresh() is null ? ActivePolicy : null);
             aiMonitor.Observe(ActivePolicy);
             var foreground = session.ForegroundWindow;
             if (foreground != lastWindow)
@@ -363,7 +368,10 @@ internal sealed class AgentContext : ApplicationContext
                 sourceStatus["clipboard"] = ActivePolicy?.Allows("clipboard") == true ? clipboard.Status : "disabled";
                 sourceStatus["file-ops"] = ActivePolicy?.Allows("file") == true ? fileMonitor.Status : "disabled";
                 sourceStatus["print-spool"] = ActivePolicy?.Allows("print") == true ? printSpool.Status : "disabled";
-                sourceStatus["usb-device"] = ActivePolicy?.Allows("usb") == true ? usbMonitor.Status : "disabled";
+                var usbControl = DeviceControlStatusReader.ReadFresh();
+                sourceStatus["usb-device"] = ActivePolicy?.Allows("usb") == true && usbControl is null ? usbMonitor.Status : "disabled";
+                sourceStatus["usb-control"] = ActivePolicy?.Allows("usb") == true
+                    ? usbControl?.Status ?? "service-unavailable" : "disabled";
                 sourceStatus["ai"] = ActivePolicy?.Allows("ai") == true ? aiMonitor.Status : "disabled";
                 sourceStatus["screen"] = CaptureAllowed ?
                     (storage.CaptureCount > 0 ? "capture-pending" : screenStatus) : "disabled";

@@ -59,6 +59,13 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $program 'AutoUpdateClient.ps1') -PathType Leaf)) {
             throw 'Установщик не установил скрипт автообновления.'
         }
+        if (!(Test-Path -LiteralPath (Join-Path $program 'DeviceControlService.ps1') -PathType Leaf)) {
+            throw 'Установщик не установил скрипт службы управления USB.'
+        }
+        $deviceService = Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue
+        if (!$deviceService -or $deviceService.Status -ne 'Running') {
+            throw 'Установщик не зарегистрировал и не запустил службу управления USB.'
+        }
         $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         $registrationScript = Join-Path $configDir 'make-registration.ps1'
         $registrationPath = Join-Path $configDir 'shared\registration'
@@ -120,6 +127,9 @@ $bytes = [Security.Cryptography.ProtectedData]::Protect(
     & schtasks.exe /Query /TN 'DLPsimple Auto Update' *> $null
     if ($LASTEXITCODE -eq 0) {
         throw 'После удаления осталась задача автообновления.'
+    }
+    if (Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue) {
+        throw 'После удаления осталась служба управления USB.'
     }
     if ((Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -ne $fixtureHash) {
         throw 'Удаление изменило административную конфигурацию.'

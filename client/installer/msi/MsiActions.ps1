@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('install', 'uninstall')][string]$Mode,
+    [Parameter(Mandatory)][ValidateSet('install', 'uninstall', 'stop')][string]$Mode,
     [string]$ServerUrl = ''
 )
 
@@ -14,7 +14,9 @@ $data = Join-Path $common 'DLPsimple'
 $shared = Join-Path $data 'shared'
 $config = Join-Path $data 'client.json'
 $autoUpdate = Join-Path $app 'AutoUpdateClient.ps1'
+$deviceControl = Join-Path $app 'DeviceControlService.ps1'
 $taskName = 'DLPsimple Auto Update'
+$serviceName = 'DLPsimpleDeviceControl'
 $actionLog = Join-Path $data 'msi-actions.log'
 
 function Write-ActionLog([string]$Message) {
@@ -42,7 +44,25 @@ function Protect-ConfigFile {
 
 try {
     Write-ActionLog "mode=$Mode"
+    if ($Mode -eq 'stop') {
+        & sc.exe stop $serviceName | Out-Null
+        for ($i = 0; $i -lt 30; $i++) {
+            $query = & sc.exe query $serviceName 2>&1 | Out-String
+            if ($LASTEXITCODE -ne 0 -or $query -match '\bSTOPPED\b') { break }
+            Start-Sleep -Milliseconds 500
+        }
+        Write-ActionLog 'stop-ok'
+        exit 0
+    }
     if ($Mode -eq 'uninstall') {
+        if (Test-Path -LiteralPath $deviceControl -PathType Leaf) {
+            & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive `
+                -ExecutionPolicy Bypass -File $deviceControl -Uninstall
+        }
+        else {
+            & sc.exe stop $serviceName | Out-Null
+            & sc.exe delete $serviceName | Out-Null
+        }
         try { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop } catch { }
         if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
             & schtasks.exe /Delete /TN $taskName /F | Out-Null
@@ -97,6 +117,12 @@ try {
     if (!(Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) {
         throw 'Auto-update task was not registered.'
     }
+    if (!(Test-Path -LiteralPath $deviceControl -PathType Leaf)) {
+        throw 'DeviceControlService.ps1 is missing after installation.'
+    }
+    & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive `
+        -ExecutionPolicy Bypass -File $deviceControl -Install
+    if ($LASTEXITCODE -ne 0) { throw "Device control service registration failed with code $LASTEXITCODE" }
     Write-ActionLog 'install-ok'
 }
 catch {

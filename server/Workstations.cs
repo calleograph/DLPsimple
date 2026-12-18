@@ -58,6 +58,7 @@ internal static class Workstations
                 ('windows','file-ops','file-ops',ARRAY['file']),
                 ('windows','print-spool','print-spool',ARRAY['print']),
                 ('windows','usb-device','usb-device',ARRAY['usb']),
+                ('windows','usb-control','usb-control',ARRAY['usb']),
                 ('windows','clipboard','clipboard',ARRAY['clipboard']),
                 ('windows','windows-security','windows-security',ARRAY['process']),
                 ('windows','windows-session-audit','windows-session-audit',ARRAY['session']),
@@ -93,6 +94,7 @@ internal static class Workstations
                   WHEN source='windows-file-ops' AND category='file' THEN 'file-ops'
                   WHEN source='windows-print-spool' AND category='print' THEN 'print-spool'
                   WHEN source='windows-usb-device' AND category='usb' THEN 'usb-device'
+                  WHEN source='windows-usb-control' AND category='usb' THEN 'usb-control'
                   WHEN source='windows-clipboard' AND category='clipboard' THEN 'clipboard'
                   WHEN source='windows-security' AND category='session' THEN 'windows-session-audit'
                   WHEN source='windows-security' AND category='administration' THEN 'windows-administration'

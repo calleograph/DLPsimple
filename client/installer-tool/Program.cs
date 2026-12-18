@@ -48,11 +48,11 @@ internal static class Program
             {
                 using (var writer = new StreamWriter(archive.CreateEntry("client.json").Open(), new UTF8Encoding(false)))
                     writer.Write("{\"serverUrl\":\"https://dlp.example.test/\",\"managedUi\":true,\"hidden\":false,\"enrollmentKey\":\"" + key + "\"}");
-                archive.CreateEntry("DLPsimple-Setup-v0.19.2-win-x64.exe").Open().Dispose();
+                archive.CreateEntry("DLPsimple-Setup-v0.20.0-win-x64.exe").Open().Dispose();
             }
             using var package = PackageLoader.Load(zip);
-            return package.ServerOrigin == "https://dlp.example.test/" && package.Version == "0.19.2" &&
-                   Path.GetFileName(package.InstallerPath) == "DLPsimple-Setup-v0.19.2-win-x64.exe";
+            return package.ServerOrigin == "https://dlp.example.test/" && package.Version == "0.20.0" &&
+                   Path.GetFileName(package.InstallerPath) == "DLPsimple-Setup-v0.20.0-win-x64.exe";
         }
         catch { return false; }
         finally

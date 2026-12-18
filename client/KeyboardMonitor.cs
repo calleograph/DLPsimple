@@ -33,7 +33,8 @@ internal sealed class KeyboardMonitor : IDisposable
     private string application = "";
     private IntPtr window;
     private uint processId;
-    private bool uiaPasswordFocus;
+    private volatile bool uiaPasswordFocus;
+    private System.Windows.Forms.Timer? uiaTimer;
     private DateTime startedAt;
     private DateTime lastFlush = DateTime.UtcNow;
     private string status = "waiting-for-sample";
@@ -63,6 +64,7 @@ internal sealed class KeyboardMonitor : IDisposable
                 }
                 EnsureFocusHook();
             }
+            EnsureUiaPolling();
             status = "ready";
         }
         else
@@ -76,7 +78,28 @@ internal sealed class KeyboardMonitor : IDisposable
                 hook = null;
             }
             RemoveFocusHook();
+            StopUiaPolling();
         }
+    }
+
+    private void EnsureUiaPolling()
+    {
+        if (uiaTimer is null)
+        {
+            uiaTimer = new System.Windows.Forms.Timer { Interval = 50 };
+            uiaTimer.Tick += (_, _) =>
+            {
+                try { uiaPasswordFocus = IsUiaPasswordFocused(); }
+                catch { uiaPasswordFocus = false; }
+            };
+        }
+        uiaTimer.Enabled = true;
+    }
+
+    private void StopUiaPolling()
+    {
+        if (uiaTimer is not null)
+            uiaTimer.Enabled = false;
     }
 
     public void Boundary(bool flush)
@@ -264,6 +287,12 @@ internal sealed class KeyboardMonitor : IDisposable
         if (installed != IntPtr.Zero)
             _ = UnhookWindowsHookEx(installed);
         RemoveFocusHook();
+        if (uiaTimer is not null)
+        {
+            uiaTimer.Enabled = false;
+            uiaTimer.Dispose();
+            uiaTimer = null;
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]

@@ -112,7 +112,13 @@ internal static class ContentRules
             "documentText", "detector", "ru-inn", []),
         new("file-archive", "Создание или изменение архива",
             "Реагирует на появление архивов zip, rar и 7z в отслеживаемых каталогах.", "file", "medium", "all",
-            "fileName", "regex", @"(?i)\.(zip|rar|7z)$", [])
+            "fileName", "regex", @"(?i)\.(zip|rar|7z)$", []),
+        new("usb-device-blocked", "Подключение заблокированного USB-носителя",
+            "Создаёт инцидент при блокировке внешнего носителя политикой USB-контроля.", "usb", "high", "all",
+            "action", "equals", "usb-device-blocked", []),
+        new("usb-file-copied", "Запись файла на внешний носитель",
+            "Реагирует на появление файлов на подключённом внешнем носителе.", "usb", "medium", "all",
+            "action", "equals", "usb-file-copied", [])
     ];
 
     private static IResult PresetsRoute() => Results.Ok(Presets);

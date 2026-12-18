@@ -527,6 +527,110 @@ def verify_shadow_copies(call, item):
            "new Windows channels have coverage counts and agent diagnostics")
 
 
+def verify_usb_control(call, item):
+    group = "usb-control-fixture"
+    base = dict(enabled=True, categories=["usb"], applications=["*"], description="Synthetic USB control",
+                group=group, contact="")
+    call("POST", "/policies", actor="owner", status=400, data=dict(base, categories=["file"], usbControlEnabled=True))
+    call("POST", "/policies", actor="owner", status=400, data=dict(base, usbControlMode="deny"))
+    call("POST", "/policies", actor="owner", status=400, data=dict(base, usbAllowedDevices=["vid:xyz"]))
+    call("POST", "/policies", actor="owner", status=400, data=dict(base, usbAllowedClasses=["floppy"]))
+    call("POST", "/policies", actor="owner", status=400, data=dict(base, usbExceptedUsers=["bad user"]))
+    policy = call("POST", "/policies", actor="owner", data=dict(base, usbControlEnabled=True, usbControlMode="block",
+        usbAllowedDevices=["SERIAL123", "vid:1234:ABCD", "id:USB\\VID_1234&PID_ABCD\\SERIAL123"],
+        usbAllowedClasses=["flash"], usbExceptedUsers=["S-1-5-21-1-2-3-1001", "W002\\user1"]))
+    expect(policy["usbControlEnabled"] is True and policy["usbControlMode"] == "block" and
+           policy["usbAllowedDevices"][1] == "vid:1234:abcd" and
+           policy["usbAllowedClasses"] == ["flash"] and len(policy["usbExceptedUsers"]) == 2,
+           "USB control policy fields are normalized and saved")
+    presets = call("GET", "/policies/presets", actor="owner")
+    dlp = next(row for row in presets if row["key"] == "dlp-standard")
+    basic = next(row for row in presets if row["key"] == "basic-audit")
+    expect(dlp["usbControlEnabled"] is True and dlp["usbControlMode"] == "monitor" and
+           basic["usbControlEnabled"] is False, "policy presets carry USB control defaults")
+    rules = call("GET", "/rules/presets", actor="owner")
+    expect(any(row["key"] == "usb-device-blocked" and row["category"] == "usb" for row in rules) and
+           any(row["key"] == "usb-file-copied" and row["category"] == "usb" for row in rules),
+           "USB rule presets are available")
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
+    device = call("POST", "/enroll", data={"token": token, "hostname": "usb-control-test",
+                  "os": "Windows test", "version": "0.20.0"})
+    key = device["deviceToken"]
+    sid = "S-1-5-21-1-2-3-3001"
+    base_ctx = {"deviceClass": "flash", "deviceInstanceId": r"USBSTOR\DISK&VEN_TEST\SERIAL123",
+                "volumeSerial": "1A2B3C4D", "hardwareSerial": "SERIAL123", "vidPid": "VID_1234&PID_ABCD",
+                "mountPoint": "F:\\", "volumeLabel": "SYNTHETIC", "fileSystem": "FAT32",
+                "totalBytes": "1024", "usbPolicyMode": "block", "usbDecision": "allowed"}
+    mounted = dict(item, id=str(uuid.uuid4()), category="usb", source="windows-usb-control", account=sid,
+                   session="2", action="usb-volume-mounted", result="observed", context=dict(base_ctx))
+    blocked = dict(mounted, id=str(uuid.uuid4()), action="usb-device-blocked",
+                   context=dict(base_ctx, deviceClass="external-disk", deviceInstanceId=r"USBSTOR\DISK&VEN_TEST\SERIAL456",
+                                volumeSerial="22334455", hardwareSerial="SERIAL456", usbPolicyMode="block", usbDecision="blocked"))
+    readonly = dict(mounted, id=str(uuid.uuid4()), action="usb-device-readonly",
+                    context=dict(base_ctx, volumeSerial="33445566", usbPolicyMode="readonly", usbDecision="readonly"))
+    copied = dict(mounted, id=str(uuid.uuid4()), action="usb-file-copied",
+                  context=dict(base_ctx, relativePath=r"Docs\file.txt", fileName="file.txt", fileSize="12",
+                               mediaType="text/plain"))
+    mtp = dict(mounted, id=str(uuid.uuid4()), action="usb-volume-mounted",
+               context=dict(base_ctx, deviceClass="mtp", deviceInstanceId=r"USB\VID_1234&PID_ABCD\PHONE",
+                            volumeSerial="MTP:abcdef", hardwareSerial="PHONE", mountPoint="",
+                            usbPolicyMode="monitor", usbDecision="monitored"))
+    invalid = [
+        dict(mounted, id=str(uuid.uuid4()), context=dict(base_ctx, deviceClass="floppy")),
+        dict(mounted, id=str(uuid.uuid4()), context=dict(base_ctx, vidPid="VID_12&PID_34")),
+        dict(mounted, id=str(uuid.uuid4()), context=dict(base_ctx, totalBytes="nan")),
+        dict(mounted, id=str(uuid.uuid4()), context=dict(base_ctx, mountPoint="F:\\Windows")),
+        dict(blocked, id=str(uuid.uuid4()), context=dict(blocked["context"], usbDecision="allowed")),
+        dict(readonly, id=str(uuid.uuid4()), context=dict(readonly["context"], usbDecision="blocked")),
+        dict(copied, id=str(uuid.uuid4()), context=dict(copied["context"], relativePath=r"..\escape.txt")),
+        dict(copied, id=str(uuid.uuid4()), context={k: v for k, v in copied["context"].items() if k != "fileSize"}),
+        dict(mounted, id=str(uuid.uuid4()), context=dict(base_ctx, usbDecision="unknown")),
+    ]
+    response = call("POST", "/device/events", key=key,
+                    data={"events": [mounted, blocked, readonly, copied, mtp] + invalid})
+    expect(response == {"accepted": 5, "discarded": len(invalid), "duplicates": 0},
+           f"typed USB control contract: {response}")
+    stored = {row["id"]: row for row in call("GET", params("/events", deviceId=device["deviceId"]), actor="analyst")}
+    expect(stored[blocked["id"]]["actionLabel"] == "Заблокирован носитель SYNTHETIC" and
+           stored[copied["id"]]["context"]["relativePath"] == r"Docs\file.txt" and
+           stored[mtp["id"]]["context"]["deviceClass"] == "mtp",
+           "USB control events are displayed with labels and metadata")
+    media = call("GET", "/external-media", actor="analyst")
+    flash = next(row for row in media if row["volumeSerial"] == "1A2B3C4D")
+    expect(flash["deviceClass"] == "flash" and flash["hardwareSerial"] == "SERIAL123" and
+           flash["vidPid"] == "VID_1234&PID_ABCD" and flash["volumeLabel"] == "SYNTHETIC" and
+           flash["lastHostname"] == "usb-control-test" and flash["lastAccount"] == sid and
+           flash["accessMode"] == "default", "external media registry tracks mounted volumes")
+    expect(any(row["volumeSerial"] == "22334455" and row["deviceClass"] == "external-disk" for row in media) and
+           any(row["deviceClass"] == "mtp" and row["volumeSerial"] == "MTP:abcdef" for row in media),
+           f"external media registry classifies USB disks and MTP devices: {media}")
+    media_path = "/external-media/" + flash["id"]
+    call("PATCH", media_path, actor="analyst", status=403,
+         data={"ownerLabel": "Owner", "description": "Fixture", "accessMode": "readonly"})
+    call("PATCH", media_path, actor="owner", status=400,
+         data={"ownerLabel": "Owner", "description": "Fixture", "accessMode": "deny"})
+    call("PATCH", "/external-media/" + str(uuid.uuid4()), actor="owner", status=404,
+         data={"ownerLabel": "Owner", "description": "Fixture", "accessMode": "readonly"})
+    call("PATCH", media_path, actor="owner", status=204,
+         data={"ownerLabel": "Owner", "description": "Synthetic media", "accessMode": "readonly"})
+    updated = next(row for row in call("GET", "/external-media", actor="analyst") if row["id"] == flash["id"])
+    expect(updated["ownerLabel"] == "Owner" and updated["description"] == "Synthetic media" and
+           updated["accessMode"] == "readonly", "external media registry updates owner and access mode")
+    delivered = call("GET", "/device/policy", key=key)
+    expect(any(rule["serial"] == "1A2B3C4D" and rule["mode"] == "readonly"
+               for rule in delivered.get("usbMediaRules", [])), "device policy carries VNI access overrides")
+    call("POST", "/device/heartbeat", key=key, status=204,
+         data={"version": "0.20.0", "policyVersion": policy["version"], "queueDepth": 0, "error": "",
+               "sourceStatus": {"usb-control": "blocking", "usb-device": "disabled"}})
+    now = dt.datetime.now(dt.timezone.utc)
+    window = {"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": (now + dt.timedelta(minutes=1)).isoformat()}
+    coverage = {row["source"]: row for row in call("GET", params("/events/coverage/" + device["deviceId"], **window),
+                                                    actor="analyst")["sources"]}
+    expect(coverage["usb-control"]["count"] == 5 and coverage["usb-control"]["status"] == "blocking" and
+           coverage["usb-device"]["status"] == "disabled",
+           "USB control channel has coverage counts and diagnostics")
+
+
 def verify_windows_assets(call, item):
     scope = "native-assets"
     group = {"group": scope}
@@ -1727,6 +1831,7 @@ def smoke(config):
         verify_windows_assets(call, item)
         verify_windows_print(call, item)
         verify_shadow_copies(call, item)
+        verify_usb_control(call, item)
         verify_observations(call, device["deviceId"], key, item, now)
 
         case = call("POST", "/cases", actor="owner", status=201,

@@ -5,7 +5,7 @@
   #define InstallerDir "..\artifacts\installer"
 #endif
 #ifndef AppBuildVersion
-  #define AppBuildVersion "0.19.2"
+  #define AppBuildVersion "0.20.0"
 #endif
 
 [Setup]
@@ -36,6 +36,7 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [Files]
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\scripts\windows\AutoUpdateClient.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\scripts\windows\DeviceControlService.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "client.example.json"; DestDir: "{commonappdata}\DLPsimple"; DestName: "client.json"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Dirs]
@@ -43,6 +44,7 @@ Name: "{commonappdata}\DLPsimple\shared"; Permissions: users-modify; Flags: unin
 
 [Run]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\AutoUpdateClient.ps1"" -Install"; StatusMsg: "Регистрация задачи автообновления DLPsimple..."; Flags: runhidden waituntilterminated
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\DeviceControlService.ps1"" -Install"; StatusMsg: "Регистрация службы управления USB DLPsimple..."; Flags: runhidden waituntilterminated
 
 [UninstallRun]
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""DLPsimple Auto Update"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutoUpdateTask"
@@ -143,6 +145,29 @@ begin
       Log('DLPsimple: файлы комплекта установки применены не полностью.');
 end;
 
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
+  Script: String;
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    Script := ExpandConstant('{app}\DeviceControlService.ps1');
+    if FileExists(Script) then
+      Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+        '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + Script + '" -Uninstall',
+        '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  end;
+end;
+
+procedure StopDeviceControlService();
+var
+  ResultCode: Integer;
+begin
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop DLPsimpleDeviceControl', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(3000);
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   DirectoryPath: String;
@@ -150,6 +175,7 @@ var
   Security: TDirectorySecurity;
 begin
   Result := '';
+  StopDeviceControlService();
   DirectoryPath := ExpandConstant('{commonappdata}\DLPsimple');
   Attributes := ReadAttributes(DirectoryPath);
   if Attributes <> $FFFFFFFF then

@@ -193,6 +193,10 @@ internal static class Reports
                 ["scopeId", "relativePath", "previousPath", "application", "policyVersion", "fileName", "fileSize",
                  "mediaType", "shadowId", "sha256", "shadowTruncated"],
             "windows-usb-device" when item.Origin == "windows" => ["mountPoint", "volumeLabel", "fileSystem", "volumeSerial"],
+            "windows-usb-control" when item.Origin == "windows" =>
+                ["mountPoint", "volumeLabel", "fileSystem", "volumeSerial", "hardwareSerial", "deviceClass",
+                 "deviceInstanceId", "vidPid", "totalBytes", "usbPolicyMode", "usbDecision", "relativePath",
+                 "fileName", "fileSize", "mediaType"],
             "windows-print-spool" when item.Origin == "windows" => ["fileName", "fileSize", "mediaType", "shadowId", "sha256", "shadowTruncated"],
             "windows-screen" when item.Origin == "windows" => ["screenshotId", "sha256", "width", "height"],
             "managed-browser" when item.Origin == "browser" =>
@@ -289,7 +293,8 @@ internal static class Reports
                 var transfers = report.Events.Where(item => item.Source is DocumentGateway.Source or DocumentGateway.MailSource).ToArray();
                 if (transfers.Length > 0) EventRows("Решения о передаче документов", transfers);
                 var workplace = report.Events.Where(item => item.Source is "windows-file-audit" or "windows-usb-audit" or
-                    "windows-print" or "windows-file-ops" or "windows-usb-device" or "windows-print-spool").ToArray();
+                    "windows-print" or "windows-file-ops" or "windows-usb-device" or "windows-print-spool" or
+                    "windows-usb-control").ToArray();
                 if (workplace.Length > 0) EventRows("Файлы, USB и печать на рабочих местах", workplace);
             }
             SourceAssociations(report.Events);

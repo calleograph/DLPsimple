@@ -1,0 +1,1100 @@
+using System.Collections.Concurrent;
+using System.Globalization;
+using System.Management;
+using System.Runtime.InteropServices;
+using System.Security;
+using System.Security.Cryptography;
+using System.Security.Principal;
+using System.ServiceProcess;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace DLPsimple.Client;
+
+internal sealed record DeviceControlStatus(string Status, int PolicyVersion, string Mode, bool Enabled,
+    DateTime UpdatedAt, string? ActiveUser = null, string? LastError = null);
+
+internal static class DeviceControlStatusReader
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    internal static string Path => System.IO.Path.Combine(MachineRegistration.DirectoryPath, "usb-control-status.json");
+
+    internal static DeviceControlStatus? ReadFresh()
+    {
+        try
+        {
+            var file = new FileInfo(Path);
+            if (!file.Exists || file.LastWriteTimeUtc < DateTime.UtcNow.AddSeconds(-45))
+                return null;
+            var value = JsonSerializer.Deserialize<DeviceControlStatus>(File.ReadAllBytes(file.FullName), Json);
+            return value is { UpdatedAt.Kind: DateTimeKind.Utc } &&
+                value.UpdatedAt > DateTime.UtcNow.AddSeconds(-45) && value.Status != "stopped" ? value : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+}
+
+internal sealed class DeviceControlWindowsService : ServiceBase
+{
+    private CancellationTokenSource? stop;
+    private Task? task;
+
+    internal DeviceControlWindowsService()
+    {
+        ServiceName = "DLPsimpleDeviceControl";
+        CanStop = true;
+        CanShutdown = true;
+        AutoLog = true;
+    }
+
+    internal static void Run() => ServiceBase.Run(new DeviceControlWindowsService());
+
+    protected override void OnStart(string[] args)
+    {
+        stop = new CancellationTokenSource();
+        task = Task.Run(() => new DeviceControlEngine().RunAsync(stop.Token));
+    }
+
+    protected override void OnStop()
+    {
+        stop?.Cancel();
+        try { task?.Wait(TimeSpan.FromSeconds(10)); }
+        catch (AggregateException) { }
+        stop?.Dispose();
+        stop = null;
+        task = null;
+    }
+}
+
+internal sealed class DeviceControlStore
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly byte[] EventEntropy = Encoding.UTF8.GetBytes("DLPsimple.DeviceControl.Event.v1");
+    private static readonly byte[] PolicyEntropy = Encoding.UTF8.GetBytes("DLPsimple.DeviceControl.Policy.v1");
+    internal readonly string Root;
+    internal readonly string Events;
+
+    internal DeviceControlStore()
+    {
+        Root = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "DLPsimple", "device-control");
+        Events = System.IO.Path.Combine(Root, "events");
+        Directory.CreateDirectory(Events);
+    }
+
+    internal ClientPolicy? ReadPolicy()
+    {
+        try
+        {
+            var path = System.IO.Path.Combine(Root, "policy.dat");
+            if (!File.Exists(path) || new FileInfo(path).Length > 1024 * 1024)
+                return null;
+            var plain = ProtectedData.Unprotect(File.ReadAllBytes(path), PolicyEntropy, DataProtectionScope.LocalMachine);
+            return JsonSerializer.Deserialize<ClientPolicy>(plain, Json);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+            CryptographicException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    internal void WritePolicy(ClientPolicy policy)
+    {
+        try
+        {
+            var bytes = ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(policy, Json), PolicyEntropy,
+                DataProtectionScope.LocalMachine);
+            WriteAtomic(System.IO.Path.Combine(Root, "policy.dat"), bytes);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException) { }
+    }
+
+    internal void ClearPolicy()
+    {
+        try { File.Delete(System.IO.Path.Combine(Root, "policy.dat")); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+    }
+
+    internal void WriteEvent(ClientEvent item)
+    {
+        try
+        {
+            var name = FormattableString.Invariant($"{item.OccurredAt.Ticks:D19}-{item.Id:N}.event");
+            var path = System.IO.Path.Combine(Events, name);
+            var bytes = ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(item, Json), EventEntropy,
+                DataProtectionScope.LocalMachine);
+            WriteAtomic(path, bytes);
+            var files = Directory.EnumerateFiles(Events, "*.event").Order(StringComparer.Ordinal).ToList();
+            foreach (var old in files.Take(Math.Max(0, files.Count - 2000)))
+                try { File.Delete(old); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException) { }
+    }
+
+    internal List<(string Path, ClientEvent Event)> PeekEvents(int limit)
+    {
+        var result = new List<(string, ClientEvent)>();
+        foreach (var path in Directory.EnumerateFiles(Events, "*.event").Order(StringComparer.Ordinal))
+        {
+            if (result.Count >= limit)
+                break;
+            try
+            {
+                var plain = ProtectedData.Unprotect(File.ReadAllBytes(path), EventEntropy, DataProtectionScope.LocalMachine);
+                var item = JsonSerializer.Deserialize<ClientEvent>(plain, Json);
+                if (item is not null)
+                    result.Add((path, item));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+                CryptographicException or JsonException)
+            {
+                try { File.Move(path, System.IO.Path.ChangeExtension(path, ".bad"), overwrite: true); }
+                catch (Exception inner) when (inner is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        return result;
+    }
+
+    internal void AcknowledgeEvents(IEnumerable<string> paths)
+    {
+        foreach (var path in paths)
+            try { File.Delete(path); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+    }
+
+    internal void WriteStatus(DeviceControlStatus status)
+    {
+        try
+        {
+            Directory.CreateDirectory(MachineRegistration.DirectoryPath);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(status, Json);
+            WriteAtomic(DeviceControlStatusReader.Path, bytes);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+    }
+
+    private static void WriteAtomic(string path, byte[] bytes)
+    {
+        var temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+    }
+}
+
+internal sealed record UsbVolumeInfo(string Serial, string MountPoint, string Label, string FileSystem, long SizeBytes);
+internal sealed record UsbDeviceSnapshot(string Key, int DiskNumber, string DeviceClass, string DeviceInstanceId,
+    string VidPid, string HardwareSerial, string FriendlyName, long SizeBytes, bool Offline, bool ReadOnly,
+    List<UsbVolumeInfo> Volumes);
+
+internal sealed record ActiveUserInfo(string Sid, string Name, HashSet<string> Groups, int SessionId);
+
+internal static class UsbControlApi
+{
+    private static readonly Regex VidPidRegex = new(@"VID_[0-9A-Fa-f]{4}&PID_[0-9A-Fa-f]{4}",
+        RegexOptions.CultureInvariant);
+    private const uint BusTypeUsb = 7, BusTypeSd = 12, BusTypeMmc = 13;
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Locate_DevNodeW(out uint devInst, string deviceId, uint flags);
+    [DllImport("cfgmgr32.dll")]
+    private static extern uint CM_Get_Parent(out uint parent, uint devInst, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Get_Device_IDW(uint devInst, StringBuilder buffer, uint bufferLen, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool GetVolumeInformationW(string root, StringBuilder label, int labelSize, out uint serial,
+        out uint maxComponent, out uint flags, StringBuilder fileSystem, int fileSystemSize);
+    [DllImport("kernel32.dll")]
+    private static extern uint WTSGetActiveConsoleSessionId();
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    private static extern bool WTSQueryUserToken(uint sessionId, out IntPtr token);
+
+    internal static ActiveUserInfo? ActiveUser()
+    {
+        var session = WTSGetActiveConsoleSessionId();
+        if (session == 0xFFFFFFFF)
+            return null;
+        if (WTSQueryUserToken(session, out var token) && token != IntPtr.Zero)
+        {
+            try
+            {
+                using var identity = new WindowsIdentity(token);
+                var groups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (identity.Groups is not null)
+                    foreach (var group in identity.Groups)
+                        if (group.Value.Length > 0)
+                            groups.Add(group.Value);
+                if (identity.User?.Value is { Length: > 0 } sid)
+                    return new ActiveUserInfo(sid, identity.Name, groups, (int)session);
+            }
+            catch (Exception exception) when (exception is SecurityException or ArgumentException or InvalidOperationException) { }
+            finally { _ = NativeMethods.CloseHandle(token); }
+        }
+        return null;
+    }
+
+    internal static List<UsbDeviceSnapshot> Disks()
+    {
+        var result = new List<UsbDeviceSnapshot>();
+        try
+        {
+            var systemDisk = SystemDiskNumber();
+            var driveInfo = new Dictionary<int, (string Pnp, string Media, string Serial)>();
+            using (var searcher = new ManagementObjectSearcher(
+                "SELECT Index,PNPDeviceID,MediaType,SerialNumber FROM Win32_DiskDrive"))
+            {
+                foreach (ManagementObject item in searcher.Get())
+                {
+                    var index = Convert.ToInt32(item["Index"] ?? -1, CultureInfo.InvariantCulture);
+                    driveInfo[index] = (item["PNPDeviceID"]?.ToString() ?? "", item["MediaType"]?.ToString() ?? "",
+                        item["SerialNumber"]?.ToString() ?? "");
+                }
+            }
+            var partitions = new Dictionary<int, List<string>>();
+            using (var searcher = new ManagementObjectSearcher(StorageScope(),
+                       new ObjectQuery("SELECT DiskNumber,DriveLetter,AccessPaths FROM MSFT_Partition")))
+            {
+                foreach (ManagementObject item in searcher.Get())
+                {
+                    var disk = Convert.ToInt32(item["DiskNumber"] ?? -1, CultureInfo.InvariantCulture);
+                    if (!partitions.TryGetValue(disk, out var list))
+                        partitions[disk] = list = [];
+                    var letter = item["DriveLetter"] == null ? "" : item["DriveLetter"].ToString()!.Trim();
+                    if (letter.Length == 1 && char.IsAsciiLetter(letter[0]))
+                    {
+                        var root = char.ToUpperInvariant(letter[0]) + ":\\";
+                        if (!list.Contains(root))
+                            list.Add(root);
+                    }
+                    if (item["AccessPaths"] is string[] paths)
+                        foreach (var path in paths)
+                            if (path.Length == 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] == '\\' &&
+                                !list.Contains(path))
+                                list.Add(path);
+                }
+            }
+            using var disks = new ManagementObjectSearcher(StorageScope(),
+                new ObjectQuery("SELECT Number,SerialNumber,BusType,IsOffline,IsReadOnly,Size,FriendlyName,Guid,Signature FROM MSFT_Disk"));
+            foreach (ManagementObject disk in disks.Get())
+            {
+                var bus = Convert.ToUInt32(disk["BusType"] ?? 0U, CultureInfo.InvariantCulture);
+                var number = Convert.ToInt32(disk["Number"] ?? -1, CultureInfo.InvariantCulture);
+                if (number < 0 || number == systemDisk || bus is not (BusTypeUsb or BusTypeSd or BusTypeMmc))
+                    continue;
+                driveInfo.TryGetValue(number, out var native);
+                var pnp = native.Pnp ?? "";
+                if (pnp.Length == 0)
+                    continue;
+                var instanceId = pnp.Length <= 300 ? pnp : pnp[..300];
+                var hardware = (disk["SerialNumber"]?.ToString() ?? native.Serial ?? "").Trim();
+                if (hardware.Length == 0)
+                {
+                    var parts = instanceId.Split('\\');
+                    hardware = parts.Length >= 3 ? parts[^1].Trim() : "";
+                }
+                if (hardware.Length > 120)
+                    hardware = hardware[..120];
+                var vidPid = FindVidPid(instanceId);
+                var volumes = new List<UsbVolumeInfo>();
+                if (partitions.TryGetValue(number, out var roots))
+                {
+                    foreach (var root in roots)
+                    {
+                        if (VolumeInfo(root) is { } volume)
+                            volumes.Add(volume);
+                    }
+                }
+                var media = native.Media ?? "";
+                var driveTypeRemovable = roots?.Any(root => { try { return new DriveInfo(root).DriveType == DriveType.Removable; } catch { return false; } }) == true;
+                var deviceClass = media.Contains("Removable", StringComparison.OrdinalIgnoreCase) || driveTypeRemovable
+                    ? "flash" : "external-disk";
+                var key = "disk:" + instanceId;
+                if (volumes.Count == 0)
+                {
+                    var serial = hardware.Length > 0 ? "HW:" + hardware.ToUpperInvariant() : "DEV:" + ShortHash(instanceId);
+                    volumes.Add(new UsbVolumeInfo(serial, "", "", "", Convert.ToInt64(disk["Size"] ?? 0L, CultureInfo.InvariantCulture)));
+                }
+                result.Add(new UsbDeviceSnapshot(key, number, deviceClass, instanceId, vidPid, hardware,
+                    disk["FriendlyName"]?.ToString() ?? "", Convert.ToInt64(disk["Size"] ?? 0L, CultureInfo.InvariantCulture),
+                    Convert.ToBoolean(disk["IsOffline"] ?? false, CultureInfo.InvariantCulture),
+                    Convert.ToBoolean(disk["IsReadOnly"] ?? false, CultureInfo.InvariantCulture), volumes));
+            }
+            // CD/DVD volumes are inherently read-only; classified for inventory and monitor events.
+            foreach (var drive in DriveInfo.GetDrives())
+            {
+                DriveType type;
+                try { type = drive.DriveType; } catch { continue; }
+                if (type != DriveType.CDRom)
+                    continue;
+                var root = drive.Name;
+                if (root.Length != 3)
+                    continue;
+                var label = ""; var fs = ""; var serial = "";
+                if (drive.IsReady)
+                {
+                    try
+                    {
+                        label = Clean(drive.VolumeLabel, 64);
+                        fs = Clean(drive.DriveFormat, 16);
+                        if (GetVolumeInformationW(root, null!, 0, out var volumeSerial, out _, out _, null!, 0))
+                            serial = volumeSerial.ToString("X8", CultureInfo.InvariantCulture);
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+                }
+                if (serial.Length == 0)
+                    serial = "CD:" + (drive.IsReady ? ShortHash(root + label) : root[..1]);
+                var instance = "CDROM\\" + root[..2].Replace(":", "");
+                result.Add(new UsbDeviceSnapshot("cd:" + root, -1, "cd-dvd", instance, "", "",
+                    label, drive.IsReady ? drive.TotalSize : 0, false, true,
+                    [new UsbVolumeInfo(serial, root, label, fs, drive.IsReady ? drive.TotalSize : 0)]));
+            }
+            // MTP/PTP portable devices (smartphones) appear as WPD class devices.
+            try
+            {
+                using var mtp = new ManagementObjectSearcher("SELECT DeviceID FROM Win32_PnPEntity WHERE PNPClass='WPD'");
+                foreach (ManagementObject item in mtp.Get())
+                {
+                    var id = item["DeviceID"]?.ToString() ?? "";
+                    if (id.Length == 0 || id.Length > 300)
+                        continue;
+                    var vidPid = FindVidPid(id);
+                    var serial = "MTP:" + ShortHash(id);
+                    var parts = id.Split('\\');
+                    var hardware = parts.Length >= 3 ? parts[^1] : "";
+                    if (hardware.Length > 120) hardware = hardware[..120];
+                    result.Add(new UsbDeviceSnapshot("mtp:" + id, -1, "mtp", id, vidPid, hardware, "MTP",
+                        0, false, false,
+                        [new UsbVolumeInfo(serial, "", "", "", 0)]));
+                }
+            }
+            catch (ManagementException) { }
+        }
+        catch (Exception exception) when (exception is ManagementException or UnauthorizedAccessException or
+            COMException or InvalidOperationException or IOException)
+        {
+            throw new IOException("Не удалось перечислить внешние носители.", exception);
+        }
+        return result;
+    }
+
+    internal static bool ApplyState(int diskNumber, bool offline, bool readOnly, out string error)
+    {
+        error = "";
+        try
+        {
+            using var searcher = new ManagementObjectSearcher(StorageScope(),
+                new ObjectQuery($"SELECT Number,IsOffline,IsReadOnly,Guid,Signature FROM MSFT_Disk WHERE Number={diskNumber}"));
+            using var enumerator = searcher.Get().GetEnumerator();
+            if (!enumerator.MoveNext() || enumerator.Current is not ManagementObject disk)
+            {
+                error = "Диск не найден.";
+                return false;
+            }
+            if (offline)
+            {
+                var current = Convert.ToBoolean(disk["IsOffline"] ?? false, CultureInfo.InvariantCulture);
+                if (!current && !Invoke(disk, "Offline", null))
+                {
+                    error = "Windows не перевела диск в автономный режим.";
+                    return false;
+                }
+                if (Convert.ToBoolean(disk["IsReadOnly"] ?? false, CultureInfo.InvariantCulture) &&
+                    !Invoke(disk, "SetAttributes", new Dictionary<string, object?>
+                        { ["IsReadOnly"] = false, ["Guid"] = disk["Guid"]?.ToString() ?? "", ["Signature"] = disk["Signature"] ?? 0U }))
+                {
+                    error = "Windows не сняла атрибут только чтения перед блокировкой.";
+                    return false;
+                }
+            }
+            else
+            {
+                var current = Convert.ToBoolean(disk["IsOffline"] ?? false, CultureInfo.InvariantCulture);
+                if (current && !Invoke(disk, "Online", null))
+                {
+                    error = "Windows не вернула диск в оперативный режим.";
+                    return false;
+                }
+                if (Convert.ToBoolean(disk["IsOffline"] ?? false, CultureInfo.InvariantCulture))
+                {
+                    error = "Диск остаётся автономным.";
+                    return false;
+                }
+                if (!Invoke(disk, "SetAttributes", new Dictionary<string, object?>
+                    { ["IsReadOnly"] = readOnly, ["Guid"] = disk["Guid"]?.ToString() ?? "", ["Signature"] = disk["Signature"] ?? 0U }))
+                {
+                    error = "Windows не изменила атрибут только чтения диска.";
+                    return false;
+                }
+            }
+            return true;
+        }
+        catch (Exception exception) when (exception is ManagementException or COMException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            error = exception.Message;
+            return false;
+        }
+    }
+
+    private static bool Invoke(ManagementObject disk, string method, Dictionary<string, object?>? arguments)
+    {
+        var parameters = disk.GetMethodParameters(method);
+        if (arguments is not null)
+            foreach (var pair in arguments)
+                parameters[pair.Key] = pair.Value;
+        var result = disk.InvokeMethod(method, parameters, null);
+        if (result is null || result["ReturnValue"] is null)
+            return true;
+        return Convert.ToUInt32(result["ReturnValue"], CultureInfo.InvariantCulture) == 0;
+    }
+
+    private static int SystemDiskNumber()
+    {
+        try
+        {
+            var letter = Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\', '/') ?? "C:";
+            using var searcher = new ManagementObjectSearcher(StorageScope(),
+                new ObjectQuery($"SELECT DiskNumber FROM MSFT_Partition WHERE DriveLetter='{letter[0]}'"));
+            foreach (ManagementObject item in searcher.Get())
+                return Convert.ToInt32(item["DiskNumber"] ?? -1, CultureInfo.InvariantCulture);
+        }
+        catch (Exception exception) when (exception is ManagementException or COMException or InvalidOperationException) { }
+        return -1;
+    }
+
+    private static ManagementScope StorageScope()
+    {
+        var scope = new ManagementScope(@"\\.\root\Microsoft\Windows\Storage");
+        scope.Connect();
+        return scope;
+    }
+
+    private static UsbVolumeInfo? VolumeInfo(string root)
+    {
+        try
+        {
+            var drive = new DriveInfo(root);
+            if (!drive.IsReady)
+                return new UsbVolumeInfo("HW:" + ShortHash(root), root, "", "", 0);
+            var labelBuffer = new StringBuilder(261);
+            var fsBuffer = new StringBuilder(261);
+            var serial = GetVolumeInformationW(root, labelBuffer, labelBuffer.Capacity, out var serialNumber,
+                out _, out _, fsBuffer, fsBuffer.Capacity)
+                ? serialNumber.ToString("X8", CultureInfo.InvariantCulture) : "VOL:" + ShortHash(root);
+            return new UsbVolumeInfo(serial, root, Clean(labelBuffer.ToString(), 64),
+                Clean(fsBuffer.ToString(), 16), Math.Max(0, drive.TotalSize));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    internal static string FindVidPid(string instanceId)
+    {
+        try
+        {
+            var current = instanceId;
+            for (var depth = 0; depth < 6 && current.Length > 0; depth++)
+            {
+                if (VidPidRegex.Match(current) is { Success: true } match)
+                    return match.Value.ToUpperInvariant();
+                if (CM_Locate_DevNodeW(out var node, current, 0) != 0)
+                    break;
+                if (CM_Get_Parent(out var parent, node, 0) != 0)
+                    break;
+                var buffer = new StringBuilder(512);
+                if (CM_Get_Device_IDW(parent, buffer, (uint)buffer.Capacity, 0) != 0)
+                    break;
+                current = buffer.ToString();
+            }
+        }
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException) { }
+        return "";
+    }
+
+    private static string ShortHash(string value) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))[..16];
+
+    internal static string Clean(string? value, int maximum)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return "";
+        var cleaned = new string(value.Where(character => !char.IsControl(character)).ToArray()).Trim();
+        return cleaned.Length <= maximum ? cleaned : cleaned[..maximum];
+    }
+}
+
+internal static class NativeMethods
+{
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool CloseHandle(IntPtr handle);
+}
+
+internal sealed record AppliedDeviceState(string Key, int DiskNumber, bool Offline, bool ReadOnly, string Decision);
+internal sealed record TrackedDevice(UsbDeviceSnapshot Snapshot, string Decision, string PolicyMode);
+internal sealed record RawFileEvent(string Path, string Root, string DeviceKey, DateTime At);
+internal sealed record PendingFile(string Path, string Root, string DeviceKey, DateTime Due);
+
+internal sealed class DeviceControlEngine
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static readonly Regex UserSid = new(@"\AS-1-[0-9]+(?:-[0-9]+)+\z", RegexOptions.CultureInvariant);
+    private readonly DeviceControlStore store = new();
+    private readonly Dictionary<string, TrackedDevice> tracked = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, AppliedDeviceState> applied = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, FileSystemWatcher> watchers = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> watcherDevices = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentQueue<RawFileEvent> rawFiles = new();
+    private readonly Dictionary<string, PendingFile> pendingFiles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string?> userSidCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly DateTime fileWindowStart = DateTime.UtcNow;
+    private Server? server;
+    private string? serverOrigin;
+    private ClientPolicy? policy;
+    private DateTime lastPolicyFetch = DateTime.MinValue;
+    private string lastError = "";
+    private int emittedInWindow;
+    private DateTime rateStart = DateTime.UtcNow;
+
+    internal async Task RunAsync(CancellationToken cancellationToken)
+    {
+        LoadApplied();
+        policy = store.ReadPolicy();
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                try
+                {
+                    await RunIterationAsync(cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception exception)
+                {
+                    lastError = "Ошибка службы USB: " + (exception.Message.Length <= 160 ? exception.Message : exception.Message[..160]);
+                    WriteStatus("error", SystemUser(), policy);
+                    await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        finally
+        {
+            try { await ReleaseAllAsync(CancellationToken.None); } catch { }
+            ClearWatchers();
+            store.WriteStatus(new DeviceControlStatus("stopped", policy?.Version ?? 0,
+                policy?.UsbControlMode ?? "monitor", policy?.UsbControlEnabled == true, DateTime.UtcNow,
+                null, lastError));
+            server?.Dispose();
+        }
+    }
+
+    private async Task RunIterationAsync(CancellationToken cancellationToken)
+    {
+        var registration = MachineRegistration.Read();
+        var user = UsbControlApi.ActiveUser() ?? SystemUser();
+        if (registration is null)
+        {
+            await ReleaseAllAsync(cancellationToken);
+            ClearWatchers();
+            tracked.Clear();
+            WriteStatus("not-registered", user, null);
+            await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
+            return;
+        }
+        EnsureServer(registration);
+        var now = DateTime.UtcNow;
+        var rejected = false;
+        if (now - lastPolicyFetch >= TimeSpan.FromSeconds(15) || lastPolicyFetch == DateTime.MinValue)
+        {
+            lastPolicyFetch = now;
+            try
+            {
+                var fresh = await server!.PolicyAsync(registration.Credentials, cancellationToken);
+                if (fresh is not null)
+                {
+                    var changed = policy is null || policy.Version != fresh.Version ||
+                        policy.UsbControlEnabled != fresh.UsbControlEnabled ||
+                        policy.UsbControlMode != fresh.UsbControlMode ||
+                        !Same(policy.UsbAllowedDevices, fresh.UsbAllowedDevices) ||
+                        !Same(policy.UsbAllowedClasses, fresh.UsbAllowedClasses) ||
+                        !Same(policy.UsbExceptedUsers, fresh.UsbExceptedUsers) ||
+                        !SameRules(policy.UsbMediaRules, fresh.UsbMediaRules);
+                    policy = fresh;
+                    store.WritePolicy(fresh);
+                    lastError = changed ? "" : lastError;
+                }
+            }
+            catch (HttpRequestException exception) when (exception.StatusCode is System.Net.HttpStatusCode.Unauthorized
+                or System.Net.HttpStatusCode.Forbidden)
+            {
+                rejected = true;
+                policy = null;
+                store.ClearPolicy();
+                await ReleaseAllAsync(cancellationToken);
+                ClearWatchers();
+                tracked.Clear();
+                lastError = "Регистрация отклонена сервером.";
+            }
+            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or
+                IOException or InvalidDataException or JsonException)
+            {
+                if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                    throw;
+                lastError = "Сервер недоступен; используется сохранённая политика.";
+            }
+        }
+        if (rejected)
+        {
+            WriteStatus("registration-rejected", user, null);
+            await UploadEventsAsync(registration, cancellationToken);
+            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+            return;
+        }
+        if (policy is null)
+        {
+            WriteStatus("waiting-for-policy", user, null);
+            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+            return;
+        }
+        if (!policy.Allows("usb"))
+        {
+            if (applied.Count > 0)
+                await ReleaseAllAsync(cancellationToken);
+            if (tracked.Count > 0)
+            {
+                foreach (var item in tracked.Values)
+                    EmitMount(item.Snapshot, user, item.PolicyMode, item.Decision, unmount: true);
+                tracked.Clear();
+            }
+            ClearWatchers();
+            WriteStatus("disabled", user, policy);
+            await UploadEventsAsync(registration, cancellationToken);
+            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+            return;
+        }
+        try
+        {
+            await ApplyDevicesAsync(user, cancellationToken);
+            if (lastError.StartsWith("Не удалось", StringComparison.Ordinal) ||
+                lastError.StartsWith("Windows ", StringComparison.Ordinal))
+                lastError = "";
+        }
+        catch (IOException exception)
+        {
+            lastError = exception.Message;
+        }
+        ProcessPendingFiles(user);
+        EnsureWatchers();
+        WriteStatus(UsbPolicy.Status(policy), user, policy);
+        await UploadEventsAsync(registration, cancellationToken);
+        await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+    }
+
+    private static ActiveUserInfo SystemUser() =>
+        new("S-1-5-18", "NT AUTHORITY\\SYSTEM", new HashSet<string>(StringComparer.OrdinalIgnoreCase), 0);
+
+    private void EnsureServer(RegisteredClient registration)
+    {
+        var origin = registration.Origin.ToString();
+        if (server is not null && serverOrigin == origin)
+            return;
+        server?.Dispose();
+        server = new Server(registration.Origin);
+        serverOrigin = origin;
+    }
+
+    private async Task UploadEventsAsync(RegisteredClient registration, CancellationToken cancellationToken)
+    {
+        if (server is null)
+            return;
+        try
+        {
+            var batch = store.PeekEvents(50);
+            if (batch.Count == 0)
+                return;
+            await server.SendAsync(registration.Credentials, batch.Select(item => item.Event).ToArray(), cancellationToken);
+            store.AcknowledgeEvents(batch.Select(item => item.Path));
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or IOException or
+            InvalidDataException or JsonException)
+        {
+            if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                return;
+        }
+    }
+
+    private void LoadApplied()
+    {
+        try
+        {
+            var path = Path.Combine(store.Root, "applied.json");
+            if (File.Exists(path))
+            {
+                var items = JsonSerializer.Deserialize<List<AppliedDeviceState>>(File.ReadAllBytes(path), Json) ?? [];
+                foreach (var item in items)
+                    if (item is { Key.Length: > 0 })
+                        applied[item.Key] = item;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { }
+    }
+
+    private void SaveApplied()
+    {
+        try
+        {
+            var path = Path.Combine(store.Root, "applied.json");
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(applied.Values.ToArray(), Json);
+            var temporary = path + ".tmp-" + Guid.NewGuid().ToString("N");
+            File.WriteAllBytes(temporary, bytes);
+            File.Move(temporary, path, overwrite: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+    }
+
+    private async Task ReleaseAllAsync(CancellationToken cancellationToken)
+    {
+        foreach (var item in applied.Values.ToArray())
+        {
+            if (item.DiskNumber >= 0)
+                UsbControlApi.ApplyState(item.DiskNumber, false, false, out _);
+        }
+        applied.Clear();
+        SaveApplied();
+        await Task.CompletedTask;
+    }
+
+    private async Task ApplyDevicesAsync(ActiveUserInfo user, CancellationToken cancellationToken)
+    {
+        var devices = UsbControlApi.Disks();
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var device in devices)
+        {
+            present.Add(device.Key);
+            if (tracked.TryGetValue(device.Key, out var existing) && device.Volumes.Count == 0)
+                device.Volumes.AddRange(existing.Snapshot.Volumes);
+            var (decision, policyMode) = Decide(device, policy!, user);
+            var isNew = !tracked.ContainsKey(device.Key);
+            if (isNew)
+            {
+                tracked[device.Key] = new TrackedDevice(device, decision, policyMode);
+                EmitMount(device, user, policyMode, decision, unmount: false);
+                if (decision is "blocked" or "readonly")
+                    EmitEnforcement(device, user, policyMode, decision);
+            }
+            else
+            {
+                var previous = existing!;
+                if (previous.Decision != decision || previous.PolicyMode != policyMode)
+                {
+                    tracked[device.Key] = new TrackedDevice(device, decision, policyMode);
+                    if (decision is "blocked" or "readonly")
+                        EmitEnforcement(device, user, policyMode, decision);
+                }
+                else
+                {
+                    // Preserve fresher drive letters/labels while keeping the same decision.
+                    tracked[device.Key] = new TrackedDevice(device, decision, policyMode);
+                }
+            }
+            if (device.DiskNumber >= 0 && decision is "blocked" or "readonly" or "allowed" or "monitored")
+            {
+                if (!EnsureEnforcement(device, decision))
+                    lastError = "Не удалось применить режим USB к устройству.";
+            }
+        }
+        foreach (var key in tracked.Keys.Where(key => !present.Contains(key)).ToArray())
+        {
+            var item = tracked[key];
+            EmitMount(item.Snapshot, user, item.PolicyMode, item.Decision, unmount: true);
+            tracked.Remove(key);
+            if (applied.Remove(key))
+                SaveApplied();
+        }
+        await Task.CompletedTask;
+    }
+
+    private bool EnsureEnforcement(UsbDeviceSnapshot device, string decision)
+    {
+        if (device.DiskNumber < 0)
+            return true; // CD/DVD and MTP are inventory-only without a volume filter.
+        if (decision is "allowed" or "monitored")
+        {
+            if (!applied.TryGetValue(device.Key, out var current))
+                return true;
+            if (current.DiskNumber >= 0)
+                UsbControlApi.ApplyState(current.DiskNumber, false, false, out _);
+            applied.Remove(device.Key);
+            SaveApplied();
+            return true;
+        }
+        if (decision == "blocked")
+        {
+            if (!UsbControlApi.ApplyState(device.DiskNumber, true, false, out var error))
+            {
+                lastError = error;
+                return false;
+            }
+            applied[device.Key] = new AppliedDeviceState(device.Key, device.DiskNumber, true, false, "blocked");
+            SaveApplied();
+            return true;
+        }
+        if (!UsbControlApi.ApplyState(device.DiskNumber, false, true, out var readOnlyError))
+        {
+            lastError = readOnlyError;
+            return false;
+        }
+        applied[device.Key] = new AppliedDeviceState(device.Key, device.DiskNumber, false, true, "readonly");
+        SaveApplied();
+        return true;
+    }
+
+    private (string Decision, string PolicyMode) Decide(UsbDeviceSnapshot device, ClientPolicy current, ActiveUserInfo user) =>
+        UsbPolicy.Decide(current, device.DeviceClass, device.DeviceInstanceId, device.VidPid, device.HardwareSerial,
+            device.Volumes.Select(volume => volume.Serial).ToArray(), UserExcepted(current, user));
+
+    private bool UserExcepted(ClientPolicy current, ActiveUserInfo user)
+    {
+        foreach (var entry in current.UsbExceptedUsers ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(entry))
+                continue;
+            var value = entry.Trim();
+            if (UserSid.IsMatch(value))
+            {
+                if (string.Equals(user.Sid, value, StringComparison.OrdinalIgnoreCase) ||
+                    user.Groups.Contains(value))
+                    return true;
+            }
+            else if (string.Equals(user.Name, value, StringComparison.OrdinalIgnoreCase))
+                return true;
+            else if (ResolveSid(value) is { } sid &&
+                     (string.Equals(user.Sid, sid, StringComparison.OrdinalIgnoreCase) || user.Groups.Contains(sid)))
+                return true;
+        }
+        return false;
+    }
+
+    private string? ResolveSid(string account)
+    {
+        if (userSidCache.TryGetValue(account, out var cached))
+            return cached;
+        string? sid = null;
+        try
+        {
+            var translated = new NTAccount(account).Translate(typeof(SecurityIdentifier));
+            sid = translated.Value;
+        }
+        catch (Exception exception) when (exception is IdentityNotMappedException or ArgumentException or
+            System.Security.SecurityException or SystemException) { }
+        userSidCache[account] = sid;
+        return sid;
+    }
+
+    private void EmitMount(UsbDeviceSnapshot device, ActiveUserInfo user, string policyMode, string decision, bool unmount)
+    {
+        foreach (var volume in device.Volumes)
+        {
+            var context = DeviceContext(device, volume, policyMode, decision);
+            store.WriteEvent(new ClientEvent(Guid.NewGuid(), DateTime.UtcNow, "usb", "windows-usb-control",
+                user.Sid, user.SessionId.ToString(CultureInfo.InvariantCulture),
+                unmount ? "usb-volume-unmounted" : "usb-volume-mounted", "observed", context));
+        }
+    }
+
+    private void EmitEnforcement(UsbDeviceSnapshot device, ActiveUserInfo user, string policyMode, string decision)
+    {
+        var volume = device.Volumes.FirstOrDefault() ?? new UsbVolumeInfo("DEV:" + device.DeviceInstanceId.GetHashCode().ToString("X8", CultureInfo.InvariantCulture),
+            "", "", "", device.SizeBytes);
+        var context = DeviceContext(device, volume, policyMode, decision);
+        store.WriteEvent(new ClientEvent(Guid.NewGuid(), DateTime.UtcNow, "usb", "windows-usb-control",
+            user.Sid, user.SessionId.ToString(CultureInfo.InvariantCulture),
+            decision == "blocked" ? "usb-device-blocked" : "usb-device-readonly", "observed", context));
+    }
+
+    private static Dictionary<string, string> DeviceContext(UsbDeviceSnapshot device, UsbVolumeInfo volume,
+        string policyMode, string decision)
+    {
+        var context = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["deviceClass"] = device.DeviceClass,
+            ["deviceInstanceId"] = device.DeviceInstanceId,
+            ["volumeSerial"] = volume.Serial,
+            ["usbPolicyMode"] = policyMode,
+            ["usbDecision"] = decision
+        };
+        if (device.VidPid.Length > 0) context["vidPid"] = device.VidPid;
+        if (device.HardwareSerial.Length > 0) context["hardwareSerial"] = device.HardwareSerial;
+        if (volume.MountPoint.Length > 0) context["mountPoint"] = volume.MountPoint;
+        if (volume.Label.Length > 0) context["volumeLabel"] = volume.Label;
+        if (volume.FileSystem.Length > 0) context["fileSystem"] = volume.FileSystem;
+        var size = volume.SizeBytes > 0 ? volume.SizeBytes : device.SizeBytes;
+        if (size > 0) context["totalBytes"] = size.ToString(CultureInfo.InvariantCulture);
+        return context;
+    }
+
+    private void EnsureWatchers()
+    {
+        var wanted = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in tracked.Values)
+        {
+            if (item.Decision == "blocked" || item.Snapshot.DiskNumber < 0)
+                continue;
+            foreach (var volume in item.Snapshot.Volumes)
+            {
+                if (volume.MountPoint.Length < 3 || volume.MountPoint[1] != ':')
+                    continue;
+                if (Directory.Exists(volume.MountPoint))
+                    wanted[volume.MountPoint] = item.Snapshot.Key;
+            }
+        }
+        foreach (var root in watchers.Keys.Where(root => !wanted.ContainsKey(root)).ToArray())
+        {
+            try { watchers[root].EnableRaisingEvents = false; watchers[root].Dispose(); }
+            catch (Exception exception) when (exception is IOException or InvalidOperationException) { }
+            watchers.Remove(root);
+            watcherDevices.Remove(root);
+        }
+        foreach (var pair in wanted)
+        {
+            if (watchers.ContainsKey(pair.Key))
+                continue;
+            try
+            {
+                var watcher = new FileSystemWatcher(pair.Key)
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite |
+                        NotifyFilters.Size | NotifyFilters.CreationTime,
+                    InternalBufferSize = 32768
+                };
+                var root = pair.Key;
+                var deviceKey = pair.Value;
+                watcher.Created += (_, args) => EnqueueFile(root, deviceKey, args.FullPath);
+                watcher.Changed += (_, args) => EnqueueFile(root, deviceKey, args.FullPath);
+                watcher.Renamed += (_, args) => EnqueueFile(root, deviceKey, args.FullPath);
+                watcher.EnableRaisingEvents = true;
+                watchers[root] = watcher;
+                watcherDevices[root] = deviceKey;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                lastError = "Не удалось наблюдать съёмный том.";
+            }
+        }
+    }
+
+    private void EnqueueFile(string root, string deviceKey, string path)
+    {
+        if (rawFiles.Count < 512)
+            rawFiles.Enqueue(new RawFileEvent(path, root, deviceKey, DateTime.UtcNow));
+    }
+
+    private void ClearWatchers()
+    {
+        foreach (var watcher in watchers.Values)
+        {
+            try { watcher.EnableRaisingEvents = false; watcher.Dispose(); }
+            catch (Exception exception) when (exception is IOException or InvalidOperationException) { }
+        }
+        watchers.Clear();
+        watcherDevices.Clear();
+        rawFiles.Clear();
+        pendingFiles.Clear();
+    }
+
+    private void ProcessPendingFiles(ActiveUserInfo user)
+    {
+        while (rawFiles.TryDequeue(out var raw))
+        {
+            var name = Path.GetFileName(raw.Path);
+            if (name.Length == 0 || name.StartsWith("~$", StringComparison.Ordinal) ||
+                name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var relative = raw.Path.StartsWith(raw.Root, StringComparison.OrdinalIgnoreCase)
+                ? raw.Path[raw.Root.Length..].TrimStart('\\') : "";
+            if (relative.Length == 0 || relative.Length > 1024 ||
+                relative.StartsWith("$RECYCLE.BIN\\", StringComparison.OrdinalIgnoreCase) ||
+                relative.StartsWith("System Volume Information\\", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (!pendingFiles.ContainsKey(raw.Path) && pendingFiles.Count < 256)
+                pendingFiles[raw.Path] = new PendingFile(raw.Path, raw.Root, raw.DeviceKey,
+                    raw.At.AddMilliseconds(800));
+        }
+        var now = DateTime.UtcNow;
+        foreach (var pair in pendingFiles.Where(item => item.Value.Due <= now).ToArray())
+        {
+            pendingFiles.Remove(pair.Key);
+            var item = pair.Value;
+            if (!tracked.TryGetValue(item.DeviceKey, out var deviceState) || deviceState.Decision == "blocked")
+                continue;
+            var device = deviceState.Snapshot;
+            var volume = device.Volumes.FirstOrDefault(v => string.Equals(v.MountPoint, item.Root, StringComparison.OrdinalIgnoreCase));
+            if (volume is null)
+                continue;
+            try
+            {
+                var info = new FileInfo(item.Path);
+                if (!info.Exists || info.Length <= 0 || Directory.Exists(item.Path))
+                    continue;
+                var relative = item.Path[item.Root.Length..].TrimStart('\\');
+                var fileName = info.Name.Length <= 160 ? info.Name : info.Name[^160..];
+                var context = DeviceContext(device, volume, deviceState.PolicyMode, deviceState.Decision);
+                context["relativePath"] = relative;
+                context["fileName"] = fileName;
+                context["fileSize"] = info.Length.ToString(CultureInfo.InvariantCulture);
+                context["mediaType"] = FileOperationMonitor.MediaType(info.Extension);
+                if (now - rateStart > TimeSpan.FromMinutes(1))
+                {
+                    rateStart = now;
+                    emittedInWindow = 0;
+                }
+                if (emittedInWindow >= 300)
+                    continue;
+                emittedInWindow++;
+                store.WriteEvent(new ClientEvent(Guid.NewGuid(), DateTime.UtcNow, "usb", "windows-usb-control",
+                    user.Sid, user.SessionId.ToString(CultureInfo.InvariantCulture), "usb-file-copied", "observed", context));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException) { }
+        }
+    }
+
+    private void WriteStatus(string status, ActiveUserInfo user, ClientPolicy? current)
+    {
+        var mode = current?.UsbControlEnabled == true ? current.UsbControlMode : "monitor";
+        store.WriteStatus(new DeviceControlStatus(status, current?.Version ?? 0, mode,
+            current?.UsbControlEnabled == true, DateTime.UtcNow, user.Name,
+            lastError.Length <= 200 ? lastError : lastError[..200]));
+    }
+
+    private static bool Same(string[]? left, string[]? right) =>
+        (left ?? []).SequenceEqual(right ?? [], StringComparer.OrdinalIgnoreCase);
+
+    private static bool SameRules(UsbMediaRule[]? left, UsbMediaRule[]? right)
+    {
+        var a = (left ?? []).OrderBy(x => x.Serial, StringComparer.Ordinal).ThenBy(x => x.Mode, StringComparer.Ordinal).ToArray();
+        var b = (right ?? []).OrderBy(x => x.Serial, StringComparer.Ordinal).ThenBy(x => x.Mode, StringComparer.Ordinal).ToArray();
+        return a.Length == b.Length && a.Zip(b).All(pair => pair.First.Serial == pair.Second.Serial &&
+            pair.First.HardwareSerial == pair.Second.HardwareSerial && pair.First.Mode == pair.Second.Mode);
+    }
+}
