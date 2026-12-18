@@ -17,30 +17,30 @@ $state = Join-Path $data 'device-control'
 $shared = Join-Path $data 'shared'
 $status = Join-Path $shared 'usb-control-status.json'
 
-function Wait-ServiceState([string]$Name, [string]$State, [int]$Milliseconds = 15000) {
+function Wait-ServiceStatus([string]$Name, [string]$Wanted, [int]$Milliseconds = 15000) {
     $deadline = [DateTime]::UtcNow.AddMilliseconds($Milliseconds)
     do {
-        $output = & sc.exe query $Name 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { return $true }
-        if ($output -match ("\b" + [regex]::Escape($State) + "\b")) { return $true }
+        $service = Get-Service -Name $Name -ErrorAction SilentlyContinue
+        if ($null -eq $service -or [string]$service.Status -eq $Wanted) { return $true }
         Start-Sleep -Milliseconds 500
     } while ([DateTime]::UtcNow -lt $deadline)
     return $false
 }
 
-function Invoke-Sc([string[]]$Arguments) {
-    & sc.exe @Arguments | Out-Null
-    return $LASTEXITCODE
-}
-
-function Stop-Service {
-    $null = Invoke-Sc @('stop', $serviceName)
-    $null = Wait-ServiceState $serviceName 'STOPPED'
+function Stop-DeviceControl {
+    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+    if ($null -eq $service) { return }
+    if ([string]$service.Status -ne 'Stopped') {
+        Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue
+        $null = Wait-ServiceStatus $serviceName 'Stopped'
+    }
 }
 
 if ($Uninstall) {
-    Stop-Service
-    $null = Invoke-Sc @('delete', $serviceName)
+    Stop-DeviceControl
+    if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
+        & sc.exe delete $serviceName | Out-Null
+    }
     Remove-Item -LiteralPath $status -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
     exit 0
@@ -51,19 +51,14 @@ if ($Install) {
     if (!(Test-Path -LiteralPath $shared -PathType Container)) { New-Item -ItemType Directory -Path $shared -Force | Out-Null }
     if (!(Test-Path -LiteralPath $state -PathType Container)) { New-Item -ItemType Directory -Path $state -Force | Out-Null }
     & icacls.exe $state '/inheritance:r' '/grant:r' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
-    Stop-Service
+    Stop-DeviceControl
     $binary = '"' + $client + '" --device-control'
-    if ((Invoke-Sc @('query', $serviceName)) -ne 0) {
-        if ((Invoke-Sc @('create', $serviceName, 'binPath=', $binary, 'start=', 'auto', 'obj=', 'LocalSystem',
-            'DisplayName=', 'DLPsimple Device Control')) -ne 0) { throw 'sc create failed' }
+    if (!(Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) {
+        New-Service -Name $serviceName -BinaryPathName $binary -DisplayName 'DLPsimple Device Control' `
+            -Description 'DLPsimple: control and inventory of removable media' -StartupType Automatic | Out-Null
     }
-    else {
-        if ((Invoke-Sc @('config', $serviceName, 'binPath=', $binary, 'start=', 'auto', 'obj=', 'LocalSystem',
-            'DisplayName=', 'DLPsimple Device Control')) -ne 0) { throw 'sc config failed' }
-    }
-    $null = Invoke-Sc @('description', $serviceName, 'DLPsimple: control and inventory of removable media')
-    $null = Invoke-Sc @('failure', $serviceName, 'reset=', '86400', 'actions=', 'restart/5000/restart/5000/restart/5000')
-    if ((Invoke-Sc @('start', $serviceName)) -ne 0) { throw 'sc start failed' }
-    $null = Wait-ServiceState $serviceName 'RUNNING' 15000
+    & sc.exe failure $serviceName reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
+    Start-Service -Name $serviceName
+    if (!(Wait-ServiceStatus $serviceName 'Running' 15000)) { throw 'Device control service did not reach Running state.' }
     exit 0
 }
