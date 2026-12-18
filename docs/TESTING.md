@@ -94,6 +94,16 @@ Windows CI запускает установленный EXE с защищённ
 - Nextcloud 32.0.15. Проверена цепочка WebDAV `PUT`, событие Activity, приём в DLPsimple, привязка к делу, снимок видимой строки в Chromium, SHA-256 исходного PNG, OCR и PDF.
 - Nextcloud 32.0.15 и Talk 22.0.20. В PDF сверены разрешённая фраза Talk, префикс WebDAV-поиска, количество результатов и идентификатор запроса. Для второго сообщения сохранён только факт публикации. [Результаты испытаний источников v0.6.0](SOURCE-EVIDENCE-060.md)
 
+## Результаты для v0.18.0
+
+- Release-сборки сервера, клиента и утилиты без предупреждений; переносимые клиентские тесты, `node client/browser/test.mjs`, `tests/test-maintenance-health.py`, синтаксис всех модулей `server/wwwroot/*.js` — пройдено.
+- `scripts/release/test-server.sh dlpsimple-server:recon-p0` на чистом HTTPS/PostgreSQL 17 (образ 0.18.0, журнал `/tmp/opencode/test-server-0180.log`): полный `tests/server-smoke.py`, включая буфер обмена, конструктор правил и симуляцию, инциденты (приоритет, группа, массовая обработка, архив, статистика, комментарии, защита от retention), сохранённые отчёты/расписание/рабочее время, уведомления, правила хранения, клавиатурные фильтры политики, DLP-детекторы (ИНН/СНИЛС/карта), публичный API (выключен по умолчанию, ключи/права/отзыв) и webhook-очередь.
+- `tests/keyboard-screen-smoke.py` на чистом образе пройдено (журнал `/tmp/opencode/test-keyboard-0180.log`).
+- Playwright на моковом API: `ui-check-016.cjs`, `ui-check-p0.cjs`, `ui-check-wave3.cjs` — правила/шаблоны/симуляция, инциденты, отчёты, уведомления, политики/шаблоны/активные модули, настройки `apiEnabled`, ключи API, webhook-форма, правила хранения; ширины 390/1024/1440 без переполнения и ошибок JS.
+- Signed release `v0.18.0`: run `50257235144` (test-authenticode) — success; prerelease https://github.com/calleograph/DLPsimple/releases/tag/v0.18.0. Артефакты: `DLPsimple-Setup-win-x64.exe` SHA-256 `3319316eabea9f45c32c3be787b90dbd9282f933488fbbc2ec2c539356138307`, `DLPsimple-Agent-win-x64.msi` `baab95c0d539ca137c2fb3e7f00756ee7f6d0c1a2cd1f579d4bb8bf9c809184f`, `DLPsimple-InstallerTool-win-x64.exe` `0d89c2b280500feb63beb5ecff766b70db9d526ac937827eaf27780dd3501692`.
+- Стенд dlp1 обновлён операцией `d7f01188-1bac-4361-b2a0-d11ff499a8c4` до 0.18.0 (overview 0.18.0, schema 37, healthz 200), пакет импортирован операцией `9cbc0654-f41a-4752-b0a2-34f804868a5e`. W002 обновился 0.17.1 → 0.18.0 за 9 секунд; версия и commit совпали с сервером, очередь 0. Живой тест буфера обмена: `docs/09_clipboard_live_test.md`; сверка версий: `docs/10_version_alignment.md`.
+- Ограничения текущего релиза и причины отложенных пунктов: `docs/01_feature_matrix.md` (журнал статусов), `docs/05_keyboard_module.md`, `docs/09_clipboard_live_test.md`.
+
 ## Результаты для v0.17.1
 
 - Причина инцидента `event-upload-failed` на W002: ограничение `workstation_observations_duration_ms_check` в PostgreSQL было 60 000 мс, а валидация сервера принимала до 1 200 000 мс; сегмент 1 198 152 мс вызывал `PostgresException` и блокировал очередь. Миграция `032.sql` приводит ограничение БД к 1 200 000 мс.
