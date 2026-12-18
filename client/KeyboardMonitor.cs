@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
-using System.Windows.Automation;
 
 namespace DLPsimple.Client;
 
@@ -211,19 +210,7 @@ internal sealed class KeyboardMonitor : IDisposable
         }
     }
 
-    private static bool IsUiaPasswordFocused()
-    {
-        try
-        {
-            var focused = AutomationElement.FocusedElement;
-            return focused is not null && focused.Current.IsPassword;
-        }
-        catch (Exception exception) when (exception is ElementNotAvailableException or COMException or
-            InvalidOperationException or UnauthorizedAccessException)
-        {
-            return false;
-        }
-    }
+    private static bool IsUiaPasswordFocused() => UiaFocus.IsPasswordFocused();
 
     private static bool IsPasswordControl(IntPtr foreground, uint threadId)
     {

@@ -155,9 +155,10 @@ internal sealed class AgentContext : ApplicationContext
         sampleTimer.Tick += (_, _) =>
         {
             session.Observe(ActivePolicy);
-            keyboard.Observe(ActivePolicy, session.InputStatus);
+            var inputStatus = session.InputStatus;
+            keyboard.Observe(ActivePolicy, inputStatus);
             keyboard.FlushDue();
-            clipboard.Observe(ActivePolicy);
+            clipboard.Observe(ActivePolicy, inputStatus);
             aiMonitor.Observe(ActivePolicy);
             var foreground = session.ForegroundWindow;
             if (foreground != lastWindow)

@@ -20,11 +20,18 @@ internal sealed class ClipboardMonitor : IDisposable
 
     public string Status => status;
 
-    public void Observe(ClientPolicy? policy)
+    public void Observe(ClientPolicy? policy, string? sessionState = null)
     {
         if (policy?.Allows("clipboard") != true)
         {
             status = "disabled";
+            try { lastSequence = GetClipboardSequenceNumber(); }
+            catch (Exception exception) when (exception is EntryPointNotFoundException or DllNotFoundException) { }
+            return;
+        }
+        if (sessionState is not null && sessionState != "ready")
+        {
+            status = sessionState;
             try { lastSequence = GetClipboardSequenceNumber(); }
             catch (Exception exception) when (exception is EntryPointNotFoundException or DllNotFoundException) { }
             return;
