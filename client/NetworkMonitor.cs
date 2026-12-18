@@ -53,7 +53,7 @@ internal sealed class NetworkMonitor
         if (status == "disabled")
             activeSince = DateTime.UtcNow;
         var now = Environment.TickCount64;
-        if (lastPoll != 0 && now - lastPoll < 2000)
+        if (lastPoll != 0 && now - lastPoll < 1500)
             return;
         lastPoll = now;
         var at = DateTime.UtcNow;
@@ -262,16 +262,19 @@ internal sealed class NetworkMonitor
                 var rowSize = family == AfInet ? 24 : 56;
                 for (var index = 0; index < count; index++)
                 {
-                    var ptr = IntPtr.Add(buffer, (index + 1) * rowSize);
+                    var ptr = IntPtr.Add(buffer, sizeof(int) + index * rowSize);
                     if (family == AfInet)
                     {
+                        var localBytes = new byte[4];
+                        Marshal.Copy(IntPtr.Add(ptr, 4), localBytes, 0, 4);
+                        var remoteBytes = new byte[4];
+                        Marshal.Copy(IntPtr.Add(ptr, 12), remoteBytes, 0, 4);
                         var state = Marshal.ReadInt32(ptr, 0);
-                        var local = new IPAddress(Marshal.ReadInt32(ptr, 4));
                         var localPort = SwapPort(Marshal.ReadInt32(ptr, 8));
-                        var remote = new IPAddress(Marshal.ReadInt32(ptr, 12));
                         var remotePort = SwapPort(Marshal.ReadInt32(ptr, 16));
                         var pid = (uint)Marshal.ReadInt32(ptr, 20);
-                        output.Add(new TcpRow("ipv4", state, local, localPort, remote, remotePort, pid == 0 ? 4u : pid));
+                        output.Add(new TcpRow("ipv4", state, new IPAddress(localBytes), localPort,
+                            new IPAddress(remoteBytes), remotePort, pid == 0 ? 4u : pid));
                     }
                     else
                     {
