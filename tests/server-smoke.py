@@ -554,7 +554,7 @@ def verify_usb_control(call, item):
            "USB rule presets are available")
     token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
     device = call("POST", "/enroll", data={"token": token, "hostname": "usb-control-test",
-                  "os": "Windows test", "version": "0.20.2"})
+                  "os": "Windows test", "version": "0.20.3"})
     key = device["deviceToken"]
     sid = "S-1-5-21-1-2-3-3001"
     base_ctx = {"deviceClass": "flash", "deviceInstanceId": r"USBSTOR\DISK&VEN_TEST\SERIAL123",
@@ -620,7 +620,7 @@ def verify_usb_control(call, item):
     expect(any(rule["serial"] == "1A2B3C4D" and rule["mode"] == "readonly"
                for rule in delivered.get("usbMediaRules", [])), "device policy carries VNI access overrides")
     call("POST", "/device/heartbeat", key=key, status=204,
-         data={"version": "0.20.2", "policyVersion": policy["version"], "queueDepth": 0, "error": "",
+         data={"version": "0.20.3", "policyVersion": policy["version"], "queueDepth": 0, "error": "",
                "sourceStatus": {"usb-control": "blocking", "usb-device": "disabled"}})
     now = dt.datetime.now(dt.timezone.utc)
     window = {"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": (now + dt.timedelta(minutes=1)).isoformat()}

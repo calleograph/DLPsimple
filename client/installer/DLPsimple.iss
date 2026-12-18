@@ -5,7 +5,7 @@
   #define InstallerDir "..\artifacts\installer"
 #endif
 #ifndef AppBuildVersion
-  #define AppBuildVersion "0.20.2"
+  #define AppBuildVersion "0.20.3"
 #endif
 
 [Setup]
@@ -164,8 +164,15 @@ procedure StopDeviceControlService();
 var
   ResultCode: Integer;
 begin
+  Exec(ExpandConstant('{sys}\sc.exe'), 'query DLPsimpleDeviceControl', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if ResultCode = 1060 then
+    Exit;
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop DLPsimpleDeviceControl', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Sleep(3000);
+  { Upgrades from 0.20.0-0.20.2 could kill the service process; wait out the SCM
+    failure restart (5 s) and stop the restarted instance before copying files. }
+  Sleep(6000);
+  Exec(ExpandConstant('{sys}\sc.exe'), 'stop DLPsimpleDeviceControl', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(2500);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

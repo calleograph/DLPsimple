@@ -162,6 +162,17 @@ function Invoke-AutoUpdateCheck {
         throw 'package-version-mismatch'
     }
 
+    $service = Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue
+    if ($service -and $service.Status -ne 'Stopped') {
+        $script:stopped = $true
+        Stop-Service -Name 'DLPsimpleDeviceControl' -Force -ErrorAction SilentlyContinue
+        $stopDeadline = [DateTime]::UtcNow.AddSeconds(15)
+        do {
+            Start-Sleep -Milliseconds 250
+            $service.Refresh()
+        } while ($service.Status -ne 'Stopped' -and [DateTime]::UtcNow -lt $stopDeadline)
+        if ($service.Status -ne 'Stopped') { throw 'service-stop-timeout' }
+    }
     $processes = @(Get-Process -Name 'DLPsimple.Client' -ErrorAction SilentlyContinue)
     if ($processes.Count -gt 0) {
         $script:stopped = $true
@@ -200,6 +211,12 @@ catch {
 finally {
     if ($script:stopped) {
         try { Restart-Clients } catch { Write-AutoUpdateLog 'restart-failed' }
+        try {
+            $service = Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue
+            if ($service -and $service.Status -eq 'Stopped') {
+                Start-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue
+            }
+        } catch { Write-AutoUpdateLog 'service-restart-failed' }
     }
     if ($script:deadline) { $script:deadline.Dispose() }
     if ($script:http) { $script:http.Dispose() }

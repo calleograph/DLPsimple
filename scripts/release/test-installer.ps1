@@ -56,8 +56,15 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw 'Установщик не зарегистрировал задачу автообновления.'
         }
-        if (!(Test-Path -LiteralPath (Join-Path $program 'AutoUpdateClient.ps1') -PathType Leaf)) {
+        $autoUpdatePath = Join-Path $program 'AutoUpdateClient.ps1'
+        if (!(Test-Path -LiteralPath $autoUpdatePath -PathType Leaf)) {
             throw 'Установщик не установил скрипт автообновления.'
+        }
+        $autoUpdateSource = Get-Content -LiteralPath $autoUpdatePath -Raw
+        $stopServiceAt = $autoUpdateSource.IndexOf("Stop-Service -Name 'DLPsimpleDeviceControl'")
+        $stopProcessAt = $autoUpdateSource.IndexOf('$processes | Stop-Process -Force')
+        if ($stopServiceAt -lt 0 -or $stopProcessAt -lt 0 -or $stopServiceAt -gt $stopProcessAt) {
+            throw 'Скрипт автообновления должен останавливать службу до завершения процессов.'
         }
         if (!(Test-Path -LiteralPath (Join-Path $program 'DeviceControlService.ps1') -PathType Leaf)) {
             throw 'Установщик не установил скрипт службы управления USB.'
