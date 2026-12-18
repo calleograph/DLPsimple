@@ -22,6 +22,9 @@ internal static class Administration
                            'screenJpegQuality',screen_jpeg_quality,'screenMaxSide',screen_max_side,
                            'keyboardApplications',keyboard_applications,
                            'keyboardExcludedApplications',keyboard_excluded_applications,
+                           'fileShadowCopyEnabled',file_shadow_copy_enabled,
+                           'printShadowEnabled',print_shadow_enabled,
+                           'shadowMaxBytes',shadow_max_bytes,
                            'aiControl',ai_control)
         """;
 
@@ -289,15 +292,17 @@ internal static class Administration
     [
         new("basic-audit", "Базовый аудит", "Сеансы, приложения, процессы, PowerShell и административные события.",
             true, ["session", "application", "process", "powershell", "administration", "security",
-                "software-inventory", "hardware-inventory"], ["*"], ["*"], [], 300, 60, 55, 1280, [], false, false),
+                "software-inventory", "hardware-inventory"], ["*"], ["*"], [], 300, 60, 55, 1280, [], false, false,
+            false, false, 1048576),
         new("dlp-standard", "DLP-контроль", "Расширенный контроль каналов: файлы, USB, печать, буфер, клавиатура, экран и браузер.",
             true, ["session", "application", "process", "powershell", "administration", "security", "browser",
                 "file", "usb", "keyboard", "clipboard", "screen", "screen-events", "software-inventory",
-                "hardware-inventory"], ["*"], ["*"], [], 300, 60, 55, 1280, [], false, false),
+                "hardware-inventory"], ["*"], ["*"], [], 300, 60, 55, 1280, [], false, false,
+            true, false, 1048576),
         new("ai-control", "Контроль ИИ-клиентов", "Фокус ИИ-клиентов, проверка буфера на секреты и снимки экрана при переходе.",
             true, ["session", "application", "process", "ai", "screen", "screen-events"], ["*"], ["*"], [],
             300, 60, 55, 1280, ["chatgpt.exe", "claude.exe", "cursor.exe", "windsurf.exe", "codex.exe", "opencode.exe"],
-            true, true)
+            true, true, false, false, 1048576)
     ];
 
     private static IResult PresetsRoute() => Results.Ok(Presets);
@@ -414,12 +419,21 @@ internal static class Administration
             throw new RequestError("Нельзя исключить все приложения из ввода с клавиатуры; отключите категорию.");
         if (keyboardExcluded.Any(app => keyboardApplications.Contains(app, StringComparer.OrdinalIgnoreCase)))
             throw new RequestError("Приложение не может быть одновременно разрешённым и исключённым для ввода с клавиатуры.");
+        var fileShadow = input.FileShadowCopyEnabled ?? false;
+        var printShadow = input.PrintShadowEnabled ?? false;
+        var shadowMax = input.ShadowMaxBytes ?? 1048576;
+        if (shadowMax is < 1024 or > 8388608)
+            throw new RequestError("Максимальный размер теневой копии должен быть от 1024 до 8388608 байт.");
+        if (fileShadow && !categories.Contains("file"))
+            throw new RequestError("Для теневых копий файлов включите категорию «Файлы и передача».");
+        if (printShadow && !categories.Contains("print"))
+            throw new RequestError("Для теневых копий печати включите категорию «Печать Windows».");
         return new PolicyInput(input.Enabled, categories, apps,
             Store.Require(input.Contact, "Связь с администратором", 240, 0),
             Store.Require(input.Description, "Описание", 360), group, contentFields, windowTitles,
             scopes.Select(scope => scope.Id + "|" + scope.Root).ToArray(), printers,
             screenInterval, screenEventDelay, screenQuality, screenMaxSide, aiControl,
-            keyboardApplications, keyboardExcluded);
+            keyboardApplications, keyboardExcluded, fileShadow, printShadow, shadowMax);
     }
 
     internal static string AiControlJson(PolicyInput input) =>
@@ -429,13 +443,15 @@ internal static class Administration
         Store.Scalar<int>(db, """
             INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,
                 window_titles,windows_file_scopes,printers,screen_interval_seconds,screen_event_delay_seconds,
-                screen_jpeg_quality,screen_max_side,ai_control,keyboard_applications,keyboard_excluded_applications)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18) RETURNING version
+                screen_jpeg_quality,screen_max_side,ai_control,keyboard_applications,keyboard_excluded_applications,
+                file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21) RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
             input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers,
             input.ScreenIntervalSeconds ?? 300, input.ScreenEventDelaySeconds ?? 60,
             input.ScreenJpegQuality ?? 55, input.ScreenMaxSide ?? 1280, AiControlJson(input),
-            input.KeyboardApplications ?? ["*"], input.KeyboardExcludedApplications ?? []);
+            input.KeyboardApplications ?? ["*"], input.KeyboardExcludedApplications ?? [],
+            input.FileShadowCopyEnabled ?? false, input.PrintShadowEnabled ?? false, input.ShadowMaxBytes ?? 1048576);
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -450,10 +466,11 @@ internal static class Administration
         var newVersion = await Store.Scalar<int>(db, """
             INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,
                 window_titles,windows_file_scopes,printers,screen_interval_seconds,screen_event_delay_seconds,
-                screen_jpeg_quality,screen_max_side,ai_control,keyboard_applications,keyboard_excluded_applications)
+                screen_jpeg_quality,screen_max_side,ai_control,keyboard_applications,keyboard_excluded_applications,
+                file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes)
             SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers,
                 screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side,ai_control,
-                keyboard_applications,keyboard_excluded_applications
+                keyboard_applications,keyboard_excluded_applications,file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -639,12 +656,14 @@ internal static class Administration
         string[]? FileScopes = null, string[]? Printers = null, int? ScreenIntervalSeconds = null,
         int? ScreenEventDelaySeconds = null, int? ScreenJpegQuality = null, int? ScreenMaxSide = null,
         AiControlInput? AiControl = null, string[]? KeyboardApplications = null,
-        string[]? KeyboardExcludedApplications = null);
+        string[]? KeyboardExcludedApplications = null, bool? FileShadowCopyEnabled = null,
+        bool? PrintShadowEnabled = null, int? ShadowMaxBytes = null);
     internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
     internal sealed record PolicyPreset(string Key, string Name, string Description, bool Enabled, string[] Categories,
         string[] Applications, string[] KeyboardApplications, string[] KeyboardExcludedApplications,
         int ScreenIntervalSeconds, int ScreenEventDelaySeconds, int ScreenJpegQuality, int ScreenMaxSide,
-        string[] AiClients, bool AiDetectSecrets, bool AiCaptureOnFocus);
+        string[] AiClients, bool AiDetectSecrets, bool AiCaptureOnFocus, bool FileShadowCopyEnabled,
+        bool PrintShadowEnabled, int ShadowMaxBytes);
     internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
         DateTimeOffset ReleasedAt, string Notes, string CompatibleServer,
         string? MsiName = null, string? MsiSha256 = null, long? MsiSize = null,

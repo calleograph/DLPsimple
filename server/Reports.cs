@@ -189,6 +189,11 @@ internal static class Reports
             "postfix-delivery" when item.Origin == "postfix-delivery" => ["operationId", "objectId", "protocol", "eventId", "recordId"],
             "windows-keyboard" when item.Origin == "windows" => ["application"],
             "windows-clipboard" when item.Origin == "windows" => ["application"],
+            "windows-file-ops" when item.Origin == "windows" =>
+                ["scopeId", "relativePath", "previousPath", "application", "policyVersion", "fileName", "fileSize",
+                 "mediaType", "shadowId", "sha256", "shadowTruncated"],
+            "windows-usb-device" when item.Origin == "windows" => ["mountPoint", "volumeLabel", "fileSystem", "volumeSerial"],
+            "windows-print-spool" when item.Origin == "windows" => ["fileName", "fileSize", "mediaType", "shadowId", "sha256", "shadowTruncated"],
             "windows-screen" when item.Origin == "windows" => ["screenshotId", "sha256", "width", "height"],
             "managed-browser" when item.Origin == "browser" =>
                 ["pageUrl", "requestUrl", "requestStatus", "requestType", "requestMethod", "requestError"],
@@ -283,7 +288,8 @@ internal static class Reports
                 if (resources.Length > 0) EventRows("Корпоративные ресурсы", resources);
                 var transfers = report.Events.Where(item => item.Source is DocumentGateway.Source or DocumentGateway.MailSource).ToArray();
                 if (transfers.Length > 0) EventRows("Решения о передаче документов", transfers);
-                var workplace = report.Events.Where(item => item.Source is "windows-file-audit" or "windows-usb-audit" or "windows-print").ToArray();
+                var workplace = report.Events.Where(item => item.Source is "windows-file-audit" or "windows-usb-audit" or
+                    "windows-print" or "windows-file-ops" or "windows-usb-device" or "windows-print-spool").ToArray();
                 if (workplace.Length > 0) EventRows("Файлы, USB и печать на рабочих местах", workplace);
             }
             SourceAssociations(report.Events);

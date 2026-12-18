@@ -127,6 +127,18 @@ Require(keyboardJson?.AllowsKeyboardApplication("notepad.exe") == true &&
         keyboardJson.AllowsKeyboardApplication("keepass.exe") == false &&
         keyboardJson.AllowsKeyboardApplication("word.exe") == false,
     "server keyboard policy fields deserialize");
+var shadowPolicy = new ClientPolicy(7, true, ["file", "print"], [], null, null,
+    FileShadowCopyEnabled: true, ShadowMaxBytes: 2048, PrintShadowEnabled: true);
+Require(shadowPolicy.FileShadowCopyEnabled && shadowPolicy.PrintShadowEnabled &&
+        shadowPolicy.EffectiveShadowMaxBytes == 2048, "shadow copy policy settings");
+var shadowJson = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":3,"enabled":true,"categories":["file","print"],"applications":[],"contact":null,"description":null,"fileShadowCopyEnabled":true,"shadowMaxBytes":4096,"printShadowEnabled":true}""", options);
+Require(shadowJson is { FileShadowCopyEnabled: true, PrintShadowEnabled: true, ShadowMaxBytes: 4096 } &&
+        shadowJson.EffectiveShadowMaxBytes == 4096, "server shadow policy fields deserialize");
+var oldShadowJson = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":1,"enabled":true,"categories":["file"],"applications":[],"contact":null,"description":null}""", options);
+Require(oldShadowJson is { FileShadowCopyEnabled: false, PrintShadowEnabled: false, ShadowMaxBytes: 1048576 },
+    "older server policy disables shadow copies by default");
 var screenDefaults = new ClientPolicy(1, true, ["screen"], [], null, null);
 Require(screenDefaults.ScreenIntervalSeconds == 300 && screenDefaults.ScreenEventDelaySeconds == 60 &&
         screenDefaults.ScreenJpegQuality == 55 && screenDefaults.ScreenMaxSide == 1280,

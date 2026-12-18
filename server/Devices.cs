@@ -24,7 +24,9 @@ internal static partial class Devices
         "groupSid", "memberSid", "sha256", "width", "height", "originHost", "runspaceId", "exchangeScope", "windowTitle",
         "targetSid", "activityState", "realmId", "actorRealmId", "documentMedia", "documentBytes",
         "wtsSessionId", "auditChange", "directoryAttribute", "scopeId", "relativePath", "accessMask",
-        "printJobId", "printer", "pages", "commandName", "requestStatus", "screenshotId", "detector"
+        "printJobId", "printer", "pages", "commandName", "requestStatus", "screenshotId", "detector",
+        "fileName", "fileSize", "mediaType", "shadowId", "shadowTruncated", "previousPath",
+        "mountPoint", "volumeLabel", "fileSystem", "volumeSerial"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -615,10 +617,10 @@ internal static partial class Devices
                 discarded++;
                 continue;
             }
-            if (source == "windows-print" || category == "print" || action == "print-job-completed")
+            if (source is "windows-print" or "windows-print-spool" || category == "print" || action == "print-job-completed")
             {
                 if (!ValidateWindowsPrint(sourceKind, category, source, action, result, account, session, fields,
-                    policy.GetProperty("printers")))
+                    policy))
                 {
                     discarded++;
                     continue;
@@ -753,8 +755,21 @@ internal static partial class Devices
     }
 
     private static bool ValidateWindowsPrint(string? kind, string category, string source, string action, string result,
-        string account, string session, Dictionary<string, string> fields, JsonElement printers)
+        string account, string session, Dictionary<string, string> fields, JsonElement policy)
     {
+        if (kind == "windows" && category == "print" && source == "windows-print-spool")
+        {
+            if (action != "print-shadow-captured" || result != "observed" || !IsSid(account) ||
+                session is not { Length: > 0 and <= 32 } || !session.All(char.IsAsciiDigit) ||
+                !policy.TryGetProperty("printShadowEnabled", out var enabled) || !enabled.GetBoolean() ||
+                !WindowsAssetAudit.ValidateShadowFields(fields, require: true))
+                return false;
+            foreach (var key in fields.Keys.Where(key => key is not ("shadowId" or "sha256" or "fileName" or "fileSize" or
+                "mediaType" or "shadowTruncated")).ToArray())
+                fields.Remove(key);
+            return true;
+        }
+        var printers = policy.GetProperty("printers");
         return kind == "windows" && category == "print" && source == "windows-print" && action == "print-job-completed" &&
             result == "reported" && session.Length == 0 && Regex.IsMatch(account, @"\AS-1-[0-9]+(?:-[0-9]+)+\z") &&
             fields.GetValueOrDefault("eventId") == "307" &&
@@ -1263,6 +1278,15 @@ internal static partial class Devices
             ("windows-file-audit", "file-written") => "Записан файл",
             ("windows-file-audit", "file-read-written") => "Файл прочитан и изменён",
             ("windows-file-audit", "file-access-denied") => "Отказано в доступе к файлу",
+            ("windows-file-ops", "file-created") => "Создан файл",
+            ("windows-file-ops", "file-changed") => "Изменён файл",
+            ("windows-file-ops", "file-deleted") => "Удалён файл",
+            ("windows-file-ops", "file-renamed") => "Переименован файл",
+            ("windows-file-ops", "file-copied") => "Скопирован файл",
+            ("windows-file-ops", "file-moved") => "Перемещён файл",
+            ("windows-usb-device", "usb-volume-mounted") => "Подключён съёмный носитель",
+            ("windows-usb-device", "usb-volume-unmounted") => "Отключён съёмный носитель",
+            ("windows-print-spool", "print-shadow-captured") => "Сохранена теневая копия задания печати",
             ("managed-browser", "request-completed") => "Завершён запрос браузера",
             ("managed-browser", "tab-captured") => "Снимок при смене вкладки",
             ("approved-receipt-winforms", "request-approved") => "Согласование заявки",

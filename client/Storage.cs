@@ -8,6 +8,7 @@ namespace DLPsimple.Client;
 internal sealed record Enrollment(Guid DeviceId, string DeviceToken);
 internal sealed record RegisteredClient(Enrollment Credentials, Uri Origin);
 internal sealed record ScreenCapture(Guid Id, DateTime OccurredAt, string Account, byte[] Image);
+internal sealed record ShadowCopy(Guid Id, Guid EventId, string Category, string FileName, string MediaType, byte[] Data, bool Truncated, DateTime OccurredAt);
 
 [SupportedOSPlatform("windows")]
 internal sealed class Storage
@@ -39,6 +40,11 @@ internal sealed class Storage
     public int CaptureCount
     {
         get { lock (gate) return Directory.EnumerateFiles(queue, "*.capture").Count(); }
+    }
+
+    public int ShadowCount
+    {
+        get { lock (gate) return Directory.EnumerateFiles(queue, "*.shadow").Count(); }
     }
 
     public bool HasQuarantinedEvents
@@ -156,6 +162,66 @@ internal sealed class Storage
         lock (gate)
         {
             foreach (var path in Directory.EnumerateFiles(queue, "*.capture"))
+                File.Delete(path);
+        }
+    }
+
+    public bool Add(ShadowCopy shadow)
+    {
+        var path = Path.Combine(queue, FormattableString.Invariant($"{shadow.OccurredAt.Ticks:D19}-{shadow.Id:N}.shadow"));
+        lock (gate)
+        {
+            if (File.Exists(path))
+                return true;
+            var items = Directory.EnumerateFiles(queue, "*.shadow").Order(StringComparer.Ordinal).ToList();
+            var bytes = items.Sum(item => new FileInfo(item).Length);
+            while (items.Count > 0 && (items.Count >= 64 || bytes + shadow.Data.Length > 32 * 1024 * 1024))
+            {
+                bytes -= new FileInfo(items[0]).Length;
+                File.Delete(items[0]);
+                items.RemoveAt(0);
+            }
+            Write(path, shadow);
+            return true;
+        }
+    }
+
+    public List<(string Path, ShadowCopy Shadow)> PeekShadows(int limit)
+    {
+        lock (gate)
+        {
+            var batch = new List<(string, ShadowCopy)>();
+            foreach (var path in Directory.EnumerateFiles(queue, "*.shadow").Order(StringComparer.Ordinal))
+            {
+                try
+                {
+                    batch.Add((path, Read<ShadowCopy>(path)));
+                }
+                catch (Exception exception) when (exception is CryptographicException or JsonException)
+                {
+                    File.Move(path, Path.ChangeExtension(path, ".bad"), overwrite: true);
+                }
+                if (batch.Count >= limit)
+                    break;
+            }
+            return batch;
+        }
+    }
+
+    public void AcknowledgeShadows(List<(string Path, ShadowCopy Shadow)> batch)
+    {
+        lock (gate)
+        {
+            foreach (var (path, _) in batch)
+                File.Delete(path);
+        }
+    }
+
+    public void ClearShadows()
+    {
+        lock (gate)
+        {
+            foreach (var path in Directory.EnumerateFiles(queue, "*.shadow"))
                 File.Delete(path);
         }
     }

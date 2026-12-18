@@ -109,7 +109,10 @@ internal static class ContentRules
             "clipboardText", "detector", "email", []),
         new("document-inn", "ИНН в документе",
             "Проверяет извлечённый текст документа, переданного через документный шлюз.", "file", "medium", "all",
-            "documentText", "detector", "ru-inn", [])
+            "documentText", "detector", "ru-inn", []),
+        new("file-archive", "Создание или изменение архива",
+            "Реагирует на появление архивов zip, rar и 7z в отслеживаемых каталогах.", "file", "medium", "all",
+            "fileName", "regex", @"(?i)\.(zip|rar|7z)$", [])
     ];
 
     private static IResult PresetsRoute() => Results.Ok(Presets);

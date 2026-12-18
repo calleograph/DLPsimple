@@ -48,12 +48,16 @@ const labelForCategory = (key) => categoryLabels[key] || categoryName(key);
 const sourceLabels = {
   session: 'Сеансы Windows', focus: 'Активные приложения', 'windows-security': 'Процессы Windows Security',
   'windows-session-audit': 'Сеансы Windows Security', 'windows-administration': 'Администрирование Windows Security',
-  'windows-file-audit': 'Доступ к файлам Windows', 'windows-usb-audit': 'Распознавание USB-накопителей',
+  'windows-file-audit': 'Доступ к файлам Windows', 'file-ops': 'Файловые операции Windows',
+  'windows-usb-audit': 'Распознавание USB-накопителей', 'usb-device': 'Съёмные носители Windows',
+  'print-spool': 'Спулер печати Windows',
   'windows-print': 'Журнал печати Windows', 'windows-powershell': 'Windows PowerShell', 'powershell-7': 'PowerShell 7',
   'windows-events': 'Прочие события Windows', browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности',
   exchange: 'Exchange', keycloak: 'Keycloak Admin Events', 'document-gateway': 'Документный шлюз S3',
   'postfix-milter': 'Проверка вложений Postfix', 'windows-keyboard': 'Ввод с клавиатуры Windows',
-  'windows-clipboard': 'Буфер обмена Windows', 'windows-screen': 'Снимки экрана Windows',
+  'windows-clipboard': 'Буфер обмена Windows', 'windows-file-ops': 'Файловые операции Windows',
+  'windows-usb-device': 'Съёмные носители Windows', 'windows-print-spool': 'Спулер печати Windows',
+  'windows-screen': 'Снимки экрана Windows',
   'windows-ai': 'Контроль ИИ Windows',
 };
 const statusLabels = {
@@ -70,7 +74,10 @@ const statusLabels = {
   'input-desktop-unavailable': 'Рабочий стол недоступен', 'batch-limit': 'Слишком большой период',
   'policy-rejected-events': 'Часть записей отклонена', 'details-enabled': 'Подробный аудит',
   'capture-pending': 'Ожидает отправки', 'screen-capture-unavailable': 'Захват экрана недоступен',
-  'clipboard-unavailable': 'Буфер обмена недоступен',
+  'clipboard-unavailable': 'Буфер обмена недоступен', 'file-scope-missing': 'Не заданы каталоги мониторинга',
+  'watch-unavailable': 'Наблюдение недоступно', 'file-ops-throttled': 'Часть операций пропущена',
+  'print-spool-access-denied': 'Нет доступа к спулеру печати', 'print-spool-unavailable': 'Спулер печати недоступен',
+  'usb-monitor-unavailable': 'Мониторинг носителей недоступен',
   'session-state-unavailable': 'Состояние сеанса недоступно', ready_text: 'Готов',
 };
 const statusTone = (status) => {
@@ -135,11 +142,14 @@ function accountsFromCoverage(coverage) {
 
 function eventContextRows(event, limit = 7) {
   const context = event.context || {};
-  const hidden = new Set(['keyboardText', 'clipboardText', 'scriptText', 'screenshotId', 'sha256', 'width', 'height', 'eventId', 'recordId',
+  const hidden = new Set(['keyboardText', 'clipboardText', 'scriptText', 'screenshotId', 'sha256', 'shadowId',
+    'shadowTruncated', 'width', 'height', 'eventId', 'recordId',
     'targetSid', 'groupSid', 'memberSid', 'runspaceId', 'scriptBlockId']);
   const labels = {
     application: 'Приложение', activityState: 'Активность', durationMs: 'Длительность', windowTitle: 'Заголовок окна',
-    scopeId: 'Область файлов', relativePath: 'Файл', accessMask: 'Права', printer: 'Очередь печати', pages: 'Страниц',
+    scopeId: 'Область файлов', relativePath: 'Файл', previousPath: 'Прежний путь', fileName: 'Имя файла',
+    fileSize: 'Размер файла, байт', mediaType: 'Тип файла', accessMask: 'Права', printer: 'Очередь печати', pages: 'Страниц',
+    mountPoint: 'Точка монтирования', volumeLabel: 'Метка тома', fileSystem: 'Файловая система', volumeSerial: 'Серийный номер тома',
     processId: 'Процесс', parentProcessId: 'Родительский процесс', commandName: 'Команда', targetSid: 'Целевая запись',
     wtsSessionId: 'Сеанс WTS', auditChange: 'Изменение аудита', pageUrl: 'Страница', requestUrl: 'Запрос',
     requestMethod: 'Метод', requestStatus: 'Код', requestType: 'Тип ресурса', requestError: 'Ошибка запроса',
@@ -191,6 +201,7 @@ function eventTableDetails(item) {
     const text = context.clipboardText.replace(/\s+/g, ' ');
     rows.unshift(`Текст из буфера обмена: ${text.length > 120 ? text.slice(0, 117) + '…' : text}`);
   }
+  if (context.shadowId) rows.unshift(`Теневая копия: ${context.fileName || context.shadowId}`);
   if (typeof context.scriptText === 'string' && context.scriptText) {
     const text = context.scriptText.replace(/\s+/g, ' ');
     rows.unshift(`Команда: ${text.length > 160 ? text.slice(0, 157) + '…' : text}`);
@@ -231,6 +242,12 @@ function openEventDialog(item, device, canViewScreenshots, canInvestigate = fals
     } else {
       parts.push(h('p', { class: 'ws-empty-note ws-shot-locked' }, icon('lock', 18), 'Просмотр снимков экрана доступен роли владельца.'));
     }
+  }
+  if (context.shadowId) {
+    parts.push(h('div', { class: 'actions' },
+      link(`Скачать теневую копию${context.fileName ? ': ' + context.fileName : ''}`,
+        apiPath(`/shadow-copies/${id(context.shadowId)}`), { download: true, symbol: 'document' }),
+      context.fileSize && h('small', {}, `Размер: ${number(context.fileSize)} байт${String(context.shadowTruncated) === 'true' ? ' · сохранено частично' : ''}`)));
   }
   const details = [
     ['Время', date(item.occurredAt)], ['Категория', labelForCategory(item.category)],

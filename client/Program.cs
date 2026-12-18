@@ -82,6 +82,9 @@ internal sealed class AgentContext : ApplicationContext
     private readonly SessionMonitor session;
     private readonly KeyboardMonitor keyboard;
     private readonly ClipboardMonitor clipboard;
+    private readonly FileOperationMonitor fileMonitor;
+    private readonly PrintSpoolMonitor printSpool;
+    private readonly RemovableMediaMonitor usbMonitor;
     private readonly EventCollector collector;
     private readonly InventoryDelivery<SoftwareInventory.Snapshot> softwareInventory;
     private readonly InventoryDelivery<HardwareInventory.Snapshot> hardwareInventory;
@@ -142,6 +145,9 @@ internal sealed class AgentContext : ApplicationContext
         session = new SessionMonitor((category, action, at, fields) => Record(category, "windows-session", action, fields, at));
         keyboard = new KeyboardMonitor((category, action, at, fields) => Record(category, "windows-keyboard", action, fields, at));
         clipboard = new ClipboardMonitor((category, action, at, fields) => Record(category, "windows-clipboard", action, fields, at));
+        fileMonitor = new FileOperationMonitor(HandleFileOperation);
+        printSpool = new PrintSpoolMonitor(HandlePrintSpool);
+        usbMonitor = new RemovableMediaMonitor(HandleUsbEvent);
         aiMonitor = new AiMonitor((action, fields) => Record("ai", "windows-ai", action, fields), () =>
         {
             if (ActivePolicy is { } policy && CaptureAllowed && !policy.Allows("screen-continuous") &&
@@ -159,6 +165,9 @@ internal sealed class AgentContext : ApplicationContext
             keyboard.Observe(ActivePolicy, inputStatus);
             keyboard.FlushDue();
             clipboard.Observe(ActivePolicy, inputStatus);
+            fileMonitor.Observe(ActivePolicy);
+            printSpool.Observe(ActivePolicy);
+            usbMonitor.Observe(ActivePolicy);
             aiMonitor.Observe(ActivePolicy);
             var foreground = session.ForegroundWindow;
             if (foreground != lastWindow)
@@ -199,6 +208,9 @@ internal sealed class AgentContext : ApplicationContext
 
     private bool CaptureAllowed => ActivePolicy is { } policy &&
         (policy.Allows("screen") || policy.Allows("screen-events") || policy.Allows("screen-continuous"));
+
+    private static bool ShadowAllowed(ClientPolicy policy) =>
+        (policy.Allows("file") && policy.FileShadowCopyEnabled) || (policy.Allows("print") && policy.PrintShadowEnabled);
 
     private static bool PolicyIsFresh(DateTime now, DateTime received) =>
         received <= now && now - received < TimeSpan.FromHours(24);
@@ -264,6 +276,8 @@ internal sealed class AgentContext : ApplicationContext
                         storage.ClearCaptures();
                     screenStatus = "disabled";
                 }
+                if (!ShadowAllowed(policy))
+                    storage.ClearShadows();
                 storage.WriteState("policy", cachedPolicy);
                 received = true;
             }
@@ -313,6 +327,25 @@ internal sealed class AgentContext : ApplicationContext
                     }
                 }
 
+                if (ActivePolicy is { } shadowPolicy && ShadowAllowed(shadowPolicy))
+                {
+                    try
+                    {
+                        var shadows = storage.PeekShadows(20);
+                        if (shadows.Count != 0)
+                        {
+                            foreach (var shadow in shadows.Where(item => item.Shadow.Category == "file"
+                                ? shadowPolicy.Allows("file") && shadowPolicy.FileShadowCopyEnabled
+                                : shadowPolicy.Allows("print") && shadowPolicy.PrintShadowEnabled))
+                                await server.SendShadowCopyAsync(registered.Credentials, shadow.Shadow, stop.Token);
+                            storage.AcknowledgeShadows(shadows);
+                        }
+                    }
+                    catch (Exception exception) when (NetworkFailure(exception) && !Rejected(exception) && !stop.IsCancellationRequested)
+                    {
+                        fault = "shadow-upload-failed";
+                    }
+                }
                 if (ActivePolicy is { } inventoryPolicy)
                 {
                     sourceStatus[SoftwareInventory.Category] =
@@ -326,13 +359,16 @@ internal sealed class AgentContext : ApplicationContext
                 sourceStatus["focus"] = ActivePolicy?.Allows("application") == true ? session.FocusStatus : "disabled";
                 sourceStatus["keyboard"] = ActivePolicy?.Allows("keyboard") == true ? keyboard.Status : "disabled";
                 sourceStatus["clipboard"] = ActivePolicy?.Allows("clipboard") == true ? clipboard.Status : "disabled";
+                sourceStatus["file-ops"] = ActivePolicy?.Allows("file") == true ? fileMonitor.Status : "disabled";
+                sourceStatus["print-spool"] = ActivePolicy?.Allows("print") == true ? printSpool.Status : "disabled";
+                sourceStatus["usb-device"] = ActivePolicy?.Allows("usb") == true ? usbMonitor.Status : "disabled";
                 sourceStatus["ai"] = ActivePolicy?.Allows("ai") == true ? aiMonitor.Status : "disabled";
                 sourceStatus["screen"] = CaptureAllowed ?
                     (storage.CaptureCount > 0 ? "capture-pending" : screenStatus) : "disabled";
                 var reportedGap = sourceStatus["session"] == "sampling-gap" || sourceStatus["focus"] == "sampling-gap"
                     ? session.PendingGap : null;
                 await server.HeartbeatAsync(registered.Credentials, Program.Version, cachedPolicy?.Policy.Version ?? 0,
-                    storage.Count + storage.CaptureCount, QueueState, sourceStatus, stop.Token,
+                    storage.Count + storage.CaptureCount + storage.ShadowCount, QueueState, sourceStatus, stop.Token,
                     hostDomain, ipAddresses, activeAccount, Environment.MachineName, accountNames);
                 session.AcknowledgeGap(reportedGap);
             }
@@ -346,6 +382,7 @@ internal sealed class AgentContext : ApplicationContext
             session.Boundary(flush: false);
             keyboard.Boundary(flush: false);
             storage.ClearCaptures();
+            storage.ClearShadows();
             screenStatus = "disabled";
             fault = "registration-rejected";
         }
@@ -387,6 +424,7 @@ internal sealed class AgentContext : ApplicationContext
                 session.Boundary(flush: false);
                 keyboard.Boundary(flush: false);
                 storage.ClearCaptures();
+                storage.ClearShadows();
                 screenStatus = "disabled";
             }
             fault = registeredClient is not null && !serverMatches ? "server-origin-changed" : null;
@@ -399,6 +437,7 @@ internal sealed class AgentContext : ApplicationContext
             session.Boundary(flush: false);
             keyboard.Boundary(flush: false);
             storage.ClearCaptures();
+            storage.ClearShadows();
             screenStatus = "disabled";
             configuredEnrollmentKey = null;
             fault = "client-configuration-invalid";
@@ -586,6 +625,84 @@ internal sealed class AgentContext : ApplicationContext
         {
             enrollmentFault = "enrollment-file-cleanup-failed";
         }
+    }
+
+    private void HandleFileOperation(string action, DateTime at, Dictionary<string, string> context, byte[]? shadow,
+        string? fileName, string? mediaType, bool truncated)
+    {
+        var policy = ActivePolicy;
+        if (policy?.Allows("file") != true)
+            return;
+        try
+        {
+            var eventId = Guid.NewGuid();
+            if (shadow is not null && fileName is not null && mediaType is not null)
+            {
+                var shadowId = Guid.NewGuid();
+                context["shadowId"] = shadowId.ToString("D");
+                context["sha256"] = Convert.ToHexStringLower(SHA256.HashData(shadow));
+                context["fileName"] = fileName;
+                context["mediaType"] = mediaType;
+                context["shadowTruncated"] = truncated ? "true" : "false";
+                storage.Add(new ShadowCopy(shadowId, eventId, "file", fileName, mediaType, shadow, truncated, at));
+            }
+            var entry = new ClientEvent(eventId, at, "file", "windows-file-ops", account, session.Session, action,
+                "observed", context);
+            if (!storage.Add(entry))
+                queueFault = "queue-full-events-missed";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            queueFault = "queue-write-failed";
+        }
+        UpdateTray();
+    }
+
+    private void HandlePrintSpool(DateTime at, Dictionary<string, string> context, byte[]? shadow, string? fileName,
+        string? mediaType, bool truncated)
+    {
+        var policy = ActivePolicy;
+        if (policy?.Allows("print") != true || shadow is null || fileName is null || mediaType is null)
+            return;
+        try
+        {
+            var eventId = Guid.NewGuid();
+            var shadowId = Guid.NewGuid();
+            context["shadowId"] = shadowId.ToString("D");
+            context["sha256"] = Convert.ToHexStringLower(SHA256.HashData(shadow));
+            context["fileName"] = fileName;
+            context["mediaType"] = mediaType;
+            context["shadowTruncated"] = truncated ? "true" : "false";
+            storage.Add(new ShadowCopy(shadowId, eventId, "print", fileName, mediaType, shadow, truncated, at));
+            var entry = new ClientEvent(eventId, at, "print", "windows-print-spool", account, session.Session,
+                "print-shadow-captured", "observed", context);
+            if (!storage.Add(entry))
+                queueFault = "queue-full-events-missed";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            queueFault = "queue-write-failed";
+        }
+        UpdateTray();
+    }
+
+    private void HandleUsbEvent(string action, DateTime at, Dictionary<string, string> context)
+    {
+        var policy = ActivePolicy;
+        if (policy?.Allows("usb") != true)
+            return;
+        try
+        {
+            var entry = new ClientEvent(Guid.NewGuid(), at, "usb", "windows-usb-device", account, session.Session,
+                action, "observed", context);
+            if (!storage.Add(entry))
+                queueFault = "queue-full-events-missed";
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            queueFault = "queue-write-failed";
+        }
+        UpdateTray();
     }
 
     private void Record(string category, string source, string action, Dictionary<string, string> details, DateTime? observedAt = null)
@@ -868,6 +985,8 @@ internal sealed class AgentContext : ApplicationContext
             session.Dispose();
             keyboard.Dispose();
             clipboard.Dispose();
+            fileMonitor.Dispose();
+            printSpool.Dispose();
             icon.ContextMenuStrip?.Dispose();
             icon.Dispose();
         }

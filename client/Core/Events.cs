@@ -14,8 +14,11 @@ public sealed record ClientPolicy(
     string[]? WindowTitles = null, string[]? FileScopes = null, string[]? Printers = null,
     int ScreenIntervalSeconds = 300, int ScreenEventDelaySeconds = 60, int ScreenJpegQuality = 55, int ScreenMaxSide = 1280,
     AiControlSettings? AiControl = null, string[]? KeyboardApplications = null,
-    string[]? KeyboardExcludedApplications = null)
+    string[]? KeyboardExcludedApplications = null, bool FileShadowCopyEnabled = false,
+    int ShadowMaxBytes = 1048576, bool PrintShadowEnabled = false)
 {
+    public int EffectiveShadowMaxBytes => Math.Clamp(ShadowMaxBytes, 1024, 8388608);
+
     public bool Allows(string category) =>
         Enabled && Categories?.Contains(category, StringComparer.Ordinal) == true;
 

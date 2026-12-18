@@ -22,8 +22,9 @@ const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журн�
   'document-gateway': 'Документный шлюз', 'windows-print': 'Журнал печати Windows',
   'windows-keyboard': 'Ввод с клавиатуры Windows', 'windows-clipboard': 'Буфер обмена Windows',
   'windows-screen': 'Снимки экрана Windows',
-  'windows-file-audit': 'Доступ к файлам Windows', 'windows-usb-audit': 'USB-накопители Windows',
-  'windows-ai': 'Контроль ИИ Windows',
+  'windows-file-audit': 'Доступ к файлам Windows', 'windows-file-ops': 'Файловые операции Windows',
+  'windows-usb-audit': 'USB-накопители Windows', 'windows-usb-device': 'Съёмные носители Windows',
+  'windows-print-spool': 'Спулер печати Windows', 'windows-ai': 'Контроль ИИ Windows',
   'nextcloud-talk': 'Сообщения Nextcloud Talk', 'nextcloud-files-search': 'Поиск Nextcloud Files',
   'postfix-delivery': 'Доставка почты Postfix', 'postfix-milter': 'Проверка вложений Postfix',
   security: 'Система безопасности' };
@@ -74,6 +75,7 @@ function eventDetail(event, { caseId, forSubject, canReadScreenshots } = {}) {
     : event.account ? { account: event.account } : null;
   const screenshotUrl = canReadScreenshots && event.context?.screenshotId && event.deviceId
     ? apiPath(`/fleet/devices/${id(event.deviceId)}/screenshots/${id(event.context.screenshotId)}`) : null;
+  const shadowUrl = event.context?.shadowId ? apiPath(`/shadow-copies/${id(event.context.shadowId)}`) : null;
   return [listDetails([
     ['Событие', mono(event.id)], ['Компьютер события', event.eventHostname || event.deliveryHostname],
     ['Источник доставки', event.deliveryHostname || event.hostname || mono(event.deviceId)],
@@ -81,6 +83,9 @@ function eventDetail(event, { caseId, forSubject, canReadScreenshots } = {}) {
     ['Пользователь', person], ...(assigned ? [['Назначенная учётная запись', assigned]] : []),
     ['Сеанс', event.session], ['Заголовок окна', event.context?.windowTitle],
     ['Источник', event.source], ['Действие', event.actionLabel || event.action], ['Результат', event.resultLabel || event.result],
+    ...(event.context?.fileName ? [['Файл', event.context.fileName]] : []),
+    ...(event.context?.relativePath ? [['Путь в области', event.context.relativePath]] : []),
+    ...(event.context?.shadowId ? [['Теневая копия', h('a', { href: shadowUrl, download: true }, event.context.fileName || 'Скачать')]] : []),
   ]),
   event.context?.scriptText && h('section', { class: 'context' }, h('h3', {}, 'Команда или сценарий PowerShell'),
     h('pre', { class: 'ws-typed' }, event.context.scriptText)),
@@ -765,8 +770,9 @@ const sourceLabels = {
   session: 'Сеансы Windows', focus: 'Активные приложения', 'windows-security': 'Процессы Windows Security',
   'windows-session-audit': 'Сеансы Windows Security',
   'windows-administration': 'Администрирование Windows Security',
-  'windows-file-audit': 'Доступ к файлам Windows Security',
-  'windows-usb-audit': 'Распознавание USB-накопителей',
+  'windows-file-audit': 'Доступ к файлам Windows Security', 'file-ops': 'Файловые операции Windows',
+  'windows-usb-audit': 'Распознавание USB-накопителей', 'usb-device': 'Съёмные носители Windows',
+  'print-spool': 'Спулер печати Windows',
   'windows-print': eventOrigins['windows-print'],
   'windows-powershell': 'Windows PowerShell', 'powershell-7': 'PowerShell 7', 'windows-events': 'Прочие события Windows',
   browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности', exchange: 'Exchange', keycloak: 'Keycloak Admin Events',
@@ -786,7 +792,10 @@ const sourceStates = {
   'input-state-unavailable': 'Нет данных об активности', 'foreground-unavailable': 'Недоступно активное окно',
   'outside-application-policy': 'Активное приложение вне политики', 'event-upload-failed': 'Ошибка доставки событий',
   'audit-disabled': 'Нативный аудит отключён', 'details-enabled': 'Подробный аудит передаёт лишние поля',
-  'clipboard-unavailable': 'Буфер обмена недоступен',
+  'clipboard-unavailable': 'Буфер обмена недоступен', 'file-scope-missing': 'Не заданы каталоги файлового мониторинга',
+  'watch-unavailable': 'Наблюдение за каталогом недоступно', 'file-ops-throttled': 'Часть файловых операций пропущена',
+  'print-spool-access-denied': 'Нет доступа к спулеру печати', 'print-spool-unavailable': 'Спулер печати недоступен',
+  'usb-monitor-unavailable': 'Мониторинг съёмных носителей недоступен',
   'source-unavailable': 'Нет доступа к API источника', 'unsupported-records': 'Есть записи вне утверждённой схемы',
   'no-matching-events': 'Источник не нашёл записей в области сбора', 'matching-events-observed': 'Есть записи штатного аудита',
   'input-desktop-unavailable': 'Недоступен интерактивный рабочий стол', 'batch-limit': 'Слишком большой период импорта',
@@ -851,9 +860,16 @@ export async function policies(main, { refresh }) {
     field('Разрешённые заголовки окон', 'windowTitles', { type: 'textarea', rows: 3, value: list(current.windowTitles).join('\n'),
       hint: 'Точные пары на отдельных строках в формате имя.exe|Заголовок. Включайте только заранее известные заголовки без персональных данных.' }),
     field('Каталоги файлового аудита Windows', 'fileScopes', { type: 'textarea', rows: 3, value: list(current.fileScopes).join('\n'),
-      hint: 'По одному каталогу на строку в формате код|C:\\Corporate\\Documents. Нужна политика аудита Windows и SACL каталога.' }),
+      hint: 'По одному каталогу на строку в формате код|C:\\Corporate\\Documents. Используется файловым монитором и теневыми копиями; для журнала доступа Windows нужна политика аудита и SACL каталога.' }),
     field('Разрешённые очереди печати Windows', 'printers', { type: 'textarea', rows: 3, value: list(current.printers).join('\n'),
       hint: 'Одно точное имя локальной очереди на строку. Требуется журнал PrintService/Operational.' }),
+    h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'fileShadowCopyEnabled',
+      checked: current.fileShadowCopyEnabled === true }), 'Сохранять теневые копии файлов из отслеживаемых каталогов'),
+    field('Максимальный размер теневой копии, байт', 'shadowMaxBytes', { type: 'number', required: true, min: 1024,
+      max: 8388608, value: current.shadowMaxBytes ?? 1048576,
+      hint: 'От 1024 до 8388608 байт. Файлы больше лимита сохраняются частично с признаком усечения.' }),
+    h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'printShadowEnabled',
+      checked: current.printShadowEnabled === true }), 'Сохранять теневые копии заданий печати из спулера (нужен доступ к спулеру)'),
     field('Интервал периодических снимков, сек', 'screenIntervalSeconds', { type: 'number', required: true, min: 30, max: 3600,
       value: current.screenIntervalSeconds ?? 300, hint: 'Для категории «Периодические снимки экрана»: от 30 до 3600 секунд.' }),
     field('Пауза между снимками при смене окна, сек', 'screenEventDelaySeconds', { type: 'number', required: true, min: 5, max: 3600,
@@ -898,6 +914,8 @@ export async function policies(main, { refresh }) {
         screenMaxSide: Number(data.get('screenMaxSide')),
         keyboardApplications: data.get('keyboardApplications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         keyboardExcludedApplications: data.get('keyboardExcludedApplications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        fileShadowCopyEnabled: data.has('fileShadowCopyEnabled'), printShadowEnabled: data.has('printShadowEnabled'),
+        shadowMaxBytes: Number(data.get('shadowMaxBytes')),
         aiControl: { clients: data.get('aiClients').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
           detectSecrets: data.has('aiDetectSecrets'), captureOnFocus: data.has('aiCaptureOnFocus') },
         applications: data.get('applications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean), contact: data.get('contact'), description: data.get('description') } });
@@ -923,6 +941,9 @@ export async function policies(main, { refresh }) {
     edit.elements.screenEventDelaySeconds.value = preset.screenEventDelaySeconds ?? 60;
     edit.elements.screenJpegQuality.value = preset.screenJpegQuality ?? 55;
     edit.elements.screenMaxSide.value = preset.screenMaxSide ?? 1280;
+    edit.querySelector('input[name="fileShadowCopyEnabled"]').checked = preset.fileShadowCopyEnabled === true;
+    edit.querySelector('input[name="printShadowEnabled"]').checked = preset.printShadowEnabled === true;
+    edit.elements.shadowMaxBytes.value = preset.shadowMaxBytes ?? 1048576;
     edit.elements.aiClients.value = list(preset.aiClients).join('\n') || defaultAiClients.join('\n');
     edit.querySelector('input[name="aiDetectSecrets"]').checked = preset.aiDetectSecrets === true;
     edit.querySelector('input[name="aiCaptureOnFocus"]').checked = preset.aiCaptureOnFocus === true;
@@ -1065,7 +1086,7 @@ export async function audits(main, { refresh }) {
     view_directory_snapshot: 'Просмотр снимка каталога', view_related_investigations: 'Просмотр связанных расследований',
     view_source_coverage: 'Просмотр покрытия источников', view_workstation_inventory: 'Просмотр инвентаря компьютера',
     view_incidents: 'Просмотр инцидентов', update_incident: 'Изменение инцидента', update_settings: 'Изменение настроек', check_origin: 'Проверка адреса сервера',
-    configure_keyboard_policy: 'Настройка политики ввода с клавиатуры', create_api_key: 'Создание ключа API', revoke_api_key: 'Отзыв ключа API', api_access: 'Доступ к публичному API', retry_webhook_delivery: 'Повтор доставки Webhook', save_retention_rule: 'Сохранение правила хранения', remove_retention_rule: 'Удаление правила хранения', bulk_status_incidents: 'Массовое изменение инцидентов', archive_incident: 'Архивирование инцидента', restore_incident: 'Восстановление инцидента', create_report_definition: 'Создание отчёта', update_report_definition: 'Изменение отчёта', remove_report_definition: 'Удаление отчёта', send_saved_report: 'Отправка отчёта', run_report_definition: 'Запуск отчёта', read_notification: 'Прочтение уведомления', read_all_notifications: 'Прочтение уведомлений',
+    configure_keyboard_policy: 'Настройка политики ввода с клавиатуры', view_shadow_copy: 'Просмотр теневой копии', file_shadow_copy: 'Сохранение теневой копии файла', print_shadow_copy: 'Сохранение теневой копии печати', create_api_key: 'Создание ключа API', revoke_api_key: 'Отзыв ключа API', api_access: 'Доступ к публичному API', retry_webhook_delivery: 'Повтор доставки Webhook', save_retention_rule: 'Сохранение правила хранения', remove_retention_rule: 'Удаление правила хранения', bulk_status_incidents: 'Массовое изменение инцидентов', archive_incident: 'Архивирование инцидента', restore_incident: 'Восстановление инцидента', create_report_definition: 'Создание отчёта', update_report_definition: 'Изменение отчёта', remove_report_definition: 'Удаление отчёта', send_saved_report: 'Отправка отчёта', run_report_definition: 'Запуск отчёта', read_notification: 'Прочтение уведомления', read_all_notifications: 'Прочтение уведомлений',
     write_policy: 'Публикация политики', rollback_policy: 'Возврат политики', retention_delete_events: 'Удаление событий по сроку хранения',
     retention_delete_ai: 'Удаление событий контроля ИИ по сроку', retention_delete_ai_inventory: 'Удаление ИИ-инвентаря по сроку',
     queue_backup: 'Запуск резервного копирования', queue_update: 'Запуск обновления', queue_rollback: 'Запуск отката',

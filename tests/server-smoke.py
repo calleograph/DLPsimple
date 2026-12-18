@@ -413,6 +413,120 @@ def verify_windows_print(call, item):
            "only approved print metadata is displayed")
 
 
+def verify_shadow_copies(call, item):
+    group = "shadow-copy-fixture"
+    base = dict(enabled=True, categories=["file", "print", "usb"], applications=["notepad.exe"],
+                printers=["Approved Queue"], fileScopes=[r"corp|C:\Corporate\Docs"],
+                description="Synthetic shadow copies", group=group, contact="")
+    call("POST", "/policies", actor="owner", status=400,
+         data=dict(base, categories=["print"], fileShadowCopyEnabled=True))
+    call("POST", "/policies", actor="owner", status=400,
+         data=dict(base, categories=["file"], printShadowEnabled=True))
+    call("POST", "/policies", actor="owner", status=400,
+         data=dict(base, fileShadowCopyEnabled=True, shadowMaxBytes=512))
+    call("POST", "/policies", actor="owner", status=400,
+         data=dict(base, fileShadowCopyEnabled=True, shadowMaxBytes=8388609))
+    policy = call("POST", "/policies", actor="owner",
+                  data=dict(base, fileShadowCopyEnabled=True, printShadowEnabled=True, shadowMaxBytes=2048))
+    expect(policy["fileShadowCopyEnabled"] is True and policy["printShadowEnabled"] is True and
+           policy["shadowMaxBytes"] == 2048, "shadow copy policy fields saved")
+    presets = call("GET", "/policies/presets", actor="owner")
+    dlp = next(row for row in presets if row["key"] == "dlp-standard")
+    expect(dlp["fileShadowCopyEnabled"] is True and dlp["printShadowEnabled"] is False and
+           dlp["shadowMaxBytes"] == 1048576, "policy preset carries shadow copy defaults")
+    rules = call("GET", "/rules/presets", actor="owner")
+    expect(any(row["key"] == "file-archive" and row["category"] == "file" and row["field"] == "fileName"
+               for row in rules), "archive rule preset available")
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
+    device = call("POST", "/enroll", data={"token": token, "hostname": "shadow-copy-test",
+                  "os": "Windows test", "version": "0.19.0"})
+    key = device["deviceToken"]
+    sid = "S-1-5-21-1-2-3-4001"
+    content = b"synthetic shadow file contents\n"
+    digest = hashlib.sha256(content).hexdigest()
+    shadow_id = str(uuid.uuid4())
+    shadow_fields = {"shadowId": shadow_id, "sha256": digest, "fileName": "example.txt",
+                     "fileSize": str(len(content)), "mediaType": "text/plain", "shadowTruncated": "false"}
+    file_event = dict(item, id=str(uuid.uuid4()), category="file", source="windows-file-ops", account=sid,
+                      session="2", action="file-created", result="observed",
+                      context={"scopeId": "corp", "relativePath": r"Reports\example.txt",
+                               "policyVersion": str(policy["version"]), "application": "notepad.exe",
+                               **shadow_fields})
+    rename = dict(item, id=str(uuid.uuid4()), category="file", source="windows-file-ops", account=sid,
+                  session="2", action="file-renamed", result="observed",
+                  context={"scopeId": "corp", "relativePath": r"Reports\renamed.txt",
+                           "previousPath": r"Reports\example.txt", "policyVersion": str(policy["version"])})
+    usb_mount = dict(item, id=str(uuid.uuid4()), category="usb", source="windows-usb-device", account=sid,
+                     session="2", action="usb-volume-mounted", result="observed",
+                     context={"mountPoint": "E:\\", "volumeLabel": "SYNTHETIC", "fileSystem": "FAT32",
+                              "volumeSerial": "1A2B3C4D"})
+    print_content = b"%!PS-Adobe-3.0 synthetic spool\n"
+    print_shadow = str(uuid.uuid4())
+    print_fields = {"shadowId": print_shadow, "sha256": hashlib.sha256(print_content).hexdigest(),
+                    "fileName": "00042.SPL", "fileSize": str(len(print_content)),
+                    "mediaType": "application/octet-stream", "shadowTruncated": "false"}
+    print_event = dict(item, id=str(uuid.uuid4()), category="print", source="windows-print-spool", account=sid,
+                       session="2", action="print-shadow-captured", result="observed", context=dict(print_fields))
+    invalid = [
+        dict(file_event, id=str(uuid.uuid4()), context=dict(file_event["context"], scopeId="other")),
+        dict(file_event, id=str(uuid.uuid4()), context=dict(file_event["context"], policyVersion=str(policy["version"] - 1))),
+        dict(file_event, id=str(uuid.uuid4()), context=dict(file_event["context"], relativePath=r"..\escape.txt")),
+        dict(file_event, id=str(uuid.uuid4()), context=dict(file_event["context"], sha256="z" * 64)),
+        dict(file_event, id=str(uuid.uuid4()), context={k: v for k, v in file_event["context"].items() if k != "sha256"}),
+        dict(rename, id=str(uuid.uuid4()), context=dict(rename["context"], previousPath=r"C:\Corporate\Docs\x.txt")),
+        dict(usb_mount, id=str(uuid.uuid4()), context={"mountPoint": "C:\\Windows\\"}),
+        dict(usb_mount, id=str(uuid.uuid4()), source="windows-usb-audit"),
+        dict(print_event, id=str(uuid.uuid4()), context={k: v for k, v in print_fields.items() if k != "shadowId"}),
+        dict(print_event, id=str(uuid.uuid4()), source="windows-print", action="print-job-completed", result="reported"),
+    ]
+    response = call("POST", "/device/events", key=key,
+                    data={"events": [file_event, rename, usb_mount, print_event] + invalid})
+    expect(response == {"accepted": 4, "discarded": len(invalid), "duplicates": 0},
+           f"typed file operation, removable media and spool contract: {response}")
+    stored = {row["id"]: row for row in call("GET", params("/events", deviceId=device["deviceId"]), actor="analyst")}
+    expect(stored[file_event["id"]]["context"]["shadowId"] == shadow_id and
+           stored[file_event["id"]]["actionLabel"] == "Создан файл" and
+           stored[rename["id"]]["context"]["previousPath"] == r"Reports\example.txt" and
+           stored[usb_mount["id"]]["context"]["mountPoint"] == "E:\\" and
+           stored[print_event["id"]]["actionLabel"] == "Сохранена теневая копия задания печати",
+           "new Windows sources are displayed with canonical metadata")
+
+    def upload(shadow, event_id, category, filename, media, *, data=content, expected=204):
+        query = urllib.parse.urlencode({"eventId": event_id, "category": category, "filename": filename,
+                                        "mediaType": media, "truncated": "false"})
+        return call("POST", f"/device/shadow-copies/{shadow}?{query}", key=key, status=expected,
+                    headers={"Content-Type": "application/octet-stream"}, raw=data)
+
+    upload(shadow_id, file_event["id"], "file", "example.txt", "text/plain")
+    upload(shadow_id, file_event["id"], "file", "example.txt", "text/plain")
+    upload(shadow_id, file_event["id"], "file", "example.txt", "text/plain", data=b"other", expected=409)
+    upload(shadow_id, file_event["id"], "file", "other.txt", "text/plain", expected=409)
+    upload(shadow_id, file_event["id"], "print", "example.txt", "text/plain", expected=409)
+    upload(shadow_id, str(uuid.uuid4()), "file", "example.txt", "text/plain", expected=404)
+    upload(str(uuid.uuid4()), file_event["id"], "file", "example.txt", "text/plain",
+           data=b"x" * 2049, expected=413)
+    upload(str(uuid.uuid4()), file_event["id"], "file", "example.txt", "text/plain", data=b"", expected=400)
+    upload(print_shadow, print_event["id"], "print", "00042.SPL", "application/octet-stream", data=print_content)
+    expect(call("GET", f"/shadow-copies/{shadow_id}", actor="analyst", binary=True) == content,
+           "file shadow copy is stored encrypted and returned intact")
+    expect(call("GET", f"/shadow-copies/{print_shadow}", actor="owner", binary=True) == print_content,
+           "print shadow copy is returned intact to an investigator")
+    call("GET", f"/shadow-copies/{shadow_id}", actor="admin", status=403)
+    call("GET", f"/shadow-copies/{shadow_id}", status=401)
+    call("GET", f"/shadow-copies/{uuid.uuid4()}", actor="analyst", status=404)
+    call("POST", "/device/heartbeat", key=key, status=204,
+         data={"version": "0.19.0", "policyVersion": policy["version"], "queueDepth": 0, "error": "",
+               "sourceStatus": {"file-ops": "ready", "print-spool": "ready", "usb-device": "ready"}})
+    now = dt.datetime.now(dt.timezone.utc)
+    window = {"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": (now + dt.timedelta(minutes=1)).isoformat()}
+    coverage = {row["source"]: row for row in call("GET", params("/events/coverage/" + device["deviceId"], **window),
+                                                    actor="analyst")["sources"]}
+    expect(coverage["file-ops"]["count"] == 2 and coverage["file-ops"]["status"] == "ready" and
+           coverage["print-spool"]["count"] == 1 and coverage["print-spool"]["status"] == "ready" and
+           coverage["usb-device"]["count"] == 1 and coverage["usb-device"]["status"] == "ready",
+           "new Windows channels have coverage counts and agent diagnostics")
+
+
 def verify_windows_assets(call, item):
     scope = "native-assets"
     group = {"group": scope}
@@ -1612,6 +1726,7 @@ def smoke(config):
         verify_forwarded_operations(call, item)
         verify_windows_assets(call, item)
         verify_windows_print(call, item)
+        verify_shadow_copies(call, item)
         verify_observations(call, device["deviceId"], key, item, now)
 
         case = call("POST", "/cases", actor="owner", status=201,

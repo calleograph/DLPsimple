@@ -60,6 +60,26 @@ internal sealed class Server(Uri baseAddress) : IDisposable
         response.EnsureSuccessStatusCode();
     }
 
+    public async Task SendShadowCopyAsync(Enrollment enrollment, ShadowCopy shadow, CancellationToken cancellationToken)
+    {
+        var query = string.Join("&", new Dictionary<string, string>
+        {
+            ["eventId"] = shadow.EventId.ToString("D"),
+            ["category"] = shadow.Category,
+            ["filename"] = shadow.FileName,
+            ["mediaType"] = shadow.MediaType,
+            ["truncated"] = shadow.Truncated ? "true" : "false"
+        }.Select(pair => $"{Uri.EscapeDataString(pair.Key)}={Uri.EscapeDataString(pair.Value)}"));
+        using var message = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/device/shadow-copies/{shadow.Id:D}?{query}");
+        message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", enrollment.DeviceToken);
+        message.Content = new ByteArrayContent(shadow.Data);
+        message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+        using var response = await http.SendAsync(message, cancellationToken);
+        if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            throw new HttpRequestException("Registration was rejected", null, response.StatusCode);
+        response.EnsureSuccessStatusCode();
+    }
+
     public async Task SendSoftwareInventoryAsync(
         Enrollment enrollment, SoftwareInventory.Snapshot snapshot, CancellationToken cancellationToken) =>
         await ExchangeAsync<object>(HttpMethod.Post, "/api/v1/device/software-inventory", enrollment, snapshot,

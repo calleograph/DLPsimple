@@ -6,14 +6,71 @@ using DLPsimple.AuditProtocol;
 internal static class WindowsAssetAudit
 {
     private const string FileSource = "windows-file-audit";
+    private const string FileOpsSource = "windows-file-ops";
     internal const string UsbSource = "windows-usb-audit";
+    internal const string UsbDeviceSource = "windows-usb-device";
     private static readonly string[] FileFields =
         ["eventId", "recordId", "scopeId", "relativePath", "accessMask", "application", "policyVersion"];
+    private static readonly string[] FileOpsFields = ["scopeId", "relativePath", "previousPath", "application",
+        "policyVersion", "shadowId", "sha256", "fileName", "fileSize", "mediaType", "shadowTruncated"];
     private static readonly string[] UsbFields = ["eventId", "recordId", "protocol"];
+    private static readonly string[] UsbDeviceFields = ["mountPoint", "volumeLabel", "fileSystem", "volumeSerial"];
+
+    internal static bool ValidateShadowFields(Dictionary<string, string> fields, bool require)
+    {
+        if (!fields.Keys.Any(key => key is "shadowId" or "sha256" or "mediaType" or "shadowTruncated"))
+            return !require;
+        if (!Guid.TryParseExact(fields.GetValueOrDefault("shadowId"), "D", out var shadowId) || shadowId == Guid.Empty ||
+            fields.GetValueOrDefault("sha256") is not { Length: 64 } hash || !hash.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f') ||
+            fields.GetValueOrDefault("fileName") is not { Length: > 0 and <= 160 } name || name is "." or ".." ||
+            name.Any(character => char.IsControl(character) || character is '/' or '\\' || character == ':') ||
+            fields.GetValueOrDefault("fileSize") is not { Length: > 0 and <= 12 } sizeText ||
+            !long.TryParse(sizeText, NumberStyles.None, CultureInfo.InvariantCulture, out var size) || size <= 0 ||
+            fields.GetValueOrDefault("mediaType") is not { Length: > 0 and <= 128 } media ||
+            !Regex.IsMatch(media, @"\A[A-Za-z0-9][A-Za-z0-9.+-]*/[A-Za-z0-9][A-Za-z0-9.+-]*\z") ||
+            fields.GetValueOrDefault("shadowTruncated") is not ("true" or "false"))
+            return false;
+        return true;
+    }
 
     internal static bool Validate(string? kind, string category, string source, string action, string result,
         string account, string session, JsonElement policy, HashSet<string?> apps, Dictionary<string, string> fields)
     {
+        if (source == FileOpsSource)
+        {
+            if (kind != "windows" || category != "file" ||
+                action is not ("file-created" or "file-changed" or "file-deleted" or "file-renamed" or "file-copied" or "file-moved") ||
+                result != "observed" || !Devices.IsSid(account) || !ValidSession(session) ||
+                !WindowsFileScope.IsRelativePath(fields.GetValueOrDefault("relativePath")) ||
+                fields.GetValueOrDefault("policyVersion") != policy.GetProperty("version").GetInt32().ToString(CultureInfo.InvariantCulture) ||
+                fields.GetValueOrDefault("scopeId") is not { Length: > 0 and <= 48 } scopeId ||
+                !policy.GetProperty("fileScopes").EnumerateArray().Any(item => item.GetString()!.StartsWith(scopeId + "|", StringComparison.Ordinal)))
+                return false;
+            if (fields.TryGetValue("previousPath", out var previous) && !WindowsFileScope.IsRelativePath(previous))
+                return false;
+            if (fields.TryGetValue("application", out var fileApplication) && !apps.Contains(fileApplication))
+                fields.Remove("application");
+            if (!ValidateShadowFields(fields, require: false))
+                return false;
+            if (fields.ContainsKey("shadowId") &&
+                (!policy.TryGetProperty("fileShadowCopyEnabled", out var fileEnabled) || !fileEnabled.GetBoolean()))
+                return false;
+            Keep(FileOpsFields);
+            return true;
+        }
+        if (source == UsbDeviceSource)
+        {
+            if (kind != "windows" || category != "usb" || action is not ("usb-volume-mounted" or "usb-volume-unmounted") ||
+                result != "observed" || !Devices.IsSid(account) || !ValidSession(session) ||
+                fields.GetValueOrDefault("mountPoint") is not { Length: 2 or 3 } point ||
+                !Regex.IsMatch(point, @"\A[A-Za-z]:\\?\z") ||
+                fields.TryGetValue("volumeLabel", out var label) && (label.Length > 64 || label.Any(char.IsControl)) ||
+                fields.TryGetValue("fileSystem", out var fileSystem) && (fileSystem.Length > 16 || fileSystem.Any(char.IsControl)) ||
+                fields.TryGetValue("volumeSerial", out var serial) && !Regex.IsMatch(serial, @"\A[0-9a-fA-F]{1,16}\z"))
+                return false;
+            Keep(UsbDeviceFields);
+            return true;
+        }
         var files = source == FileSource || kind == "windows" && category == "file" ||
             action is "file-read" or "file-written" or "file-read-written" or "file-access-denied";
         var usb = source == UsbSource || category == "usb";
@@ -62,5 +119,8 @@ internal static class WindowsAssetAudit
             foreach (var key in fields.Keys.Where(key => !allowed.Contains(key)).ToArray())
                 fields.Remove(key);
         }
+
+        static bool ValidSession(string value) =>
+            value is { Length: > 0 and <= 32 } && value.All(char.IsAsciiDigit);
     }
 }
