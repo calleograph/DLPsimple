@@ -35,6 +35,8 @@ builder.Services.AddDataProtection()
     .SetApplicationName("DLPsimple")
     .PersistKeysToFileSystem(new DirectoryInfo(Path.Combine(dataDirectory, "cookie-keys")));
 builder.Services.AddHostedService<Retention>();
+builder.Services.AddHostedService<ScheduledReports>();
+builder.Services.AddHostedService<AlertMonitor>();
 builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(options =>
 {
     options.MemoryBufferThreshold = 8 * 1024 * 1024;
@@ -176,6 +178,9 @@ FileStores.Map(api);
 Administration.Map(api);
 ManagementSummary.Map(api);
 ContentRules.Map(api);
+Notifications.Map(api);
+RetentionRules.Map(api);
+SavedReports.Map(api);
 Operations.Map(api);
 Integrations.Map(api);
 IntegrationFlows.Map(api);

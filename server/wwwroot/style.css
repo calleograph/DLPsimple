@@ -1037,6 +1037,11 @@ a.summary-kpi:hover, a.summary-kpi:focus-visible { background: var(--accent-wash
 .install-actions { gap: 8px; }
 .install-actions .button { min-height: 40px; }
 .incident-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.nav-badge { margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--accent-text); font-size: .72rem; font-weight: 700; line-height: 20px; text-align: center; }
+.nav-badge[hidden] { display: none; }
+.incident-comments { display: grid; gap: 8px; }
+.comment-list { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+.comment-list p { margin: 2px 0 0; white-space: pre-wrap; }
 .panel-body .form > .disclosure { margin-top: 2px; }
 @media (max-width: 560px) {
   .events-quick-bar { padding: 8px; }

@@ -31,15 +31,15 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const todayKey = dayKey(new Date());
 
 const categoryLabels = {
-  keyboard: 'Ввод с клавиатуры', screen: 'Снимки экрана', browser: 'Браузер', application: 'Приложения',
+  keyboard: 'Ввод с клавиатуры', clipboard: 'Буфер обмена', screen: 'Снимки экрана', browser: 'Браузер', application: 'Приложения',
   session: 'Сеансы', file: 'Файлы и передача', print: 'Печать', usb: 'USB-накопители', security: 'Безопасность',
   powershell: 'PowerShell', administration: 'Администрирование', diagnostic: 'Диагностика',
   'test-screenshot': 'Тестовый снимок', directory: 'Каталог', corporate: 'Корпоративный источник', ai: 'Контроль ИИ',
 };
-const categoryOrder = ['ai', 'keyboard', 'screen', 'browser', 'application', 'session', 'file', 'print', 'usb',
+const categoryOrder = ['ai', 'keyboard', 'clipboard', 'screen', 'browser', 'application', 'session', 'file', 'print', 'usb',
   'security', 'powershell', 'administration', 'diagnostic', 'test-screenshot', 'directory', 'corporate'];
 const categoryIcons = {
-  keyboard: 'keyboard', screen: 'image', browser: 'browser', application: 'monitor', session: 'history',
+  keyboard: 'keyboard', clipboard: 'document', screen: 'image', browser: 'browser', application: 'monitor', session: 'history',
   file: 'document', print: 'operations', usb: 'chip', security: 'lock', powershell: 'rules',
   administration: 'settings', diagnostic: 'diagnostics', ai: 'lock',
 };
@@ -53,7 +53,8 @@ const sourceLabels = {
   'windows-events': 'Прочие события Windows', browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности',
   exchange: 'Exchange', keycloak: 'Keycloak Admin Events', 'document-gateway': 'Документный шлюз S3',
   'postfix-milter': 'Проверка вложений Postfix', 'windows-keyboard': 'Ввод с клавиатуры Windows',
-  'windows-screen': 'Снимки экрана Windows', 'windows-ai': 'Контроль ИИ Windows',
+  'windows-clipboard': 'Буфер обмена Windows', 'windows-screen': 'Снимки экрана Windows',
+  'windows-ai': 'Контроль ИИ Windows',
 };
 const statusLabels = {
   disabled: 'Выключено у источника', ready: 'Доступен', 'access-denied': 'Нет доступа к журналу',
@@ -69,6 +70,7 @@ const statusLabels = {
   'input-desktop-unavailable': 'Рабочий стол недоступен', 'batch-limit': 'Слишком большой период',
   'policy-rejected-events': 'Часть записей отклонена', 'details-enabled': 'Подробный аудит',
   'capture-pending': 'Ожидает отправки', 'screen-capture-unavailable': 'Захват экрана недоступен',
+  'clipboard-unavailable': 'Буфер обмена недоступен',
   'session-state-unavailable': 'Состояние сеанса недоступно', ready_text: 'Готов',
 };
 const statusTone = (status) => {
@@ -133,7 +135,7 @@ function accountsFromCoverage(coverage) {
 
 function eventContextRows(event, limit = 7) {
   const context = event.context || {};
-  const hidden = new Set(['keyboardText', 'scriptText', 'screenshotId', 'sha256', 'width', 'height', 'eventId', 'recordId',
+  const hidden = new Set(['keyboardText', 'clipboardText', 'scriptText', 'screenshotId', 'sha256', 'width', 'height', 'eventId', 'recordId',
     'targetSid', 'groupSid', 'memberSid', 'runspaceId', 'scriptBlockId']);
   const labels = {
     application: 'Приложение', activityState: 'Активность', durationMs: 'Длительность', windowTitle: 'Заголовок окна',
@@ -185,6 +187,10 @@ function eventTableDetails(item) {
     const text = context.keyboardText.replace(/\s+/g, ' ');
     rows.unshift(`Текст ввода: ${text.length > 120 ? text.slice(0, 117) + '…' : text}`);
   }
+  if (item.category === 'clipboard' && typeof context.clipboardText === 'string' && context.clipboardText) {
+    const text = context.clipboardText.replace(/\s+/g, ' ');
+    rows.unshift(`Текст из буфера обмена: ${text.length > 120 ? text.slice(0, 117) + '…' : text}`);
+  }
   if (typeof context.scriptText === 'string' && context.scriptText) {
     const text = context.scriptText.replace(/\s+/g, ' ');
     rows.unshift(`Команда: ${text.length > 160 ? text.slice(0, 157) + '…' : text}`);
@@ -213,6 +219,8 @@ function openEventDialog(item, device, canViewScreenshots, canInvestigate = fals
   const parts = [];
   if (item.category === 'keyboard' && typeof context.keyboardText === 'string' && context.keyboardText)
     parts.push(h('section', {}, h('strong', { class: 'ws-script-label' }, 'Текст ввода'), h('pre', { class: 'ws-typed' }, context.keyboardText)));
+  if (item.category === 'clipboard' && typeof context.clipboardText === 'string' && context.clipboardText)
+    parts.push(h('section', {}, h('strong', { class: 'ws-script-label' }, 'Текст из буфера обмена'), h('pre', { class: 'ws-typed' }, context.clipboardText)));
   if (context.scriptText) parts.push(scriptBlock(item));
   if (item.category === 'screen' && context.screenshotId) {
     if (canViewScreenshots) {
@@ -265,6 +273,17 @@ function eventCard(item, device, canViewScreenshots) {
         application && h('span', { class: 'ws-tag', title: application }, icon('monitor', 13), application)),
       text ? h('pre', { class: 'ws-typed', tabindex: '0' }, text)
         : h('p', { class: 'ws-muted' }, 'Текст ввода не передан версией клиента.'),
+      cardMeta(item));
+  }
+
+  if (kind === 'clipboard') {
+    const text = typeof context.clipboardText === 'string' ? context.clipboardText : '';
+    const application = context.application || context.processName;
+    return h('article', { class: 'ws-card ws-card-input', 'data-category': kind },
+      commonHead(item.actionLabel || 'Буфер обмена', 'document',
+        application && h('span', { class: 'ws-tag', title: application }, icon('monitor', 13), application)),
+      text ? h('pre', { class: 'ws-typed', tabindex: '0' }, text)
+        : h('p', { class: 'ws-muted' }, 'Текст из буфера не передан.'),
       cardMeta(item));
   }
 

@@ -96,7 +96,7 @@ def smoke(config, scratch):
     keyboard_row = next(row for row in events if row["category"] == "keyboard")
     screen_row = next(row for row in events if row["category"] == "screen")
     assert keyboard_row["context"]["keyboardText"] == "Synthetic approved phrase\nSecond approved line"
-    assert keyboard_row["actionLabel"] == "Записан ввод с клавиатуры"
+    assert keyboard_row["actionLabel"] == "Введён текст в приложении Блокнот (notepad.exe)"
     assert screen_row["context"]["screenshotId"] == str(screenshot_id)
     assert screen_row["context"]["sha256"] == hashlib.sha256(jpeg).hexdigest()
     browser_events = call("GET", test.params("/events", deviceId=browser["deviceId"], category="browser"), actor="owner")
@@ -151,6 +151,22 @@ def smoke(config, scratch):
     assert remaining["total"] == 1 and remaining["inCases"] == 1 and remaining["items"][0]["id"] == str(screenshot_id)
     assert call("GET", linked, actor="owner", binary=True) == jpeg
     call("DELETE", "/fleet/devices/" + workstation["deviceId"], actor="reader", status=403)
+
+    call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["screen"], applications=[],
+        description="Screen rules active"))
+    screen_rule = call("POST", "/rules", actor="owner", data=dict(label="Synthetic screen incident",
+        field="action", mode="equals", pattern="screen-captured", category="screen", severity="low", effect="detect"))
+    protected_shot = str(uuid.uuid4())
+    call("POST", "/device/screenshots/" + protected_shot, key=key, status=204,
+         headers={"Content-Type": "image/jpeg", "X-DLP-Account": ACCOUNT}, raw=jpeg)
+    screen_incidents = call("GET", test.params("/incidents", eventId=protected_shot), actor="owner")
+    screen_incident = next((row for row in screen_incidents if row["ruleId"] == screen_rule["id"]), None)
+    assert screen_incident is not None, screen_incidents
+    call("DELETE", screenshots_path + "/" + protected_shot, actor="owner", status=409)
+    call("POST", f"/incidents/{screen_incident['id']}/status", actor="owner", status=204, data={"status": "resolved"})
+    assert call("DELETE", screenshots_path + "/" + protected_shot, actor="owner") == {
+        "deleted": 1, "bytes": len(jpeg), "kept": 0}
+    call("POST", "/rules/" + screen_rule["id"] + "/disable", actor="owner", status=204)
 
     call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["keyboard"], applications=[],
         description="Screen capture stopped"))

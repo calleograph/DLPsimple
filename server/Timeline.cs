@@ -5,7 +5,7 @@ internal static partial class Devices
 {
     private const int MaterialsPerEvent = 20;
 
-    private const string TimelineOrigin = """
+    internal const string TimelineOrigin = """
         CASE
           WHEN d.source_kind = 'corporate' AND e.source IN ('nextcloud-talk','nextcloud-files-search','postfix-delivery') THEN e.source
           WHEN d.source_kind <> 'windows' THEN d.source_kind
@@ -27,7 +27,7 @@ internal static partial class Devices
         return null;
     }
 
-    private const string TimelineWhere = $$"""
+    internal const string TimelineWhere = $$"""
         WHERE e.occurred_at >= $1 AND e.occurred_at <= $2 AND ($3='' OR e.category=$3)
           AND ($4='00000000-0000-0000-0000-000000000000'::uuid OR e.device_id=$4)
           AND ($5='' OR (e.action || ' ' || coalesce(e.result,'')) ILIKE $5)
@@ -239,7 +239,12 @@ internal static partial class Devices
         return Results.Ok(data);
     }
 
-    private static (object?[] Values, string MediaType) TimelineFilters(DateTimeOffset? from, DateTimeOffset? to,
+    internal static readonly string[] Origins =
+        ["browser", "windows-security", "powershell", "wef", "windows", "directory", "corporate", "security", "exchange", "keycloak",
+         "windows-print", "windows-file-audit", "windows-usb-audit", NextcloudOperations.Talk, NextcloudOperations.Search,
+         "postfix-delivery", DocumentGateway.Source, DocumentGateway.MailSource];
+
+    internal static (object?[] Values, string MediaType) TimelineFilters(DateTimeOffset? from, DateTimeOffset? to,
         string? category, Guid? deviceId, string? q, string? account, string? origin, Guid? caseId, string? material,
         Guid? subjectDeviceId, string? configuredAccount, string? accountName)
     {
@@ -251,10 +256,7 @@ internal static partial class Devices
         var accountFilter = Store.Require(account, "Учётная запись", 160, 0);
         var configuredFilter = Store.Require(configuredAccount, "Назначенная учётная запись", 160, 0);
         var accountNameFilter = Store.Require(accountName, "Пользователь", 160, 0);
-        var originFilter = string.IsNullOrEmpty(origin) ? "" : Store.EnumValue(origin, "Источник хронологии",
-            "browser", "windows-security", "powershell", "wef", "windows", "directory", "corporate", "security", "exchange", "keycloak",
-            "windows-print", "windows-file-audit", "windows-usb-audit", NextcloudOperations.Talk, NextcloudOperations.Search,
-            "postfix-delivery", DocumentGateway.Source, DocumentGateway.MailSource);
+        var originFilter = string.IsNullOrEmpty(origin) ? "" : Store.EnumValue(origin, "Источник хронологии", Origins);
         var mediaType = material switch
         {
             null or "" => "",

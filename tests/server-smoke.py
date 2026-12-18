@@ -1011,6 +1011,280 @@ def verify_fleet_hierarchy(call, enrollment):
     expect([entry["hostname"] for entry in detached["items"]] == ["hierarchy-parent"], "detaching a group updates the tree")
 
 
+def verify_rule_builder_and_incidents(call, enrollment):
+    group = "Rule Builder Trial"
+    sid = "S-1-5-21-1-2-3-1000"
+    token = call("POST", "/enrollment-tokens", actor="admin", data={"group": group, "minutes": 5})["token"]
+    device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname="rule-builder-client"))
+    key = device["deviceToken"]
+    call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["clipboard"], applications=[],
+         group=group, description="Clipboard policy"))
+    delivered = call("GET", "/device/policy", key=key)
+    expect("clipboard" in delivered["categories"], "clipboard category is delivered to the Windows agent")
+
+    presets = call("GET", "/rules/presets", actor="admin")
+    expect(any(item["key"] == "clipboard-secret" and item["category"] == "clipboard" for item in presets),
+           "rule presets are available")
+    call("GET", "/rules/presets", actor="analyst", status=403)
+    call("POST", "/rules/simulate", actor="analyst", status=403,
+         data=dict(label="Forbidden draft", category="clipboard", field="clipboardText", mode="contains", pattern="x",
+                   severity="low", effect="detect"))
+
+    rule_all = call("POST", "/rules", actor="admin", data=dict(
+        label="Clipboard secret all", category="clipboard", field="clipboardText", mode="regex",
+        pattern=r"AKIA[0-9A-Z]{16}", conditions=[dict(field="action", mode="equals", pattern="text-copied")],
+        severity="high", effect="detect", logic="all", group="Synthetic group",
+        description="Synthetic clipboard description"))
+    rule_any = call("POST", "/rules", actor="admin", data=dict(
+        label="Clipboard any", category="clipboard", field="clipboardText", mode="equals", pattern="does-not-match",
+        conditions=[dict(field="action", mode="equals", pattern="text-copied")],
+        severity="medium", effect="detect", logic="any"))
+    rule_none = call("POST", "/rules", actor="admin", data=dict(
+        label="Clipboard all mismatch", category="clipboard", field="clipboardText", mode="equals", pattern="does-not-match",
+        conditions=[dict(field="action", mode="equals", pattern="text-copied")],
+        severity="low", effect="detect", logic="all"))
+    listed = {item["id"]: item for item in call("GET", "/rules", actor="admin")}
+    expect(listed[rule_all["id"]]["logic"] == "all" and listed[rule_all["id"]]["group"] == "Synthetic group" and
+           listed[rule_all["id"]]["description"] == "Synthetic clipboard description" and
+           listed[rule_all["id"]]["conditions"][0]["field"] == "action",
+           "rule builder stores logic, group, description and extra conditions")
+    call("POST", "/rules", actor="admin", status=400, data=dict(
+        label="Invalid clipboard field", category="application", field="clipboardText", mode="contains", pattern="x",
+        severity="low", effect="detect"))
+    call("POST", "/rules", actor="admin", status=400, data=dict(
+        label="Too many conditions", category="clipboard", field="clipboardText", mode="contains", pattern="x",
+        conditions=[dict(field="action", mode="contains", pattern="x")] * 8, severity="low", effect="detect"))
+
+    now = dt.datetime.now(dt.timezone.utc)
+
+    def clipboard_event(text="Synthetic AKIA1234567890ABCDEF", application="notepad.exe"):
+        return dict(id=str(uuid.uuid4()), occurredAt=now.isoformat(), category="clipboard",
+                    source="windows-clipboard", account=sid, session="2", action="text-copied",
+                    result="observed", context={"application": application, "clipboardText": text})
+
+    valid = clipboard_event()
+    discarded = [
+        dict(clipboard_event(), id=str(uuid.uuid4()), context={"application": "notepad.exe", "clipboardText": "text",
+                                                                 "eventId": "9999"}),
+        dict(clipboard_event("bad\u0003text"), id=str(uuid.uuid4())),
+        dict(clipboard_event(), id=str(uuid.uuid4()), source="windows-ai"),
+        dict(clipboard_event(), id=str(uuid.uuid4()), context={"clipboardText": "text"}),
+    ]
+    result = call("POST", "/device/events", key=key, data={"events": [valid, *discarded]})
+    expect(result == {"accepted": 1, "discarded": 4, "duplicates": 0},
+           "clipboard event validation accepts the exact schema and discards invalid records")
+    rows = call("GET", params("/events", deviceId=device["deviceId"], category="clipboard"), actor="analyst")
+    expect(len(rows) == 1 and rows[0]["id"] == valid["id"] and
+           rows[0]["context"] == {"application": "notepad.exe", "clipboardText": valid["context"]["clipboardText"]},
+           "clipboard event is stored with its application and text")
+    coverage = call("GET", params("/events/coverage/" + device["deviceId"],
+                    **{"from": (now - dt.timedelta(minutes=1)).isoformat(),
+                       "to": (now + dt.timedelta(minutes=1)).isoformat()}), actor="analyst")
+    expect(any(row["source"] == "clipboard" and row["count"] == 1 for row in coverage["sources"]),
+           "clipboard events appear in source coverage")
+
+    incidents = call("GET", params("/incidents", eventId=valid["id"]), actor="analyst")
+    incident_rules = {row["ruleId"] for row in incidents}
+    expect(incident_rules == {rule_all["id"], rule_any["id"]} and rule_none["id"] not in incident_rules,
+           "rule logic all/any controls incident creation")
+    call("DELETE", "/fleet/devices/" + device["deviceId"], actor="owner", status=409)
+
+    for data, expected in (
+        (dict(label="Draft all", category="clipboard", field="clipboardText", mode="regex",
+              pattern=r"AKIA[0-9A-Z]{16}", conditions=[dict(field="action", mode="equals", pattern="text-copied")],
+              severity="high", effect="detect", logic="all"), rule_all["id"]),
+        (dict(label="Draft any", category="clipboard", field="clipboardText", mode="equals", pattern="does-not-match",
+              conditions=[dict(field="action", mode="equals", pattern="text-copied")],
+              severity="medium", effect="detect", logic="any"), rule_any["id"]),
+    ):
+        simulated = call("POST", params("/rules/simulate",
+            **{"from": (now - dt.timedelta(minutes=1)).isoformat(),
+               "to": (now + dt.timedelta(minutes=1)).isoformat(), "limit": 100}), actor="admin", data=data)
+        expect(simulated["matched"] >= 1 and any(row["id"] == valid["id"] for row in simulated["samples"]),
+               "rule simulation finds the matching clipboard event without saving a rule")
+    simulated_none = call("POST", params("/rules/simulate",
+        **{"from": (now - dt.timedelta(minutes=1)).isoformat(),
+           "to": (now + dt.timedelta(minutes=1)).isoformat(), "limit": 100}), actor="admin",
+        data=dict(label="Draft mismatch", category="clipboard", field="clipboardText", mode="equals",
+                  pattern="does-not-match", conditions=[dict(field="action", mode="equals", pattern="text-copied")],
+                  severity="low", effect="detect", logic="all"))
+    expect(simulated_none["matched"] == 0, "all-conditions simulation excludes partial matches")
+
+    incident = next(row for row in incidents if row["ruleId"] == rule_all["id"])
+    other_incident = next(row for row in incidents if row["ruleId"] == rule_any["id"])
+    call("POST", f"/incidents/{incident['id']}/status", actor="analyst", status=204,
+         data={"status": "review", "assignee": "ИБ-аналитик", "resolution": "Проверено вручную",
+               "priority": "critical", "group": "Synthetic queue"})
+    updated = next(row for row in call("GET", params("/incidents", eventId=valid["id"]), actor="analyst")
+                   if row["id"] == incident["id"])
+    expect(updated["status"] == "review" and updated["assignee"] == "ИБ-аналитик" and
+           updated["resolution"] == "Проверено вручную" and updated["priority"] == "critical" and
+           updated["group"] == "Synthetic queue" and updated["updatedAt"] and not updated["closedAt"],
+           "incident stores assignee, resolution, priority and group")
+    call("POST", f"/incidents/{incident['id']}/comments", actor="analyst", status=204,
+         data={"text": "Синтетический комментарий по инциденту"})
+    call("POST", f"/incidents/{incident['id']}/comments", actor="analyst", status=400, data={"text": "  "})
+    call("POST", f"/incidents/{uuid.uuid4()}/comments", actor="analyst", status=404, data={"text": "Нет инцидента"})
+    commented = next(row for row in call("GET", params("/incidents", eventId=valid["id"]), actor="analyst")
+                     if row["id"] == incident["id"])
+    expect(len(commented["comments"]) == 1 and commented["comments"][0]["body"] == "Синтетический комментарий по инциденту" and
+           commented["comments"][0]["author"], "incident comments are stored with their author")
+    call("POST", f"/incidents/{incident['id']}/status", actor="analyst", status=204, data={"status": "resolved"})
+    resolved = next(row for row in call("GET", params("/incidents", eventId=valid["id"]), actor="analyst")
+                    if row["id"] == incident["id"])
+    expect(resolved["status"] == "resolved" and resolved["closedAt"] and resolved["resolution"] == "Проверено вручную",
+           "resolving an incident records the close time and keeps the resolution")
+    call("POST", f"/incidents/{incident['id']}/status", actor="analyst", status=204, data={"status": "new"})
+    reopened = next(row for row in call("GET", params("/incidents", eventId=valid["id"]), actor="analyst")
+                    if row["id"] == incident["id"])
+    expect(reopened["status"] == "new" and not reopened["closedAt"], "reopening an incident clears the close time")
+    incident_ids = [incident["id"], other_incident["id"]]
+    bulk = call("POST", "/incidents/bulk", actor="analyst",
+                data={"ids": incident_ids, "action": "priority", "value": "high"})
+    expect(bulk["updated"] == 2, "bulk incident priority update")
+    call("POST", "/incidents/bulk", actor="analyst", data={"ids": incident_ids, "action": "group", "value": "Queue B"})
+    bulk_rows = call("GET", params("/incidents", eventId=valid["id"]), actor="analyst")
+    expect(all(row["priority"] == "high" and row["group"] == "Queue B" for row in bulk_rows),
+           "bulk incident priority and group persisted")
+    call("POST", "/incidents/bulk", actor="analyst", status=400, data={"ids": [], "action": "status", "value": "new"})
+    stats = call("GET", "/incidents/stats", actor="analyst")
+    expect(stats["total"] >= 2 and stats["open"] >= 2 and
+           any(row["key"] == "high" and row["count"] >= 2 for row in stats["byPriority"]),
+           "incident summary statistics")
+    call("POST", f"/incidents/{other_incident['id']}/archive", actor="analyst", status=204)
+    active = call("GET", params("/incidents", eventId=valid["id"]), actor="analyst")
+    archive = call("GET", params("/incidents", eventId=valid["id"], archived="true"), actor="analyst")
+    expect({row["id"] for row in active} == {incident["id"]} and
+           {row["id"] for row in archive} == {other_incident["id"]}, "incident archive hides from active list")
+    call("POST", f"/incidents/{other_incident['id']}/restore", actor="analyst", status=204)
+    restored = call("GET", params("/incidents", eventId=valid["id"]), actor="analyst")
+    expect({row["id"] for row in restored} == set(incident_ids), "incident restore returns it to active list")
+
+    call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["session"], applications=[],
+         group=group, description="Clipboard stopped"))
+    stopped = call("POST", "/device/events", key=key,
+                   data={"events": [clipboard_event()]})
+    expect(stopped == {"accepted": 0, "discarded": 1, "duplicates": 0},
+           "clipboard events are rejected after disabling the category in policy")
+    for rule in (rule_all, rule_any, rule_none):
+        call("POST", "/rules/" + rule["id"] + "/disable", actor="admin", status=204)
+
+
+def verify_reports_notifications_and_retention(call):
+    now = dt.datetime.now(dt.timezone.utc)
+    window = {"from": (now - dt.timedelta(hours=2)).isoformat(), "to": (now + dt.timedelta(minutes=5)).isoformat()}
+    presets = call("GET", "/reports/presets", actor="analyst")
+    expect(any(item["kind"] == "worktime" for item in presets), "report presets are available")
+    call("GET", "/reports/presets", actor="admin", status=403)
+    call("GET", "/reports/definitions", actor="owner", status=200)
+    smtp = call("POST", "/integrations", actor="admin", data={"name": "Reports SMTP", "kind": "smtp",
+        "endpoint": "smtp://smtp.example.test", "username": "", "password": "",
+        "scope": "reports@example.test", "target": "owner@example.test"})
+    bad = dict(name="Invalid report", kind="events", filters={}, groupBy="", periodDays=7, scheduleKind="none")
+    call("POST", "/reports/definitions", actor="analyst", status=400, data=dict(bad, kind="unknown"))
+    call("POST", "/reports/definitions", actor="analyst", status=400, data=dict(bad, groupBy="day"))
+    call("POST", "/reports/definitions", actor="analyst", status=400, data=dict(bad, periodDays=0))
+    call("POST", "/reports/definitions", actor="analyst", status=400,
+         data=dict(bad, scheduleKind="daily", recipients="", integrationId=None))
+    call("POST", "/reports/definitions", actor="analyst", status=400,
+         data=dict(bad, scheduleKind="daily", recipients="bad-address", integrationId=smtp["id"]))
+    call("POST", "/reports/definitions", actor="admin", status=403, data=bad)
+    created = []
+    for name, kind, group_by, filters, period in (
+        ("Synthetic events report", "events", "", {"category": "clipboard"}, 7),
+        ("Synthetic activity report", "activity", "category", {}, 7),
+        ("Synthetic worktime report", "worktime", "account", {}, 7),
+        ("Synthetic incidents report", "incidents", "status", {}, 30),
+    ):
+        body = dict(name=name, description="Synthetic saved report", kind=kind, filters=filters, groupBy=group_by,
+                    periodDays=period, scheduleKind="none", scheduleTime="08:00", scheduleWeekday=1,
+                    recipients="", integrationId=None)
+        made = call("POST", "/reports/definitions", actor="analyst", data=body)
+        created.append(made["id"])
+        if kind == "events":
+            result = call("GET", params(f"/reports/definitions/{made['id']}/run", format="json", **window), actor="analyst")
+            expect(result["columns"][0] == "Время UTC" and len(result["columns"]) == 7 and
+                   any(row[3] == "Буфер обмена" for row in result["rows"]),
+                   "saved events report preview includes clipboard events")
+            csv_data = call("GET", params(f"/reports/definitions/{made['id']}/run", format="csv", **window),
+                            actor="analyst", binary=True)
+            expect(csv_data.startswith(b"\xef\xbb\xbf") and "Время UTC".encode() in csv_data, "saved report CSV export")
+            html_data = call("GET", params(f"/reports/definitions/{made['id']}/run", format="html", **window),
+                             actor="analyst", binary=True)
+            expect(b"<table>" in html_data and name.encode() in html_data, "saved report HTML export")
+        elif kind == "activity":
+            result = call("GET", params(f"/reports/definitions/{made['id']}/run", format="json", **window), actor="analyst")
+            expect(result["columns"] == ["Категория", "Событий"] and
+                   any(row[0] == "Буфер обмена" and int(row[1]) >= 1 for row in result["rows"]),
+                   "saved activity report groups by category")
+        elif kind == "worktime":
+            result = call("GET", params(f"/reports/definitions/{made['id']}/run", format="json", **window), actor="analyst")
+            expect(result["columns"] == ["Пользователь", "Активность", "Простой"] and len(result["rows"]) >= 1 and
+                   any(row[1] != "0 мин" or row[2] != "0 мин" for row in result["rows"]),
+                   "saved worktime report summarizes observations")
+        else:
+            result = call("GET", params(f"/reports/definitions/{made['id']}/run", format="json", **window), actor="analyst")
+            expect(result["columns"] == ["Статус", "Инцидентов"] and
+                   any(row[0] == "Новый" and int(row[1]) >= 1 for row in result["rows"]),
+                   "saved incidents report groups by status")
+    listed = call("GET", "/reports/definitions", actor="analyst")
+    expect({row["id"] for row in listed} >= set(created), "saved report definitions are listed")
+    updated = call("PATCH", f"/reports/definitions/{created[0]}", actor="analyst", status=204,
+        data=dict(name="Synthetic scheduled report", description="Scheduled", kind="events",
+                  filters={"category": "clipboard"}, groupBy="", periodDays=7, scheduleKind="daily",
+                  scheduleTime="09:30", scheduleWeekday=1, recipients="a@example.test; b@example.test",
+                  integrationId=smtp["id"]))
+    scheduled = next(row for row in call("GET", "/reports/definitions", actor="analyst")
+                     if row["id"] == created[0])
+    expect(scheduled["name"] == "Synthetic scheduled report" and scheduled["recipients"] == "a@example.test, b@example.test" and
+           scheduled["nextRunAt"] and scheduled["scheduleTime"] == "09:30", "saved report schedule is stored")
+    call("PATCH", f"/reports/definitions/{created[0]}", actor="analyst", status=400,
+         data=dict(name="Bad schedule", kind="events", filters={}, groupBy="", periodDays=7,
+                   scheduleKind="daily", recipients="", integrationId=smtp["id"]))
+    call("POST", f"/reports/definitions/{uuid.uuid4()}/send", actor="analyst", status=404)
+    for report_id in created:
+        call("DELETE", f"/reports/definitions/{report_id}", actor="analyst", status=204)
+    call("DELETE", f"/reports/definitions/{created[0]}", actor="analyst", status=404)
+    call("DELETE", f"/integrations/{smtp['id']}", actor="admin", status=204)
+
+    notification_data = call("GET", "/notifications?limit=50", actor="analyst")
+    unread = [item for item in notification_data["items"] if not item["read"]]
+    expect(notification_data["unread"] >= 1 and any(item["kind"] == "incident" for item in unread),
+           "incident notifications are listed")
+    call("GET", "/notifications", actor="admin", status=403)
+    first = unread[0]
+    call("POST", f"/notifications/{first['id']}/read", actor="analyst", status=204)
+    after = call("GET", "/notifications?limit=50", actor="analyst")
+    expect(after["unread"] == notification_data["unread"] - 1 and
+           any(item["id"] == first["id"] and item["read"] for item in after["items"]),
+           "notification read state is recorded")
+    call("POST", f"/notifications/{uuid.uuid4()}/read", actor="analyst", status=404)
+    call("POST", "/notifications/read-all", actor="analyst", status=204)
+    expect(call("GET", "/notifications?limit=1", actor="analyst")["unread"] == 0, "all notifications marked read")
+
+    call("GET", "/retention-rules", actor="admin", status=200)
+    call("GET", "/retention-rules", actor="analyst", status=403)
+    for bad_rule in (dict(name="Bad", category="unknown", days=30),
+                     dict(name="Bad", category="clipboard", days=0),
+                     dict(name="Bad", category="clipboard", days=3651)):
+        call("POST", "/retention-rules", actor="admin", status=400, data=bad_rule)
+    rule = call("POST", "/retention-rules", actor="admin",
+                data=dict(name="Clipboard 30 days", category="clipboard", days=30, enabled=True))
+    upsert = call("POST", "/retention-rules", actor="admin",
+                  data=dict(name="Clipboard 45 days", category="clipboard", days=45, enabled=True))
+    expect(upsert["id"] == rule["id"], "retention rule upserts by category")
+    listed_rules = call("GET", "/retention-rules", actor="admin")
+    expect(any(row["id"] == rule["id"] and row["days"] == 45 and row["name"] == "Clipboard 45 days"
+               for row in listed_rules), "retention rule stores per-category period")
+    call("PATCH", f"/retention-rules/{rule['id']}", actor="admin", status=204,
+         data=dict(name="Clipboard 60 days", category="clipboard", days=60, enabled=False))
+    updated_rule = next(row for row in call("GET", "/retention-rules", actor="admin") if row["id"] == rule["id"])
+    expect(updated_rule["days"] == 60 and not updated_rule["enabled"], "retention rule update")
+    call("DELETE", f"/retention-rules/{rule['id']}", actor="admin", status=204)
+    expect(not any(row["id"] == rule["id"] for row in call("GET", "/retention-rules", actor="admin")),
+           "retention rule removal")
+
+
 def smoke(config):
     with tempfile.TemporaryDirectory(prefix="dlpsimple-api-test-") as directory:
         api = Api(config, directory)
@@ -1377,6 +1651,8 @@ def smoke(config):
         call("POST", hardware_endpoint, key=inventory_key, data=hardware, status=401)
         verify_ai_control(call, enrollment)
         verify_fleet_hierarchy(call, enrollment)
+        verify_rule_builder_and_incidents(call, enrollment)
+        verify_reports_notifications_and_retention(call)
         terminal_group = "Terminal Scope"
         call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["application"],
              group=terminal_group, applications=["synthetic.exe"], description="Synthetic terminal profiles"))

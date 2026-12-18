@@ -188,6 +188,7 @@ internal static class Reports
             "nextcloud-files-search" when item.Origin == "nextcloud-files-search" => ["operationId", "objectId", "actionId", "resultCount", "searchQuery"],
             "postfix-delivery" when item.Origin == "postfix-delivery" => ["operationId", "objectId", "protocol", "eventId", "recordId"],
             "windows-keyboard" when item.Origin == "windows" => ["application"],
+            "windows-clipboard" when item.Origin == "windows" => ["application"],
             "windows-screen" when item.Origin == "windows" => ["screenshotId", "sha256", "width", "height"],
             "managed-browser" when item.Origin == "browser" =>
                 ["pageUrl", "requestUrl", "requestStatus", "requestType", "requestMethod", "requestError"],
@@ -471,7 +472,7 @@ internal static class Reports
         "session" => "Сеансы Windows",
         "test-screenshot" => "Тестовые снимки",
         "usb" => "USB-накопители",
-        "keyboard" => "Ввод с клавиатуры",
+        "keyboard" => "Ввод с клавиатуры", "clipboard" => "Буфер обмена",
         "screen" => "Снимки экрана",
         _ => value,
     };

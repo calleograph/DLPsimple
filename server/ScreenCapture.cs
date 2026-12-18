@@ -95,6 +95,7 @@ internal static partial class ScreenCapture
             INSERT INTO screenshots(id,device_id,account,account_name,sha256,size,width,height,content_protected)
             VALUES($1,$2,$3,$9,$4,$5,$6,$7,$8)
             """, id, device, account, sha256, bytes.Length, width, height, secrets.Protect(bytes, $"screenshot:{id}"), accountName);
+        await ContentRules.Match(db, await ContentRules.Active(db), id, "screen", source, account, action, "observed", metadata);
         await Store.Execute(db, "UPDATE devices SET last_seen=now(),last_event_received_at=now() WHERE id=$1", device);
         await tx.CommitAsync(token);
         return Results.NoContent();
@@ -137,21 +138,22 @@ internal static partial class ScreenCapture
         await using var db = await store.Open(http.RequestAborted);
         await using var tx = await db.BeginTransactionAsync(http.RequestAborted);
         await using var command = Store.Command(db, """
-            SELECT s.size, EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=s.id)
+            SELECT s.size, EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=s.id),
+                   EXISTS(SELECT 1 FROM incidents i WHERE i.event_id=s.id AND i.status<>'resolved')
             FROM screenshots s JOIN events e ON e.id=s.id
             WHERE s.id=$1 AND e.device_id=$2 FOR UPDATE OF s
             """, id, deviceId);
         int size;
-        bool inCase;
+        bool inUse;
         await using (var row = await command.ExecuteReaderAsync(http.RequestAborted))
         {
             if (!await row.ReadAsync(http.RequestAborted))
                 throw new RequestError("Снимок экрана не найден.", 404);
             size = row.GetInt32(0);
-            inCase = row.GetBoolean(1);
+            inUse = row.GetBoolean(1) || row.GetBoolean(2);
         }
-        if (inCase)
-            throw new RequestError("Снимок привязан к расследованию. Сначала исключите событие из дела.", 409);
+        if (inUse)
+            throw new RequestError("Снимок привязан к расследованию или открытому инциденту. Сначала исключите событие из дела или закройте инцидент.", 409);
         await Store.Execute(db, "DELETE FROM events WHERE id=$1 AND device_id=$2", id, deviceId);
         await Store.Audit(db, Accounts.Actor(http), "delete_screenshot", $"{deviceId:D}:{id:D}");
         await tx.CommitAsync(http.RequestAborted);
@@ -173,7 +175,9 @@ internal static partial class ScreenCapture
         await using var tx = await db.BeginTransactionAsync(http.RequestAborted);
         var result = await Store.Json(db, """
             WITH candidates AS (
-              SELECT s.id,s.size,EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=s.id) AS in_case
+              SELECT s.id,s.size,
+                EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=s.id)
+                OR EXISTS(SELECT 1 FROM incidents i WHERE i.event_id=s.id AND i.status<>'resolved') AS in_use
               FROM screenshots s JOIN events e ON e.id=s.id
               WHERE e.device_id=$1 AND (
                 ($2::uuid[] IS NOT NULL AND s.id=ANY($2))
@@ -181,11 +185,11 @@ internal static partial class ScreenCapture
                 OR ($2::uuid[] IS NULL AND $3::timestamptz IS NULL))
               FOR UPDATE OF s
             ), removed AS (
-              DELETE FROM events e USING candidates c WHERE e.id=c.id AND NOT c.in_case RETURNING c.id
+              DELETE FROM events e USING candidates c WHERE e.id=c.id AND NOT c.in_use RETURNING c.id
             )
             SELECT jsonb_build_object('deleted',(SELECT count(*) FROM removed),
               'bytes',(SELECT coalesce(sum(c.size),0) FROM candidates c JOIN removed r ON r.id=c.id),
-              'kept',(SELECT count(*) FROM candidates WHERE in_case))::text
+              'kept',(SELECT count(*) FROM candidates WHERE in_use))::text
             """, deviceId, input.Ids, input.Before?.UtcDateTime);
         await Store.Audit(db, Accounts.Actor(http), "delete_device_screenshots",
             $"{deviceId:D}:{result.GetProperty("deleted").GetInt64()}:{result.GetProperty("bytes").GetInt64()}");

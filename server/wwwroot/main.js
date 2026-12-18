@@ -4,7 +4,9 @@ import { overview, events, policies, diagnostics, audits, users, settings, opera
 import { cases } from './cases.js';
 import { devices, releases, remoteInstalls, software } from './fleet.js';
 import { subjectSearch } from './subject-search.js';
-import { incidents, integrations, rules, sources } from './governance.js';
+import { incidents, integrations, retention, rules, sources } from './governance.js';
+import { reportsPage } from './reports.js';
+import { notifications } from './notifications.js';
 import { fileStores } from './file-stores.js';
 
 const routes = [
@@ -13,10 +15,13 @@ const routes = [
     ['events', 'Хронология', events, 'события мониторинг приложения браузеры'],
     ['cases', 'Расследования', cases, 'инциденты материалы отчёты'],
     ['summary', 'Центр отчётов', summary, 'сводка показатели динамика операторы группы'],
-    ['incidents', 'Инциденты', incidents, 'срабатывания правила безопасность'],
+    ['reports', 'Конструктор отчётов', reportsPage, 'отчеты шаблоны рассылка csv html активность время инциденты'],
+    ['incidents', 'Инциденты', incidents, 'срабатывания правила безопасность приоритет группа архив'],
+    ['notifications', 'Уведомления', notifications, 'оповещения алерты события устройства интеграции'],
   ]],
   ['Управление', [
     ['policies', 'Политики', policies, 'настройки сбора исключения'],
+    ['retention', 'Хранение данных', retention, 'ретеншн очистка сроки категории'],
     ['software', 'Приложения Windows', software, 'инвентаризация установленное ПО версии'],
     ['rules', 'Правила анализа', rules, 'события шаблоны контент условия'],
     ['sources', 'Источники аудита', sources, 'интеграции события корпоративные системы'],
@@ -34,9 +39,9 @@ const routes = [
   ]],
 ];
 
-const adminOnly = ['devices', 'policies', 'software', 'settings', 'releases', 'remote-install', 'diagnostics', 'operations', 'rules', 'sources', 'integrations'];
+const adminOnly = ['devices', 'policies', 'retention', 'software', 'settings', 'releases', 'remote-install', 'diagnostics', 'operations', 'rules', 'sources', 'integrations'];
 const ownerOnly = ['users', 'audit', 'file-stores'];
-const analystOnly = ['events', 'cases', 'incidents'];
+const analystOnly = ['events', 'cases', 'incidents', 'reports', 'notifications'];
 const canManage = (role) => role === 'admin' || role === 'owner';
 const canInvestigate = (role) => role === 'analyst' || role === 'owner';
 let session;
@@ -147,8 +152,10 @@ function searchNav() {
 }
 
 function shell(active) {
+  const notificationBadge = h('span', { class: 'nav-badge', hidden: true });
   const groups = nav().map(([group, entries]) => entries.length && h('div', { class: 'nav-group' }, h('p', {}, group),
-    entries.map(([key, name]) => h('a', { href: `#${key}`, class: 'nav-link', 'aria-current': key === active ? 'page' : null }, icon(key, 19), name))));
+    entries.map(([key, name]) => h('a', { href: `#${key}`, class: 'nav-link', 'aria-current': key === active ? 'page' : null },
+      icon(key, 19), name, key === 'notifications' ? notificationBadge : null))));
   const sidebar = h('aside', { class: 'sidebar', id: 'sidebar' }, h('a', { href: '#overview', class: 'brand-link', 'aria-label': 'DLPsimple. Обзор' }, brand()),
     h('nav', { 'aria-label': 'Разделы консоли' }, groups),
     h('div', { class: 'sidebar-account' },
@@ -178,6 +185,9 @@ function shell(active) {
     h('span', { class: 'toolbar-divider', 'aria-hidden': 'true' }), h('span', { class: 'toolbar-section' }, sectionName),
     h('div', { class: 'toolbar-tools' }, button('Поиск', { tone: 'quiet', symbol: 'search', onclick: searchNav }), themeControl()));
   root.replaceChildren(h('div', { class: 'layout' }, sidebar, h('div', { class: 'main-frame' }, toolbar, main)));
+  if (available('notifications')) void api('/notifications?limit=1').then(data => {
+    if (data?.unread > 0) { notificationBadge.textContent = String(data.unread); notificationBadge.hidden = false; }
+  }).catch(() => { /* Badge refresh must not block the open section. */ });
   return main;
 }
 

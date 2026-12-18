@@ -204,9 +204,15 @@ internal static class Integrations
         })) throw new RequestError("Локальные служебные адреса и link-local для интеграций запрещены.");
     }
 
-    internal static async Task Smtp(Uri uri, Details details, CancellationToken token,
-        string subject = "DLPsimple — проверка SMTP", string body = "Синтетическое проверочное сообщение.")
+    internal static Task Smtp(Uri uri, Details details, CancellationToken token,
+        string subject = "DLPsimple — проверка SMTP", string body = "Синтетическое проверочное сообщение.") =>
+        SmtpSend(uri, details, [details.Target], subject, body, token);
+
+    internal static async Task SmtpSend(Uri uri, Details details, IReadOnlyList<string> recipients,
+        string subject, string body, CancellationToken token, byte[]? attachment = null, string? attachmentName = null)
     {
+        if (recipients.Count is < 1 or > 20)
+            throw new RequestError("Укажите от 1 до 20 получателей письма.");
         using var client = new SmtpClient(uri.DnsSafeHost, uri.Port > 0 ? uri.Port : 587)
         {
             EnableSsl = true,
@@ -215,11 +221,18 @@ internal static class Integrations
         };
         if (details.Username.Length > 0)
             client.Credentials = new NetworkCredential(details.Username, details.Password);
-        using var mail = new MailMessage(new MailAddress(details.Scope), new MailAddress(details.Target))
+        using var mail = new MailMessage
         {
+            From = new MailAddress(details.Scope),
             Subject = subject,
-            Body = body
+            Body = body,
+            IsBodyHtml = body.TrimStart().StartsWith('<')
         };
+        foreach (var recipient in recipients)
+            mail.To.Add(new MailAddress(recipient));
+        if (attachment is not null)
+            mail.Attachments.Add(new Attachment(new MemoryStream(attachment, writable: false),
+                attachmentName ?? "report.csv", "text/csv"));
         await client.SendMailAsync(mail, token);
     }
 

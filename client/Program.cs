@@ -81,6 +81,7 @@ internal sealed class AgentContext : ApplicationContext
     private readonly CancellationTokenSource stop = new();
     private readonly SessionMonitor session;
     private readonly KeyboardMonitor keyboard;
+    private readonly ClipboardMonitor clipboard;
     private readonly EventCollector collector;
     private readonly InventoryDelivery<SoftwareInventory.Snapshot> softwareInventory;
     private readonly InventoryDelivery<HardwareInventory.Snapshot> hardwareInventory;
@@ -140,6 +141,7 @@ internal sealed class AgentContext : ApplicationContext
 
         session = new SessionMonitor((category, action, at, fields) => Record(category, "windows-session", action, fields, at));
         keyboard = new KeyboardMonitor((category, action, at, fields) => Record(category, "windows-keyboard", action, fields, at));
+        clipboard = new ClipboardMonitor((category, action, at, fields) => Record(category, "windows-clipboard", action, fields, at));
         aiMonitor = new AiMonitor((action, fields) => Record("ai", "windows-ai", action, fields), () =>
         {
             if (ActivePolicy is { } policy && CaptureAllowed && !policy.Allows("screen-continuous") &&
@@ -155,6 +157,7 @@ internal sealed class AgentContext : ApplicationContext
             session.Observe(ActivePolicy);
             keyboard.Observe(ActivePolicy);
             keyboard.FlushDue();
+            clipboard.Observe(ActivePolicy);
             aiMonitor.Observe(ActivePolicy);
             var foreground = session.ForegroundWindow;
             if (foreground != lastWindow)
@@ -321,6 +324,7 @@ internal sealed class AgentContext : ApplicationContext
                 sourceStatus["session"] = ActivePolicy?.Allows("session") == true ? session.SessionStatus : "disabled";
                 sourceStatus["focus"] = ActivePolicy?.Allows("application") == true ? session.FocusStatus : "disabled";
                 sourceStatus["keyboard"] = ActivePolicy?.Allows("keyboard") == true ? keyboard.Status : "disabled";
+                sourceStatus["clipboard"] = ActivePolicy?.Allows("clipboard") == true ? clipboard.Status : "disabled";
                 sourceStatus["ai"] = ActivePolicy?.Allows("ai") == true ? aiMonitor.Status : "disabled";
                 sourceStatus["screen"] = CaptureAllowed ?
                     (storage.CaptureCount > 0 ? "capture-pending" : screenStatus) : "disabled";
@@ -861,6 +865,7 @@ internal sealed class AgentContext : ApplicationContext
             syncTimer.Dispose();
             session.Dispose();
             keyboard.Dispose();
+            clipboard.Dispose();
             icon.ContextMenuStrip?.Dispose();
             icon.Dispose();
         }

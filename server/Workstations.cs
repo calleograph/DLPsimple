@@ -54,6 +54,7 @@ internal static class Workstations
             ), expected(kind,bucket,channel,categories) AS (VALUES
                 ('windows','session','session',ARRAY['session']),
                 ('windows','focus','focus',ARRAY['application']),
+                ('windows','clipboard','clipboard',ARRAY['clipboard']),
                 ('windows','windows-security','windows-security',ARRAY['process']),
                 ('windows','windows-session-audit','windows-session-audit',ARRAY['session']),
                 ('windows','windows-administration','windows-administration',ARRAY['administration']),
@@ -84,6 +85,7 @@ internal static class Workstations
                 SELECT device_id,CASE WHEN source_kind<>'windows' THEN source_kind
                   WHEN source='windows-session' AND category='session' THEN 'session'
                   WHEN source='windows-session' AND category='application' THEN 'focus'
+                  WHEN source='windows-clipboard' AND category='clipboard' THEN 'clipboard'
                   WHEN source='windows-security' AND category='session' THEN 'windows-session-audit'
                   WHEN source='windows-security' AND category='administration' THEN 'windows-administration'
                   WHEN source IN ('windows-security','windows-powershell','powershell-7','windows-print',

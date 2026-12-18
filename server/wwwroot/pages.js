@@ -10,7 +10,7 @@ export const commonCategories = {
   administration: 'Администрирование', diagnostic: 'Диагностика', browser: 'Браузер', directory: 'Каталог',
   corporate: 'Корпоративный источник', security: 'Безопасность', 'test-screenshot': 'Тестовый снимок',
   file: 'Файлы и передача', print: 'Печать Windows', usb: 'USB-накопители',
-  keyboard: 'Ввод с клавиатуры', screen: 'Снимки экрана', ai: 'Контроль ИИ',
+  keyboard: 'Ввод с клавиатуры', clipboard: 'Буфер обмена', screen: 'Снимки экрана', ai: 'Контроль ИИ',
 };
 const policyCategories = { ...commonCategories, screen: 'Периодические снимки экрана',
   'screen-events': 'Снимки при смене окна или вкладки', 'screen-continuous': 'Непрерывная запись экрана (1 кадр/с)',
@@ -20,7 +20,8 @@ const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журн�
   exchange: 'Exchange Server',
   keycloak: 'Keycloak',
   'document-gateway': 'Документный шлюз', 'windows-print': 'Журнал печати Windows',
-  'windows-keyboard': 'Ввод с клавиатуры Windows', 'windows-screen': 'Снимки экрана Windows',
+  'windows-keyboard': 'Ввод с клавиатуры Windows', 'windows-clipboard': 'Буфер обмена Windows',
+  'windows-screen': 'Снимки экрана Windows',
   'windows-file-audit': 'Доступ к файлам Windows', 'windows-usb-audit': 'USB-накопители Windows',
   'windows-ai': 'Контроль ИИ Windows',
   'nextcloud-talk': 'Сообщения Nextcloud Talk', 'nextcloud-files-search': 'Поиск Nextcloud Files',
@@ -770,7 +771,8 @@ const sourceLabels = {
   'windows-powershell': 'Windows PowerShell', 'powershell-7': 'PowerShell 7', 'windows-events': 'Прочие события Windows',
   browser: 'Браузер', directory: 'Каталог', security: 'Журнал безопасности', exchange: 'Exchange', keycloak: 'Keycloak Admin Events',
   'document-gateway': 'Документный шлюз S3', 'postfix-milter': 'Проверка вложений Postfix',
-  'windows-keyboard': 'Ввод с клавиатуры Windows', 'windows-screen': 'Снимки экрана Windows',
+  'windows-keyboard': 'Ввод с клавиатуры Windows', 'windows-clipboard': 'Буфер обмена Windows',
+  'windows-screen': 'Снимки экрана Windows',
   'windows-ai': 'Контроль ИИ Windows',
 };
 const sourceStates = {
@@ -784,6 +786,7 @@ const sourceStates = {
   'input-state-unavailable': 'Нет данных об активности', 'foreground-unavailable': 'Недоступно активное окно',
   'outside-application-policy': 'Активное приложение вне политики', 'event-upload-failed': 'Ошибка доставки событий',
   'audit-disabled': 'Нативный аудит отключён', 'details-enabled': 'Подробный аудит передаёт лишние поля',
+  'clipboard-unavailable': 'Буфер обмена недоступен',
   'source-unavailable': 'Нет доступа к API источника', 'unsupported-records': 'Есть записи вне утверждённой схемы',
   'no-matching-events': 'Источник не нашёл записей в области сбора', 'matching-events-observed': 'Есть записи штатного аудита',
   'input-desktop-unavailable': 'Недоступен интерактивный рабочий стол', 'batch-limit': 'Слишком большой период импорта',

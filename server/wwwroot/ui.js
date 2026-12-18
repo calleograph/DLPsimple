@@ -39,6 +39,9 @@ const icons = {
   calendar: 'M4 6h16v14H4z M4 10h16 M8 3v4 M16 3v4',
   chip: 'M7 7h10v10H7z M9 3v4 M15 3v4 M9 17v4 M15 17v4 M3 9h4 M3 15h4 M17 9h4 M17 15h4',
   history: 'M4 12a8 8 0 1 0 2.3-5.6 M4 4v4h4 M12 7v5l3 2',
+  reports: 'M4 4h16v16H4z M8 9h8 M8 13h8 M8 17h5',
+  notifications: 'M6 17h12l-1-2V10a5 5 0 0 0-10 0v5z M10 20h4 M12 3v2',
+  retention: 'M4 7h16v13H4z M4 7l2-3h12l2 3 M9 12h6',
 };
 
 export function icon(name, size = 20) {

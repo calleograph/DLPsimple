@@ -13,7 +13,7 @@ internal static partial class Devices
 {
     internal static readonly string[] Categories =
         ["session", "application", "process", "powershell", "administration", "diagnostic", "browser", "directory",
-         "corporate", "security", "test-screenshot", "usb", "print", "keyboard", "screen", "screen-events", "screen-continuous",
+         "corporate", "security", "test-screenshot", "usb", "print", "keyboard", "clipboard", "screen", "screen-events", "screen-continuous",
          DocumentGateway.Category, SoftwareInventory.Category, HardwareInventory.Category, AiInventory.Category];
     private static readonly HashSet<string> MetadataKeys = new(StringComparer.Ordinal)
     {
@@ -176,6 +176,12 @@ internal static partial class Devices
             """, id);
         if (linkedCases > 0)
             throw new RequestError($"Компьютер участвует в расследованиях: событий в делах — {linkedCases}. Сначала исключите связанные события из дел.", 409);
+        var linkedIncidents = await Store.Scalar<long>(db, """
+            SELECT count(DISTINCT i.id) FROM incidents i JOIN events e ON e.id=i.event_id
+            WHERE (e.device_id=$1 OR e.subject_device_id=$1) AND i.status<>'resolved'
+            """, id);
+        if (linkedIncidents > 0)
+            throw new RequestError($"Компьютер участвует в открытых инцидентах: {linkedIncidents}. Сначала закройте связанные инциденты.", 409);
         await Store.Execute(db, "UPDATE events SET subject_device_id=NULL,configured_account=NULL WHERE subject_device_id=$1", id);
         await Store.Execute(db, "DELETE FROM browser_bindings WHERE source_id=$1 OR device_id=$1", id);
         await Store.Execute(db, "DELETE FROM windows_deployment_keys WHERE device_id=$1", id);
@@ -554,7 +560,7 @@ internal static partial class Devices
             {
                 "windows" => category is "session" or "application" or "process" or "powershell" or
                     "administration" or "diagnostic" or "test-screenshot" or "file" or "usb" or "print"
-                    or "keyboard" or "screen" or "ai",
+                    or "keyboard" or "clipboard" or "screen" or "ai",
                 "wef" => category is "session" or "process" or "powershell" or "administration" or "directory" or "security",
                 "exchange" or "keycloak" => category == "corporate",
                 DocumentGateway.Source => false,
@@ -567,10 +573,12 @@ internal static partial class Devices
             }
             var keyboard = sourceKind == "windows" && category == "keyboard" &&
                 entry.Source == "windows-keyboard" && entry.Action == "keys-recorded";
+            var clipboard = sourceKind == "windows" && category == "clipboard" &&
+                entry.Source == "windows-clipboard" && entry.Action == "text-copied";
             var browser = sourceKind == "browser";
             var request = browser && entry.Source == "managed-browser" && entry.Action == "request-completed";
             var scriptAllowed = sourceKind == "windows" && category == "powershell";
-            var fields = ReadContext(entry.Context, contentFields, keyboard, browser, request, scriptAllowed);
+            var fields = ReadContext(entry.Context, contentFields, keyboard, clipboard, browser, request, scriptAllowed);
             var app = fields.GetValueOrDefault("application") ?? fields.GetValueOrDefault("processName");
             if (category is "application" or "process" && (app is null || (!allApps && !apps.Contains(app))))
             {
@@ -786,6 +794,15 @@ internal static partial class Devices
                 return false;
             return true;
         }
+        if (category == "clipboard" || action == "text-copied")
+        {
+            if ((category, source, action, result) != ("clipboard", "windows-clipboard", "text-copied", "observed") ||
+                !ValidSid(account) || session.Length > 96 || fields.GetValueOrDefault("application") is not { Length: > 0 and <= 100 } ||
+                fields.GetValueOrDefault("clipboardText") is not { Length: > 0 and <= 4096 } ||
+                fields.Keys.Any(key => key is not ("application" or "clipboardText")))
+                return false;
+            return true;
+        }
         if (category == "screen" || action == "screen-captured")
         {
             if ((category, source, action, result) != ("screen", "windows-screen", "screen-captured", "observed") ||
@@ -970,7 +987,7 @@ internal static partial class Devices
     }
 
     private static Dictionary<string, string> ReadContext(JsonElement context, HashSet<string> contentFields,
-        bool keyboard, bool browser, bool request, bool scriptAllowed)
+        bool keyboard, bool clipboard, bool browser, bool request, bool scriptAllowed)
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         if (context.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
@@ -996,6 +1013,14 @@ internal static partial class Devices
                     item.Value.GetString() is { Length: > 0 and <= 4096 } typed &&
                     !typed.Any(character => char.IsControl(character) && character is not ('\n' or '\r' or '\t')))
                     values[item.Name] = typed;
+                continue;
+            }
+            if (item.Name == "clipboardText")
+            {
+                if (clipboard && item.Value.ValueKind == JsonValueKind.String &&
+                    item.Value.GetString() is { Length: > 0 and <= 4096 } copied &&
+                    !copied.Any(character => char.IsControl(character) && character is not ('\n' or '\r' or '\t')))
+                    values[item.Name] = copied;
                 continue;
             }
             if (browser && item.Name is ("pageUrl" or "requestUrl"))
@@ -1087,6 +1112,14 @@ internal static partial class Devices
             .Where(item => item.Name is not ("pagePath" or "pageTitle" or "requestPath") &&
                 (includeKeyboard || item.Name != "keyboardText"))
             .ToDictionary(item => item.Name, item => item.Value, StringComparer.Ordinal));
+    }
+
+    internal static async Task<IReadOnlyList<AuditEvent>> RuleSample(NpgsqlConnection db, Secrets secrets,
+        DateTime start, DateTime end, int count)
+    {
+        var events = await ReadEvents(db, secrets,
+            "WHERE e.occurred_at BETWEEN $1 AND $2 ORDER BY e.occurred_at DESC LIMIT $3", start, end, count);
+        return events;
     }
 
     internal static (DateTime, DateTime) Period(DateTimeOffset? from, DateTimeOffset? to)
@@ -1223,6 +1256,7 @@ internal static partial class Devices
             (DocumentGateway.Source, "document-transferred") => "Документ принят хранилищем",
             (DocumentGateway.MailSource, "mail-attachment-checked") => "Проверка вложения Postfix",
             ("windows-keyboard", "keys-recorded") => WithApplication("Введён текст в приложении {0}", "Ввод с клавиатуры"),
+            ("windows-clipboard", "text-copied") => WithApplication("Скопирован текст в приложении {0}", "Скопирован текст в буфер обмена"),
             ("windows-screen", "screen-captured") => "Сделан снимок экрана",
             (_, "usb-disk-recognized") => "Обнаружен USB-накопитель",
             ("windows-file-audit", "file-read") => "Прочитан файл",
@@ -1245,6 +1279,7 @@ internal static partial class Devices
             (DocumentGateway.MailSource, "blocked") => "Передача вложения предотвращена",
             (DocumentGateway.MailSource, "unscannable") => "Вложение не прошло анализ",
             ("windows-keyboard", "observed") => "Ввод записан",
+            ("windows-clipboard", "observed") => "Текст скопирован",
             ("windows-screen", "observed") => "Снимок получен",
             ("windows-security" or "windows-event-forwarding" or "keycloak-admin", "success") => "Успех по аудиту",
             ("windows-security" or "keycloak-admin", "failure") => "Отказ по аудиту",
