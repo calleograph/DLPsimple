@@ -14,6 +14,7 @@ internal static partial class Devices
     internal static readonly string[] Categories =
         ["session", "application", "process", "powershell", "administration", "diagnostic", "browser", "directory",
          "corporate", "security", "test-screenshot", "usb", "print", "keyboard", "clipboard", "screen", "screen-events", "screen-continuous",
+         "network", "mail", "messenger",
          DocumentGateway.Category, SoftwareInventory.Category, HardwareInventory.Category, AiInventory.Category];
     private static readonly HashSet<string> MetadataKeys = new(StringComparer.Ordinal)
     {
@@ -27,7 +28,10 @@ internal static partial class Devices
         "printJobId", "printer", "pages", "commandName", "requestStatus", "screenshotId", "detector",
         "fileName", "fileSize", "mediaType", "shadowId", "shadowTruncated", "previousPath",
         "mountPoint", "volumeLabel", "fileSystem", "volumeSerial", "deviceClass", "deviceInstanceId",
-        "vidPid", "hardwareSerial", "totalBytes", "usbPolicyMode", "usbDecision"
+        "vidPid", "hardwareSerial", "totalBytes", "usbPolicyMode", "usbDecision",
+        "remoteAddress", "remotePort", "localPort", "networkService", "queryType",
+        "direction", "service", "sender", "recipients", "subject", "attachmentCount", "attachmentNames",
+        "formAction", "formMethod", "formFieldCount", "formFields"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -564,8 +568,9 @@ internal static partial class Devices
             {
                 "windows" => category is "session" or "application" or "process" or "powershell" or
                     "administration" or "diagnostic" or "test-screenshot" or "file" or "usb" or "print"
-                    or "keyboard" or "clipboard" or "screen" or "ai",
+                    or "keyboard" or "clipboard" or "screen" or "ai" or "network" or "mail",
                 "wef" => category is "session" or "process" or "powershell" or "administration" or "directory" or "security",
+                "browser" => category is "browser" or "messenger",
                 "exchange" or "keycloak" => category == "corporate",
                 DocumentGateway.Source => false,
                 _ => category == sourceKind
@@ -580,9 +585,11 @@ internal static partial class Devices
             var clipboard = sourceKind == "windows" && category == "clipboard" &&
                 entry.Source == "windows-clipboard" && entry.Action == "text-copied";
             var browser = sourceKind == "browser";
-            var request = browser && entry.Source == "managed-browser" && entry.Action == "request-completed";
+            var request = browser && category == "browser" && entry.Source == "managed-browser" &&
+                entry.Action == "request-completed";
             var scriptAllowed = sourceKind == "windows" && category == "powershell";
-            var fields = ReadContext(entry.Context, contentFields, keyboard, clipboard, browser, request, scriptAllowed);
+            var fields = ReadContext(entry.Context, contentFields, keyboard, clipboard, browser, request, scriptAllowed,
+                category, sourceKind ?? "");
             var app = fields.GetValueOrDefault("application") ?? fields.GetValueOrDefault("processName");
             if (category is "application" or "process" && (app is null || (!allApps && !apps.Contains(app))))
             {
@@ -610,14 +617,38 @@ internal static partial class Devices
                      title.GetString() == app.ToLowerInvariant() + "|" + caption)))
                 fields.Remove("windowTitle");
             var result = Store.Require(entry.Result, "Результат", 120, 0);
-            if (browser && (action is not ("page-opened" or "request-completed") ||
-                    (action == "page-opened" && fields.GetValueOrDefault("pageUrl") is not { Length: > 0 and <= 2048 }) ||
-                    (action == "request-completed" && (fields.GetValueOrDefault("requestUrl") is not { Length: > 0 and <= 2048 } ||
-                        fields.GetValueOrDefault("requestStatus") is not { Length: > 0 and <= 8 } status ||
-                        result != (status.Length == 3 && status[0] < '4' ? "success" : "failure")))))
+            if (browser)
+            {
+                if (category == "browser" && (action is "page-opened" or "request-completed"))
+                {
+                    if ((action == "page-opened" && fields.GetValueOrDefault("pageUrl") is not { Length: > 0 and <= 2048 }) ||
+                        (action == "request-completed" && (fields.GetValueOrDefault("requestUrl") is not { Length: > 0 and <= 2048 } ||
+                            fields.GetValueOrDefault("requestStatus") is not { Length: > 0 and <= 8 } status ||
+                            result != (status.Length == 3 && status[0] < '4' ? "success" : "failure"))))
+                    {
+                        discarded++;
+                        continue;
+                    }
+                }
+                if (!NetworkChannels.ValidateBrowser(category, source, action, result, fields, policy))
+                {
+                    discarded++;
+                    continue;
+                }
+            }
+            else if (category == "browser")
             {
                 discarded++;
                 continue;
+            }
+            if (sourceKind == "windows" && category is "network" or "mail")
+            {
+                if (sourceKind != "windows" || !NetworkChannels.ValidateWindows(category, source, action, result, account,
+                        session, fields, policy))
+                {
+                    discarded++;
+                    continue;
+                }
             }
             if (source is "windows-print" or "windows-print-spool" || category == "print" || action == "print-job-completed")
             {
@@ -1045,17 +1076,27 @@ internal static partial class Devices
     }
 
     private static Dictionary<string, string> ReadContext(JsonElement context, HashSet<string> contentFields,
-        bool keyboard, bool clipboard, bool browser, bool request, bool scriptAllowed)
+        bool keyboard, bool clipboard, bool browser, bool request, bool scriptAllowed, string category, string sourceKind)
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         if (context.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
             return values;
         if (context.ValueKind != JsonValueKind.Object || context.GetRawText().Length > 16384)
             throw new RequestError("Контекст должен быть небольшим объектом.");
+        var browserFields = category switch
+        {
+            "browser" => new HashSet<string>(StringComparer.Ordinal) { "pageUrl", "requestUrl", "requestStatus",
+                "requestType", "requestMethod", "requestError", "fileName", "fileSize", "mediaType",
+                "formAction", "formMethod", "formFieldCount", "formFields" },
+            "messenger" => new HashSet<string>(StringComparer.Ordinal) { "pageUrl", "service", "direction",
+                "messageText", "recipients", "attachmentCount", "attachmentNames" },
+            _ => new HashSet<string>(StringComparer.Ordinal)
+        };
+        var communication = category is "mail" or "messenger" &&
+            (sourceKind == "browser" || sourceKind == "windows");
         foreach (var item in context.EnumerateObject())
         {
-            if (browser && item.Name is not ("pageUrl" or "requestUrl" or "requestStatus" or "requestType" or
-                "requestMethod" or "requestError"))
+            if (browser && !browserFields.Contains(item.Name))
                 continue;
             if (item.Name == "scriptText")
             {
@@ -1081,7 +1122,7 @@ internal static partial class Devices
                     values[item.Name] = copied;
                 continue;
             }
-            if (browser && item.Name is ("pageUrl" or "requestUrl"))
+            if (browser && item.Name is ("pageUrl" or "requestUrl" or "formAction"))
             {
                 if (item.Value.ValueKind == JsonValueKind.String &&
                     item.Value.GetString() is { Length: > 0 and <= 2048 } address && !address.Any(char.IsControl) &&
@@ -1107,6 +1148,14 @@ internal static partial class Devices
             if (contentFields.Contains(item.Name) && item.Value.ValueKind == JsonValueKind.String)
             {
                 values[item.Name] = Store.Paragraph(item.Value.GetString(), "Разрешённое поле операции", 4096);
+                continue;
+            }
+            if (item.Name == "messageText")
+            {
+                if (communication && item.Value.ValueKind == JsonValueKind.String &&
+                    item.Value.GetString() is { Length: > 0 and <= 4096 } message &&
+                    !message.Any(character => char.IsControl(character) && character is not ('\n' or '\r' or '\t')))
+                    values[item.Name] = message;
                 continue;
             }
             if (!MetadataKeys.Contains(item.Name))
@@ -1315,6 +1364,13 @@ internal static partial class Devices
             (NextcloudActivity.Source, "file-deleted") => "Удаление файла в Nextcloud",
             (NextcloudActivity.Source, "file-restored") => "Восстановление файла в Nextcloud",
             ("managed-browser", "page-opened") => "Открыта страница браузера",
+            ("managed-browser", "file-downloaded") => "Файл скачан браузером",
+            ("managed-browser", "file-uploaded") => "Файл выбран для отправки в браузере",
+            ("managed-browser", "form-submitted") => "Отправлена веб-форма",
+            ("managed-browser", "messenger-message") => "Сообщение веб-мессенджера",
+            ("windows-network", "connection-opened") => "Установлено сетевое соединение",
+            ("windows-network", "dns-query") => "Выполнен DNS-запрос",
+            ("windows-mail", "mail-message") => "Письмо в почтовом клиенте",
             (DocumentGateway.Source, "document-submitted") => "Проверка документа перед отправкой",
             (DocumentGateway.Source, "document-transferred") => "Документ принят хранилищем",
             (DocumentGateway.MailSource, "mail-attachment-checked") => "Проверка вложения Postfix",
@@ -1366,7 +1422,7 @@ internal static partial class Devices
             ("windows-session" or "windows-ai", "observed") => "Наблюдалось",
             ("approved-receipt-winforms", "approved") => "Согласована",
             (NextcloudActivity.Source, "success") => "Зарегистрировано Nextcloud",
-            ("managed-browser", "observed") => "Наблюдалось",
+            ("managed-browser" or "windows-network" or "windows-mail", "observed") => "Наблюдалось",
             _ => Result
         };
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

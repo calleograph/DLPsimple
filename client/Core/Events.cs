@@ -17,9 +17,17 @@ public sealed record ClientPolicy(
     string[]? KeyboardExcludedApplications = null, bool FileShadowCopyEnabled = false,
     int ShadowMaxBytes = 1048576, bool PrintShadowEnabled = false, bool UsbControlEnabled = false,
     string UsbControlMode = "monitor", string[]? UsbAllowedDevices = null, string[]? UsbAllowedClasses = null,
-    string[]? UsbExceptedUsers = null, UsbMediaRule[]? UsbMediaRules = null)
+    string[]? UsbExceptedUsers = null, UsbMediaRule[]? UsbMediaRules = null,
+    string[]? NetworkExcludedApplications = null, string[]? NetworkExcludedDomains = null,
+    int NetworkMaxEventsPerMinute = 300, string[]? WebCommunicationHosts = null)
 {
     public int EffectiveShadowMaxBytes => Math.Clamp(ShadowMaxBytes, 1024, 8388608);
+    public int EffectiveNetworkMaxEvents => Math.Clamp(NetworkMaxEventsPerMinute, 30, 600);
+    public bool NetworkExcludesApplication(string? application) =>
+        application is not null && NetworkExcludedApplications?.Any(item =>
+            string.Equals(item, application, StringComparison.OrdinalIgnoreCase)) == true;
+    public bool NetworkExcludesDomain(string? host) =>
+        host is not null && NetworkClassifier.IsExcludedDomain(NetworkExcludedDomains, host);
 
     public bool Allows(string category) =>
         Enabled && Categories?.Contains(category, StringComparer.Ordinal) == true;

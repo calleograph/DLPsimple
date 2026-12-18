@@ -11,6 +11,7 @@ export const commonCategories = {
   corporate: 'Корпоративный источник', security: 'Безопасность', 'test-screenshot': 'Тестовый снимок',
   file: 'Файлы и передача', print: 'Печать Windows', usb: 'USB-накопители',
   keyboard: 'Ввод с клавиатуры', clipboard: 'Буфер обмена', screen: 'Снимки экрана', ai: 'Контроль ИИ',
+  network: 'Сеть', mail: 'Почта', messenger: 'Мессенджеры',
 };
 const policyCategories = { ...commonCategories, screen: 'Периодические снимки экрана',
   'screen-events': 'Снимки при смене окна или вкладки', 'screen-continuous': 'Непрерывная запись экрана (1 кадр/с)',
@@ -25,7 +26,8 @@ const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журн�
   'windows-file-audit': 'Доступ к файлам Windows', 'windows-file-ops': 'Файловые операции Windows',
   'windows-usb-audit': 'USB-накопители Windows', 'windows-usb-device': 'Съёмные носители Windows',
   'windows-print-spool': 'Спулер печати Windows', 'windows-usb-control': 'Управление USB и ВНИ',
-  'windows-ai': 'Контроль ИИ Windows',
+  'windows-ai': 'Контроль ИИ Windows', 'windows-network': 'Сетевые соединения и DNS Windows',
+  'windows-mail': 'Почта Windows', 'managed-browser': 'Управляемый браузер',
   'nextcloud-talk': 'Сообщения Nextcloud Talk', 'nextcloud-files-search': 'Поиск Nextcloud Files',
   'postfix-delivery': 'Доставка почты Postfix', 'postfix-milter': 'Проверка вложений Postfix',
   security: 'Система безопасности' };
@@ -781,6 +783,8 @@ const sourceLabels = {
   'windows-keyboard': 'Ввод с клавиатуры Windows', 'windows-clipboard': 'Буфер обмена Windows',
   'windows-screen': 'Снимки экрана Windows',
   'windows-ai': 'Контроль ИИ Windows',
+  'windows-network': 'Сетевые соединения и DNS Windows', 'windows-mail': 'Почта Windows',
+  'managed-browser': 'Управляемый браузер',
 };
 const sourceStates = {
   disabled: 'Выключено у источника', ready: 'Доступен по последней проверке', 'access-denied': 'Нет доступа к журналу',
@@ -797,6 +801,8 @@ const sourceStates = {
   'watch-unavailable': 'Наблюдение за каталогом недоступно', 'file-ops-throttled': 'Часть файловых операций пропущена',
   'print-spool-access-denied': 'Нет доступа к спулеру печати', 'print-spool-unavailable': 'Спулер печати недоступен',
   'usb-monitor-unavailable': 'Мониторинг съёмных носителей недоступен',
+  'network-unavailable': 'Сетевой монитор недоступен', 'network-throttled': 'Превышен лимит событий сети',
+  'mail-store-unavailable': 'Хранилище почтового клиента недоступно',
   monitor: 'Мониторинг без ограничений', blocking: 'Блокировка устройств', readonly: 'Только чтение',
   'not-registered': 'Служба не зарегистрирована', 'registration-rejected': 'Регистрация службы отклонена',
   'waiting-for-policy': 'Ожидание политики', 'service-unavailable': 'Служба управления USB недоступна',
@@ -888,6 +894,18 @@ export async function policies(main, { refresh }) {
     field('Исключения USB по пользователю или группе', 'usbExceptedUsers', { type: 'textarea', rows: 2,
       value: list(current.usbExceptedUsers).join('\n'),
       hint: 'SID или ДОМЕН\\пользователь; для групп указывайте SID.' }),
+    field('Исключения сети по приложениям', 'networkExcludedApplications', { type: 'textarea', rows: 2,
+      value: list(current.networkExcludedApplications).join('\n'),
+      hint: 'По одному имени процесса на строку, например chrome.exe. Соединения и DNS-запросы этих приложений не собираются.' }),
+    field('Исключения сети по доменам', 'networkExcludedDomains', { type: 'textarea', rows: 2,
+      value: list(current.networkExcludedDomains).join('\n'),
+      hint: 'По одному домену или суффиксу на строку. DNS-запросы к этим именам и поддоменам не собираются.' }),
+    field('Лимит событий сети в минуту', 'networkMaxEventsPerMinute', { type: 'number', required: true, min: 30,
+      max: 600, value: current.networkMaxEventsPerMinute ?? 300,
+      hint: 'От 30 до 600. При превышении лишние сетевые события отбрасываются, статус модуля показывает ограничение.' }),
+    field('Узлы веб-коммуникаций', 'webCommunicationHosts', { type: 'textarea', rows: 2,
+      value: list(current.webCommunicationHosts).join('\n'),
+      hint: 'По одному домену на строку. На этих узлах управляемое расширение браузера передаёт исходящие сообщения мессенджеров и имена вложений; без списка контент веб-мессенджеров не извлекается.' }),
     field('Интервал периодических снимков, сек', 'screenIntervalSeconds', { type: 'number', required: true, min: 30, max: 3600,
       value: current.screenIntervalSeconds ?? 300, hint: 'Для категории «Периодические снимки экрана»: от 30 до 3600 секунд.' }),
     field('Пауза между снимками при смене окна, сек', 'screenEventDelaySeconds', { type: 'number', required: true, min: 5, max: 3600,
@@ -938,6 +956,10 @@ export async function policies(main, { refresh }) {
         usbAllowedDevices: data.get('usbAllowedDevices').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         usbAllowedClasses: data.get('usbAllowedClasses').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         usbExceptedUsers: data.get('usbExceptedUsers').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        networkExcludedApplications: data.get('networkExcludedApplications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        networkExcludedDomains: data.get('networkExcludedDomains').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        networkMaxEventsPerMinute: Number(data.get('networkMaxEventsPerMinute')),
+        webCommunicationHosts: data.get('webCommunicationHosts').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         aiControl: { clients: data.get('aiClients').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
           detectSecrets: data.has('aiDetectSecrets'), captureOnFocus: data.has('aiCaptureOnFocus') },
         applications: data.get('applications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean), contact: data.get('contact'), description: data.get('description') } });
@@ -971,6 +993,10 @@ export async function policies(main, { refresh }) {
     edit.elements.usbAllowedDevices.value = list(preset.usbAllowedDevices).join('\n');
     edit.elements.usbAllowedClasses.value = list(preset.usbAllowedClasses).join('\n');
     edit.elements.usbExceptedUsers.value = list(preset.usbExceptedUsers).join('\n');
+    edit.elements.networkExcludedApplications.value = list(preset.networkExcludedApplications).join('\n');
+    edit.elements.networkExcludedDomains.value = list(preset.networkExcludedDomains).join('\n');
+    edit.elements.networkMaxEventsPerMinute.value = preset.networkMaxEventsPerMinute ?? 300;
+    edit.elements.webCommunicationHosts.value = list(preset.webCommunicationHosts).join('\n');
     edit.elements.aiClients.value = list(preset.aiClients).join('\n') || defaultAiClients.join('\n');
     edit.querySelector('input[name="aiDetectSecrets"]').checked = preset.aiDetectSecrets === true;
     edit.querySelector('input[name="aiCaptureOnFocus"]').checked = preset.aiCaptureOnFocus === true;

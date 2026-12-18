@@ -163,6 +163,47 @@ Require(UsbPolicy.Decide(usbMedia, "external-disk", "USBSTOR\\DISK\\OTHER", "", 
     UsbPolicy.Status(usbMedia with { UsbControlEnabled = false }) == "monitor" &&
     UsbPolicy.Status(usbMedia with { Categories = ["file"] }) == "disabled",
     "USB media overrides and module status");
+var networkPolicy = new ClientPolicy(8, true, ["network", "mail", "messenger"], [], null, null,
+    NetworkExcludedApplications: ["chrome.exe"], NetworkExcludedDomains: ["ignored.example"],
+    NetworkMaxEventsPerMinute: 120, WebCommunicationHosts: ["chat.example.test"]);
+Require(networkPolicy.EffectiveNetworkMaxEvents == 120 &&
+        networkPolicy.NetworkExcludesApplication("Chrome.EXE") && networkPolicy.NetworkExcludesApplication("chrome.exe") &&
+        !networkPolicy.NetworkExcludesApplication("curl.exe") &&
+        networkPolicy.NetworkExcludesDomain("sub.ignored.example") && !networkPolicy.NetworkExcludesDomain("ignored.example.org"),
+    "network policy bounds and exclusions");
+var networkJson = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":9,"enabled":true,"categories":["network","mail"],"applications":[],"contact":null,"description":null,"networkExcludedApplications":["chrome.exe"],"networkExcludedDomains":["ignored.example"],"networkMaxEventsPerMinute":10,"webCommunicationHosts":["chat.example.test"]}""", options);
+Require(networkJson is { NetworkMaxEventsPerMinute: 10, WebCommunicationHosts: ["chat.example.test"] } &&
+        networkJson.EffectiveNetworkMaxEvents == 30 &&
+        networkJson.NetworkExcludedApplications?.SequenceEqual(["chrome.exe"]) == true &&
+        networkJson.NetworkExcludedDomains?.SequenceEqual(["ignored.example"]) == true,
+    "server network policy fields deserialize and the event limit is clamped");
+var oldNetwork = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":2,"enabled":true,"categories":["network"],"applications":[],"contact":null,"description":null}""", options);
+Require(oldNetwork is { NetworkMaxEventsPerMinute: 300 } && oldNetwork.EffectiveNetworkMaxEvents == 300 &&
+        oldNetwork.NetworkExcludedApplications is null && oldNetwork.WebCommunicationHosts is null,
+    "older server policy uses safe network defaults");
+Require(NetworkClassifier.Service(443, "chrome.exe") == "https" && NetworkClassifier.Service(80, "curl.exe") == "http" &&
+        NetworkClassifier.Service(143, "thunderbird.exe") == "imap" && NetworkClassifier.Service(25, "mail.exe") == "smtp" &&
+        NetworkClassifier.Service(21, "ftp.exe") == "ftp" && NetworkClassifier.Service(53, "svchost.exe") == "dns" &&
+        NetworkClassifier.Service(1194, "openvpn.exe") == "vpn" && NetworkClassifier.Service(6881, "qbittorrent.exe") == "p2p" &&
+        NetworkClassifier.Service(4444, "unknown.exe") == "other",
+    "network service classification uses port and p2p application names");
+Require(NetworkClassifier.MaskDnsType(1) == "A" && NetworkClassifier.MaskDnsType(28) == "AAAA" &&
+        NetworkClassifier.MaskDnsType(65) == "HTTPS" && NetworkClassifier.MaskDnsType(999) == "OTHER",
+    "DNS event type codes map to bounded labels");
+Require(NetworkClassifier.IsExcludedDomain(["ignored.example"], "a.ignored.example") &&
+        NetworkClassifier.HostMatches(["chat.example.test"], "room.chat.example.test") &&
+        !NetworkClassifier.HostMatches(["chat.example.test"], "evilchat.example.test"),
+    "domain exclusion and web communication host matching require a label boundary");
+var mail = MailMbox.Parse("From sender@example.test Mon Jan 1 00:00:00 2026\nFrom: Sender <sender@example.test>\nTo: user1@example.test\nSubject: =?UTF-8?B?0J/RgNC+0LLQtdGA0LrQsA==?=\nContent-Type: multipart/mixed; boundary=\"b\"\n\n--b\nContent-Type: text/plain; charset=utf-8\nContent-Transfer-Encoding: quoted-printable\n\n=D0=A2=D0=B5=D0=BB=D0=BE =D0=BF=D0=B8=D1=81=D1=8C=D0=BC=D0=B0\n--b\nContent-Type: application/pdf; name=\"report.pdf\"\nContent-Disposition: attachment; filename=\"report.pdf\"\n\nJVBERg==\n--b--\n", "C:\\Users\\user1\\AppData\\Roaming\\Thunderbird\\Profiles\\test\\ImapMail\\box\\INBOX");
+Require(mail.Direction == "incoming" && mail.Protocol == "imap" && mail.Sender == "Sender <sender@example.test>" &&
+        mail.Recipients == "user1@example.test" && mail.Subject == "Проверка" &&
+        mail.Body == "Тело письма" && mail.AttachmentCount == 1 && mail.AttachmentNames == "report.pdf",
+    "mbox message parsing extracts headers, decoded body and attachment metadata");
+var sent = MailMbox.Parse("From sender@example.test Mon Jan 1 00:00:00 2026\nFrom: sender@example.test\nTo: boss@example.test\nSubject: Draft\nContent-Type: text/html\n\n<html><body>Draft <b>body</b></body></html>", "C:\\Temp\\Thunderbird\\Profiles\\test\\Mail\\Local Folders\\Drafts");
+Require(sent.Direction == "draft" && sent.Protocol == "local-store" && sent.Body.Contains("Draft body") &&
+        sent.AttachmentCount == 0, "draft mail strips HTML tags and uses local-store protocol");
 var screenDefaults = new ClientPolicy(1, true, ["screen"], [], null, null);
 Require(screenDefaults.ScreenIntervalSeconds == 300 && screenDefaults.ScreenEventDelaySeconds == 60 &&
         screenDefaults.ScreenJpegQuality == 55 && screenDefaults.ScreenMaxSide == 1280,

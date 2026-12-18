@@ -118,7 +118,16 @@ internal static class ContentRules
             "action", "equals", "usb-device-blocked", []),
         new("usb-file-copied", "Запись файла на внешний носитель",
             "Реагирует на появление файлов на подключённом внешнем носителе.", "usb", "medium", "all",
-            "action", "equals", "usb-file-copied", [])
+            "action", "equals", "usb-file-copied", []),
+        new("mail-with-attachment", "Письмо с вложением",
+            "Реагирует на письмо почтового клиента с одним или несколькими вложениями.", "mail", "medium", "all",
+            "attachmentCount", "regex", @"^[1-9][0-9]*$", []),
+        new("messenger-keyword", "Конфиденциальный текст в мессенджере",
+            "Ищет ключевые слова в исходящих сообщениях веб-мессенджеров.", "messenger", "medium", "all",
+            "messageText", "dictionary", "конфиденциально\nсекретно\nкоммерческая тайна", []),
+        new("network-vpn", "Соединение с VPN или P2P",
+            "Создаёт инцидент при сетевом соединении приложения с сервисом VPN или P2P-сети.", "network", "high", "all",
+            "networkService", "regex", @"^(vpn|p2p)$", [])
     ];
 
     private static IResult PresetsRoute() => Results.Ok(Presets);

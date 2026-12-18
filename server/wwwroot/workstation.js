@@ -35,10 +35,13 @@ const categoryLabels = {
   session: 'Сеансы', file: 'Файлы и передача', print: 'Печать', usb: 'USB-накопители', security: 'Безопасность',
   powershell: 'PowerShell', administration: 'Администрирование', diagnostic: 'Диагностика',
   'test-screenshot': 'Тестовый снимок', directory: 'Каталог', corporate: 'Корпоративный источник', ai: 'Контроль ИИ',
+  network: 'Сеть', mail: 'Почта', messenger: 'Мессенджеры',
 };
-const categoryOrder = ['ai', 'keyboard', 'clipboard', 'screen', 'browser', 'application', 'session', 'file', 'print', 'usb',
+const categoryOrder = ['ai', 'network', 'mail', 'messenger', 'keyboard', 'clipboard', 'screen', 'browser', 'application', 'session',
+  'file', 'print', 'usb',
   'security', 'powershell', 'administration', 'diagnostic', 'test-screenshot', 'directory', 'corporate'];
 const categoryIcons = {
+  network: 'browser', mail: 'document', messenger: 'operations',
   keyboard: 'keyboard', clipboard: 'document', screen: 'image', browser: 'browser', application: 'monitor', session: 'history',
   file: 'document', print: 'operations', usb: 'chip', security: 'lock', powershell: 'rules',
   administration: 'settings', diagnostic: 'diagnostics', ai: 'lock',
@@ -59,7 +62,8 @@ const sourceLabels = {
   'windows-usb-device': 'Съёмные носители Windows', 'windows-usb-control': 'Управление USB и ВНИ',
   'print-spool': 'Спулер печати Windows',
   'windows-screen': 'Снимки экрана Windows',
-  'windows-ai': 'Контроль ИИ Windows',
+  'windows-ai': 'Контроль ИИ Windows', 'windows-network': 'Сетевые соединения и DNS Windows',
+  'windows-mail': 'Почта Windows', 'managed-browser': 'Управляемый браузер',
 };
 const statusLabels = {
   disabled: 'Выключено у источника', ready: 'Доступен', 'access-denied': 'Нет доступа к журналу',
@@ -79,6 +83,7 @@ const statusLabels = {
   'watch-unavailable': 'Наблюдение недоступно', 'file-ops-throttled': 'Часть операций пропущена',
   'print-spool-access-denied': 'Нет доступа к спулеру печати', 'print-spool-unavailable': 'Спулер печати недоступен',
   'usb-monitor-unavailable': 'Мониторинг носителей недоступен',
+  'network-throttled': 'Превышен лимит событий сети', 'mail-store-unavailable': 'Хранилище почтового клиента недоступно',
   monitor: 'Мониторинг', blocking: 'Блокировка', readonly: 'Только чтение',
   'not-registered': 'Служба не зарегистрирована', 'registration-rejected': 'Регистрация отклонена',
   'waiting-for-policy': 'Ожидание политики', 'service-unavailable': 'Служба недоступна', stopped: 'Остановлена',
@@ -161,6 +166,11 @@ function eventContextRows(event, limit = 7) {
     requestMethod: 'Метод', requestStatus: 'Код', requestType: 'Тип ресурса', requestError: 'Ошибка запроса',
     detector: 'Формат секрета', scriptBlockId: 'Блок сценария', messageNumber: 'Часть', messageTotal: 'Всего частей',
     recordId: 'Запись журнала', eventId: 'Код события',
+    protocol: 'Протокол', remoteAddress: 'Удалённый адрес', remotePort: 'Удалённый порт', localPort: 'Локальный порт',
+    networkService: 'Служба', queryType: 'Тип DNS-запроса', direction: 'Направление', service: 'Сервис',
+    sender: 'Отправитель', recipients: 'Получатели', subject: 'Тема', attachmentCount: 'Вложений',
+    attachmentNames: 'Имена вложений', formAction: 'Адрес отправки формы', formMethod: 'Метод формы',
+    formFieldCount: 'Полей формы', formFields: 'Типы полей формы', messageText: 'Текст сообщения',
   };
   return Object.entries(context).filter(([key, value]) => !hidden.has(key) && value !== '' && value !== null
     && value !== undefined).slice(0, limit).map(([key, value]) => {

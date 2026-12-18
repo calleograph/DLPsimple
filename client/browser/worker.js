@@ -6,6 +6,9 @@ let epoch = 0;
 let checkedAt = -Infinity;
 let policyVersion;
 let active = false;
+let browserActive = false;
+let messengerActive = false;
+let webCommunicationHosts = [];
 let captureTabs = false;
 let captureQuality = 60;
 let running = false;
@@ -65,27 +68,43 @@ async function checkPolicy(generation) {
   if (!config || settings?.endpoint !== config.endpoint || settings.token !== config.token) {
     settings = config;
     active = false;
+    browserActive = false;
+    messengerActive = false;
+    webCommunicationHosts = [];
     policyVersion = undefined;
     clearEvents();
   }
   if (!settings) {
     checkedAt = Date.now();
     captureTabs = false;
+    browserActive = false;
+    messengerActive = false;
+    webCommunicationHosts = [];
     await publishState('Не настроено', false);
     return;
   }
   const policy = await request(settings, 'policy');
   if (generation !== epoch) return;
   if (!Number.isSafeInteger(policy?.version) || !Array.isArray(policy.categories)) throw new Error('Invalid policy');
-  const enabled = policy.enabled === true && policy.categories.includes('browser');
+  const enabled = policy.enabled === true &&
+    (policy.categories.includes('browser') || policy.categories.includes('messenger'));
+  const nextBrowser = policy.enabled === true && policy.categories.includes('browser');
+  const nextMessenger = policy.enabled === true && policy.categories.includes('messenger');
+  const hosts = Array.isArray(policy.webCommunicationHosts)
+    ? policy.webCommunicationHosts.filter(item => typeof item === 'string' && item.length <= 260)
+      .map(item => item.trim().replace(/^\*\./u, '').replace(/\.$/u, '').toLowerCase()).filter(Boolean) : [];
   captureTabs = policy.enabled === true && policy.categories.includes('screen-events');
   captureQuality = Number.isInteger(policy.screenJpegQuality) && policy.screenJpegQuality >= 40 && policy.screenJpegQuality <= 85
     ? policy.screenJpegQuality : 60;
-  if (!enabled || policyVersion !== policy.version || enabled !== active) {
+  if (!enabled || policyVersion !== policy.version || enabled !== active || nextBrowser !== browserActive ||
+      nextMessenger !== messengerActive || JSON.stringify(hosts) !== JSON.stringify(webCommunicationHosts)) {
     settings = config;
     clearEvents();
   }
   active = enabled;
+  browserActive = nextBrowser;
+  messengerActive = nextMessenger;
+  webCommunicationHosts = hosts;
   policyVersion = policy.version;
   checkedAt = Date.now();
   await publishState(active ? 'Аудит браузера включён' : 'Сбор отключён политикой', active);
@@ -112,6 +131,9 @@ async function drain() {
       if (generation !== epoch) continue;
       // An unavailable policy disables capture and clears the memory queue.
       active = false;
+      browserActive = false;
+      messengerActive = false;
+      webCommunicationHosts = [];
       captureTabs = false;
       checkedAt = Date.now();
       clearEvents();
@@ -213,6 +235,119 @@ function recordRequest(details, failed = false) {
     }
   });
   sync();
+}
+
+function cleanText(value, maximum, multiline = false) {
+  if (typeof value !== 'string') return '';
+  const cleaned = [...value].filter(character => {
+    const code = character.codePointAt(0);
+    if (code < 32) return multiline && ['\n', '\r', '\t'].includes(character);
+    return code !== 127;
+  }).join('').trim();
+  return cleaned.slice(0, maximum);
+}
+
+function httpUrl(value) {
+  if (typeof value !== 'string' || value.length > 2048) return undefined;
+  try {
+    const parsed = new URL(value);
+    return ['http:', 'https:'].includes(parsed.protocol) ? parsed : undefined;
+  } catch { return undefined; }
+}
+
+function hostMatches(host) {
+  const target = host.replace(/\.$/u, '').toLowerCase();
+  return webCommunicationHosts.some(entry => {
+    const suffix = entry.replace(/^\*\./u, '').replace(/\.$/u, '').toLowerCase();
+    return suffix.length > 0 && (target === suffix || target.endsWith('.' + suffix));
+  });
+}
+
+function enqueueEvent(action, category, context, result = 'observed') {
+  if (scheduled.length >= 100) scheduled.shift();
+  scheduled.push({
+    id: crypto.randomUUID(), occurredAt: new Date().toISOString(), category,
+    source: 'managed-browser', account: null, session: null, action, result, context
+  });
+  sync();
+}
+
+async function recordDownload(id) {
+  const config = collectionSettings();
+  if (!config || !browserActive || !api.downloads?.search) return;
+  let item;
+  try { [item] = await api.downloads.search({ id }); }
+  catch { return; }
+  if (!item || item.state !== 'complete') return;
+  const url = item.finalUrl || item.url;
+  const parsed = httpUrl(url);
+  if (!parsed) return;
+  if (parsed.origin === config.endpoint && parsed.pathname.startsWith('/api/v1/device/')) return;
+  const fileName = cleanText(String(item.filename ?? '').split(/[\\/]/u).pop(), 200);
+  if (!fileName) return;
+  const context = { requestUrl: url, fileName };
+  const fileSize = Number.isFinite(item.totalBytes) && item.totalBytes > 0
+    ? item.totalBytes : Number.isFinite(item.fileSize) && item.fileSize > 0 ? item.fileSize : 0;
+  if (fileSize > 0) context.fileSize = String(Math.min(Math.floor(fileSize), 1e15));
+  if (typeof item.mime === 'string' && /^[A-Za-z0-9][A-Za-z0-9.+-]*\/[A-Za-z0-9][A-Za-z0-9.+-]*$/u.test(item.mime))
+    context.mediaType = item.mime.slice(0, 128);
+  enqueueEvent('file-downloaded', 'browser', context);
+}
+
+function handleContent(payload) {
+  const config = collectionSettings();
+  if (!config || !payload || typeof payload !== 'object') return;
+  const page = httpUrl(payload.pageUrl);
+  if (!page || (page.origin === config.endpoint && page.pathname.startsWith('/api/v1/device/'))) return;
+  if (payload.kind === 'file-uploaded' && browserActive) {
+    const fileName = cleanText(payload.fileName, 200);
+    if (!fileName) return;
+    const context = { pageUrl: payload.pageUrl, fileName };
+    if (/^[0-9]{1,16}$/u.test(String(payload.fileSize ?? ''))) context.fileSize = String(payload.fileSize);
+    if (typeof payload.mediaType === 'string' && /^[A-Za-z0-9][A-Za-z0-9.+-]*\/[A-Za-z0-9][A-Za-z0-9.+-]*$/u.test(payload.mediaType))
+      context.mediaType = payload.mediaType.slice(0, 128);
+    enqueueEvent('file-uploaded', 'browser', context);
+  } else if (payload.kind === 'form-submitted' && browserActive) {
+    const action = httpUrl(payload.formAction);
+    if (!action) return;
+    const count = Number(payload.formFieldCount);
+    if (!Number.isInteger(count) || count < 0 || count > 500) return;
+    const context = {
+      pageUrl: payload.pageUrl, formAction: action.href,
+      formMethod: payload.formMethod === 'POST' ? 'POST' : 'GET', formFieldCount: String(count)
+    };
+    if (typeof payload.formFields === 'string' && /^[a-z,]{1,300}$/u.test(payload.formFields))
+      context.formFields = payload.formFields;
+    enqueueEvent('form-submitted', 'browser', context);
+  } else if (payload.kind === 'messenger-message' && messengerActive) {
+    const host = page.hostname.toLowerCase();
+    if (!hostMatches(host)) return;
+    const messageText = cleanText(payload.text, 4000, true);
+    if (!messageText) return;
+    const context = { pageUrl: payload.pageUrl, service: host, direction: 'outgoing', messageText };
+    const attachments = Number(payload.attachmentCount);
+    if (Number.isInteger(attachments) && attachments > 0 && attachments <= 100) {
+      context.attachmentCount = String(attachments);
+      const names = cleanText(payload.attachmentNames, 1000);
+      if (names) context.attachmentNames = names;
+    }
+    enqueueEvent('messenger-message', 'messenger', context);
+  }
+}
+
+if (api.downloads?.onChanged) {
+  api.downloads.onChanged.addListener(delta => {
+    if (delta?.state?.current === 'complete') void recordDownload(delta.id);
+  });
+}
+if (api.runtime.onMessage?.addListener) {
+  api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (message?.type === 'dlp-config') {
+      sendResponse({ browser: browserActive, messenger: messengerActive, hosts: webCommunicationHosts });
+      return;
+    }
+    if (message?.type === 'dlp-content') handleContent(message.payload);
+  });
 }
 
 api.webNavigation.onCommitted.addListener(details => {

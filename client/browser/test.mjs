@@ -3,8 +3,10 @@ import { readFileSync } from 'node:fs';
 
 const manifest = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url)));
 assert.ok(manifest.permissions.includes('webRequest'));
+assert.ok(manifest.permissions.includes('downloads'));
 assert.deepEqual(manifest.host_permissions, ['<all_urls>']);
 assert.ok(!manifest.permissions.includes('tabs'));
+assert.deepEqual(manifest.content_scripts[0].js, ['content.js']);
 
 const hooks = new Map();
 const calls = [];
@@ -17,6 +19,7 @@ const event = name => ({ addListener: (handler, filter) => hooks.set(name, { han
 const emit = (name, ...args) => hooks.get(name).handler(...args);
 const completed = (options = {}) => emit('completed', { url: 'https://portal.example.test/synthetic-path?token=synthetic-query',
   type: 'main_frame', method: 'GET', statusCode: 200, ...options });
+let downloadItem = null;
 const navigate = (url, tabId = 1) => emit('navigate', { url, tabId, frameId: 0, documentLifecycle: 'active' });
 const callsTo = operation => calls.filter(({ op }) => op === operation);
 const delivered = () => callsTo('events').filter(call => !call.aborted).flatMap(call => call.body.events);
@@ -27,7 +30,8 @@ async function until(condition) {
 }
 
 globalThis.chrome = {
-  runtime: { getManifest: () => manifest, onStartup: event('startup'), onInstalled: event('install') },
+  runtime: { getManifest: () => manifest, onStartup: event('startup'), onInstalled: event('install'), onMessage: event('message') },
+  downloads: { onChanged: event('download'), search: async () => [downloadItem] },
   storage: { managed: { get: async () => values }, session: { set: async value => statuses.push(value) },
     onChanged: event('changed') },
   alarms: { onAlarm: event('alarm'), create: async () => {} },
@@ -159,4 +163,38 @@ values = { serverUrl: 'https://dlp-third.example.test', deviceToken: 'c'.repeat(
 holdScreenshot = undefined;
 emit('changed', { serverUrl: {}, deviceToken: {} }, 'managed');
 await until(() => calls.filter(call => call.screenshot).at(-1).aborted === true);
-console.log('managed browser full request and page history with bounded sync passed');
+const heartbeatBefore = callsTo('heartbeat').length;
+policy = { enabled: true, categories: ['browser', 'messenger'], webCommunicationHosts: ['chat.example.test'], version: 6 };
+emit('alarm', { name: 'DLPsimple' });
+await until(() => callsTo('heartbeat').length === heartbeatBefore + 1);
+let channelConfig;
+emit('message', { type: 'dlp-config' }, {}, response => { channelConfig = response; });
+assert.deepEqual(channelConfig, { browser: true, messenger: true, hosts: ['chat.example.test'] });
+const contentBase = delivered().length;
+downloadItem = { id: 5, state: 'complete', finalUrl: 'https://files.example.test/report.pdf', filename: 'C:\\Users\\user1\\Downloads\\report.pdf',
+  totalBytes: 1024, mime: 'application/pdf' };
+emit('download', { id: 5, state: { current: 'complete' } });
+await until(() => delivered().length === contentBase + 1);
+emit('message', { type: 'dlp-content', payload: { kind: 'form-submitted', pageUrl: 'https://portal.example.test/form',
+  formAction: 'https://portal.example.test/submit', formMethod: 'POST', formFieldCount: '2', formFields: 'email,text' } }, {}, () => {});
+emit('message', { type: 'dlp-content', payload: { kind: 'file-uploaded', pageUrl: 'https://portal.example.test/upload',
+  fileName: 'report.pdf', fileSize: '1024', mediaType: 'application/pdf' } }, {}, () => {});
+emit('message', { type: 'dlp-content', payload: { kind: 'messenger-message', pageUrl: 'https://chat.example.test/room',
+  service: 'chat.example.test', direction: 'outgoing', text: 'Синтетическое сообщение', attachmentCount: 1,
+  attachmentNames: 'doc.txt' } }, {}, () => {});
+emit('message', { type: 'dlp-content', payload: { kind: 'messenger-message', pageUrl: 'https://other.example.test/room',
+  service: 'other.example.test', direction: 'outgoing', text: 'Не должно попасть' } }, {}, () => {});
+await until(() => delivered().length >= contentBase + 4);
+await new Promise(resolve => setTimeout(resolve, 30));
+const contentEvents = delivered().slice(contentBase);
+assert.deepEqual(contentEvents.map(({ action, category, context }) => [action, category, context]), [
+  ['file-downloaded', 'browser', { requestUrl: 'https://files.example.test/report.pdf', fileName: 'report.pdf',
+    fileSize: '1024', mediaType: 'application/pdf' }],
+  ['form-submitted', 'browser', { pageUrl: 'https://portal.example.test/form',
+    formAction: 'https://portal.example.test/submit', formMethod: 'POST', formFieldCount: '2', formFields: 'email,text' }],
+  ['file-uploaded', 'browser', { pageUrl: 'https://portal.example.test/upload', fileName: 'report.pdf',
+    fileSize: '1024', mediaType: 'application/pdf' }],
+  ['messenger-message', 'messenger', { pageUrl: 'https://chat.example.test/room', service: 'chat.example.test',
+    direction: 'outgoing', messageText: 'Синтетическое сообщение', attachmentCount: '1', attachmentNames: 'doc.txt' }]
+]);
+console.log('managed browser request history, downloads, uploads, forms and web messenger capture passed');

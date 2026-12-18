@@ -541,6 +541,7 @@ internal static class SavedReports
         "security" => "Безопасность", "test-screenshot" => "Тестовый снимок", "file" => "Файлы и передача",
         "print" => "Печать", "usb" => "USB-накопители", "keyboard" => "Ввод с клавиатуры",
         "clipboard" => "Буфер обмена", "screen" => "Снимки экрана", "ai" => "Контроль ИИ",
+        "network" => "Сеть", "mail" => "Почта", "messenger" => "Мессенджеры",
         _ => value
     };
 

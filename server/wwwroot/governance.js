@@ -16,7 +16,7 @@ const supportedFields = {
   eventId: 'Идентификатор события источника', logonType: 'Тип входа', targetAccount: 'Целевая учётная запись',
   status: 'Статус', reason: 'Причина', ruleId: 'Идентификатор правила', protocol: 'Протокол',
   sha256: 'Контрольная сумма SHA-256', policyVersion: 'Версия политики', sourceState: 'Состояние источника',
-  messageText: 'Текст корпоративного сообщения', searchQuery: 'Поисковый запрос корпоративного источника',
+  messageText: 'Текст сообщения (корпоративный источник, почта, мессенджер)', searchQuery: 'Поисковый запрос корпоративного источника',
   commandText: 'Текст команды корпоративного источника',
   documentText: 'Извлечённый текст документа', documentMedia: 'Тип документа', documentBytes: 'Размер документа в байтах',
   keyboardText: 'Введённый текст', clipboardText: 'Текст из буфера обмена',
@@ -24,6 +24,12 @@ const supportedFields = {
   screenshotId: 'Идентификатор снимка экрана',
   pageUrl: 'Адрес страницы', requestUrl: 'Адрес запроса', requestStatus: 'Код или состояние запроса',
   requestType: 'Тип ресурса', requestMethod: 'Метод запроса', requestError: 'Ошибка запроса',
+  subject: 'Тема письма', sender: 'Отправитель', recipients: 'Получатели', attachmentCount: 'Число вложений',
+  attachmentNames: 'Имена вложений', remoteAddress: 'Удалённый IP-адрес', remotePort: 'Удалённый порт',
+  networkService: 'Служба (http, https, smtp, imap, vpn, p2p…)', queryType: 'Тип DNS-запроса',
+  fileName: 'Имя файла', fileSize: 'Размер файла, байт', mediaType: 'Тип файла', direction: 'Направление',
+  service: 'Сервис или узел', formAction: 'Адрес отправки формы', formMethod: 'Метод формы',
+  formFieldCount: 'Число полей формы', formFields: 'Типы полей формы',
 };
 const modes = { equals: 'Точное совпадение', contains: 'Содержит', regex: 'Регулярное выражение', dictionary: 'Словарь',
   detector: 'Встроенный детектор (ru-inn, ru-snils, bank-card, email, password-like)' };

@@ -60,6 +60,8 @@ internal static class Workstations
                 ('windows','usb-device','usb-device',ARRAY['usb']),
                 ('windows','usb-control','usb-control',ARRAY['usb']),
                 ('windows','clipboard','clipboard',ARRAY['clipboard']),
+                ('windows','network','network',ARRAY['network']),
+                ('windows','mail','mail',ARRAY['mail']),
                 ('windows','windows-security','windows-security',ARRAY['process']),
                 ('windows','windows-session-audit','windows-session-audit',ARRAY['session']),
                 ('windows','windows-administration','windows-administration',ARRAY['administration']),
@@ -69,7 +71,7 @@ internal static class Workstations
                 ('windows','windows-usb-audit','windows-usb-audit',ARRAY['usb']),
                 ('windows','windows-print','windows-print',ARRAY['print']),
                 ('windows','windows-ai','ai',ARRAY['ai']),
-                ('browser','browser','browser',ARRAY['browser']),
+                ('browser','browser','browser',ARRAY['browser','messenger']),
                 ('corporate','corporate','corporate',ARRAY['corporate']),
                 ('keycloak','keycloak','keycloak-admin',ARRAY['corporate']),
                 ('document-gateway','document-gateway','document-gateway',ARRAY['file']),
@@ -96,6 +98,8 @@ internal static class Workstations
                   WHEN source='windows-usb-device' AND category='usb' THEN 'usb-device'
                   WHEN source='windows-usb-control' AND category='usb' THEN 'usb-control'
                   WHEN source='windows-clipboard' AND category='clipboard' THEN 'clipboard'
+                  WHEN source='windows-network' AND category='network' THEN 'network'
+                  WHEN source='windows-mail' AND category='mail' THEN 'mail'
                   WHEN source='windows-security' AND category='session' THEN 'windows-session-audit'
                   WHEN source='windows-security' AND category='administration' THEN 'windows-administration'
                   WHEN source IN ('windows-security','windows-powershell','powershell-7','windows-print',

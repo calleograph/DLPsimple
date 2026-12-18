@@ -92,6 +92,8 @@ internal sealed class AgentContext : ApplicationContext
     private readonly RemovableMediaMonitor usbMonitor;
     private readonly System.Windows.Forms.Timer spoolTimer;
     private readonly EventCollector collector;
+    private readonly NetworkMonitor networkMonitor;
+    private readonly MailMonitor mailMonitor;
     private readonly InventoryDelivery<SoftwareInventory.Snapshot> softwareInventory;
     private readonly InventoryDelivery<HardwareInventory.Snapshot> hardwareInventory;
     private readonly InventoryDelivery<AiInventory.Snapshot> aiInventory;
@@ -137,6 +139,10 @@ internal sealed class AgentContext : ApplicationContext
         configuredOrigin = registeredClient?.Origin;
         cachedPolicy = storage.ReadState<CachedPolicy>("policy");
         collector = new EventCollector(storage, account);
+        networkMonitor = new NetworkMonitor(storage, account,
+            (action, at, fields) => Record("network", "windows-network", action, fields, at));
+        mailMonitor = new MailMonitor(storage,
+            (action, at, fields) => Record("mail", "windows-mail", action, fields, at));
         softwareInventory = SoftwareInventory.CreateDelivery(storage);
         hardwareInventory = HardwareInventory.CreateDelivery(storage);
         aiInventory = AiInventory.CreateDelivery(storage);
@@ -176,6 +182,8 @@ internal sealed class AgentContext : ApplicationContext
             fileMonitor.Observe(ActivePolicy);
             usbMonitor.Observe(DeviceControlStatusReader.ReadFresh() is null ? ActivePolicy : null);
             aiMonitor.Observe(ActivePolicy);
+            networkMonitor.Observe(ActivePolicy);
+            mailMonitor.Observe(ActivePolicy);
             var foreground = session.ForegroundWindow;
             if (foreground != lastWindow)
             {
@@ -374,6 +382,8 @@ internal sealed class AgentContext : ApplicationContext
                 sourceStatus["usb-control"] = ActivePolicy?.Allows("usb") == true
                     ? usbControl?.Status ?? "service-unavailable" : "disabled";
                 sourceStatus["ai"] = ActivePolicy?.Allows("ai") == true ? aiMonitor.Status : "disabled";
+                sourceStatus["network"] = ActivePolicy?.Allows("network") == true ? networkMonitor.Status : "disabled";
+                sourceStatus["mail"] = ActivePolicy?.Allows("mail") == true ? mailMonitor.Status : "disabled";
                 sourceStatus["screen"] = CaptureAllowed ?
                     (storage.CaptureCount > 0 ? "capture-pending" : screenStatus) : "disabled";
                 var reportedGap = sourceStatus["session"] == "sampling-gap" || sourceStatus["focus"] == "sampling-gap"

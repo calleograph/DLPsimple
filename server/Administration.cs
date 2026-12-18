@@ -30,6 +30,10 @@ internal static class Administration
                            'usbAllowedDevices',usb_allowed_devices,
                            'usbAllowedClasses',usb_allowed_classes,
                            'usbExceptedUsers',usb_excepted_users,
+                           'networkExcludedApplications',network_excluded_applications,
+                           'networkExcludedDomains',network_excluded_domains,
+                           'networkMaxEventsPerMinute',network_max_events_per_minute,
+                           'webCommunicationHosts',web_communication_hosts,
                            'usbMediaRules',(SELECT coalesce(jsonb_agg(jsonb_build_object(
                                'serial',volume_serial,'hardwareSerial',hardware_serial,'mode',access_mode)),'[]')
                                FROM external_media WHERE access_mode<>'default'),
@@ -301,16 +305,17 @@ internal static class Administration
         new("basic-audit", "Базовый аудит", "Сеансы, приложения, процессы, PowerShell и административные события.",
             true, ["session", "application", "process", "powershell", "administration", "security",
                 "software-inventory", "hardware-inventory"], ["*"], ["*"], [], 300, 60, 55, 1280, [], false, false,
-            false, false, 1048576, false, "monitor", [], [], []),
-        new("dlp-standard", "DLP-контроль", "Расширенный контроль каналов: файлы, USB, печать, буфер, клавиатура, экран и браузер.",
+            false, false, 1048576, false, "monitor", [], [], [], [], [], 300, []),
+        new("dlp-standard", "DLP-контроль", "Расширенный контроль каналов: файлы, USB, печать, сеть, почта, мессенджеры, буфер, клавиатура, экран и браузер.",
             true, ["session", "application", "process", "powershell", "administration", "security", "browser",
+                "network", "mail", "messenger",
                 "file", "usb", "keyboard", "clipboard", "screen", "screen-events", "software-inventory",
                 "hardware-inventory"], ["*"], ["*"], [], 300, 60, 55, 1280, [], false, false,
-            true, false, 1048576, true, "monitor", [], [], []),
+            true, false, 1048576, true, "monitor", [], [], [], [], [], 300, []),
         new("ai-control", "Контроль ИИ-клиентов", "Фокус ИИ-клиентов, проверка буфера на секреты и снимки экрана при переходе.",
             true, ["session", "application", "process", "ai", "screen", "screen-events"], ["*"], ["*"], [],
             300, 60, 55, 1280, ["chatgpt.exe", "claude.exe", "cursor.exe", "windsurf.exe", "codex.exe", "opencode.exe"],
-            true, true, false, false, 1048576, false, "monitor", [], [], [])
+            true, true, false, false, 1048576, false, "monitor", [], [], [], [], [], 300, [])
     ];
 
     private static IResult PresetsRoute() => Results.Ok(Presets);
@@ -345,7 +350,7 @@ internal static class Administration
 
     internal static PolicyInput ValidatePolicy(PolicyInput input)
     {
-        if (input.Categories is not { Length: <= 20 } || input.Applications is not { Length: <= 100 } ||
+        if (input.Categories is not { Length: <= 30 } || input.Applications is not { Length: <= 100 } ||
             (input.ContentFields?.Length ?? 0) > Devices.OptionalContent.Length)
             throw new RequestError("Список источников или приложений превышает допустимый размер.");
         var categories = input.Categories.Select(c => Store.EnumValue(c, "Категория", Devices.Categories))
@@ -443,13 +448,54 @@ internal static class Administration
         var usbAllowedDevices = NormalizeUsbDevices(input.UsbAllowedDevices);
         var usbAllowedClasses = NormalizeUsbClasses(input.UsbAllowedClasses);
         var usbExceptedUsers = NormalizeUsbUsers(input.UsbExceptedUsers);
+        var networkExcludedApplications = NormalizeNetworkApplications(input.NetworkExcludedApplications);
+        var networkExcludedDomains = NormalizeHosts(input.NetworkExcludedDomains, "домены исключения сети");
+        var webCommunicationHosts = NormalizeHosts(input.WebCommunicationHosts, "узлы веб-коммуникаций");
+        var networkMaxEventsPerMinute = input.NetworkMaxEventsPerMinute ?? 300;
+        if (networkMaxEventsPerMinute is < 30 or > 600)
+            throw new RequestError("Лимит событий сети в минуту должен быть от 30 до 600.");
         return new PolicyInput(input.Enabled, categories, apps,
             Store.Require(input.Contact, "Связь с администратором", 240, 0),
             Store.Require(input.Description, "Описание", 360), group, contentFields, windowTitles,
             scopes.Select(scope => scope.Id + "|" + scope.Root).ToArray(), printers,
             screenInterval, screenEventDelay, screenQuality, screenMaxSide, aiControl,
             keyboardApplications, keyboardExcluded, fileShadow, printShadow, shadowMax,
-            usbEnabled, usbMode, usbAllowedDevices, usbAllowedClasses, usbExceptedUsers);
+            usbEnabled, usbMode, usbAllowedDevices, usbAllowedClasses, usbExceptedUsers,
+            networkExcludedApplications, networkExcludedDomains, networkMaxEventsPerMinute, webCommunicationHosts);
+    }
+
+    private static string[] NormalizeNetworkApplications(string[]? input)
+    {
+        if (input is { Length: > 100 })
+            throw new RequestError("Список исключений сети превышает 100 приложений.");
+        var result = new List<string>();
+        foreach (var raw in input ?? [])
+        {
+            var value = Store.Require(raw, "Приложение в исключениях сети", 100).Trim().ToLowerInvariant();
+            if (!Regex.IsMatch(value, @"\A[a-z0-9][a-z0-9 ._-]{0,95}\.exe\z"))
+                throw new RequestError("Укажите имя процесса в исключениях сети в формате chrome.exe.");
+            if (!result.Contains(value, StringComparer.OrdinalIgnoreCase))
+                result.Add(value);
+        }
+        return result.ToArray();
+    }
+
+    private static string[] NormalizeHosts(string[]? input, string label)
+    {
+        if (input is { Length: > 100 })
+            throw new RequestError($"Список «{label}» превышает 100 записей.");
+        var result = new List<string>();
+        foreach (var raw in input ?? [])
+        {
+            var value = Store.Require(raw, label, 260).Trim().TrimEnd('.').ToLowerInvariant();
+            if (value.StartsWith("*.", StringComparison.Ordinal))
+                value = value[2..];
+            if (!NetworkChannels.ValidHost(value))
+                throw new RequestError($"Недопустимое имя узла в списке «{label}».");
+            if (!result.Contains(value, StringComparer.Ordinal))
+                result.Add(value);
+        }
+        return result.ToArray();
     }
 
     private static string[] NormalizeUsbDevices(string[]? input)
@@ -527,9 +573,10 @@ internal static class Administration
                 window_titles,windows_file_scopes,printers,screen_interval_seconds,screen_event_delay_seconds,
                 screen_jpeg_quality,screen_max_side,ai_control,keyboard_applications,keyboard_excluded_applications,
                 file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
-                usb_control_enabled,usb_control_mode,usb_allowed_devices,usb_allowed_classes,usb_excepted_users)
+                usb_control_enabled,usb_control_mode,usb_allowed_devices,usb_allowed_classes,usb_excepted_users,
+                network_excluded_applications,network_excluded_domains,network_max_events_per_minute,web_communication_hosts)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21,
-                $22,$23,$24,$25,$26) RETURNING version
+                $22,$23,$24,$25,$26,$27,$28,$29,$30) RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
             input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers,
             input.ScreenIntervalSeconds ?? 300, input.ScreenEventDelaySeconds ?? 60,
@@ -537,7 +584,9 @@ internal static class Administration
             input.KeyboardApplications ?? ["*"], input.KeyboardExcludedApplications ?? [],
             input.FileShadowCopyEnabled ?? false, input.PrintShadowEnabled ?? false, input.ShadowMaxBytes ?? 1048576,
             input.UsbControlEnabled ?? false, input.UsbControlMode ?? "monitor",
-            input.UsbAllowedDevices ?? [], input.UsbAllowedClasses ?? [], input.UsbExceptedUsers ?? []);
+            input.UsbAllowedDevices ?? [], input.UsbAllowedClasses ?? [], input.UsbExceptedUsers ?? [],
+            input.NetworkExcludedApplications ?? [], input.NetworkExcludedDomains ?? [],
+            input.NetworkMaxEventsPerMinute ?? 300, input.WebCommunicationHosts ?? []);
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -554,11 +603,13 @@ internal static class Administration
                 window_titles,windows_file_scopes,printers,screen_interval_seconds,screen_event_delay_seconds,
                 screen_jpeg_quality,screen_max_side,ai_control,keyboard_applications,keyboard_excluded_applications,
                 file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
-                usb_control_enabled,usb_control_mode,usb_allowed_devices,usb_allowed_classes,usb_excepted_users)
+                usb_control_enabled,usb_control_mode,usb_allowed_devices,usb_allowed_classes,usb_excepted_users,
+                network_excluded_applications,network_excluded_domains,network_max_events_per_minute,web_communication_hosts)
             SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers,
                 screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side,ai_control,
                 keyboard_applications,keyboard_excluded_applications,file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
-                usb_control_enabled,usb_control_mode,usb_allowed_devices,usb_allowed_classes,usb_excepted_users
+                usb_control_enabled,usb_control_mode,usb_allowed_devices,usb_allowed_classes,usb_excepted_users,
+                network_excluded_applications,network_excluded_domains,network_max_events_per_minute,web_communication_hosts
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -747,14 +798,18 @@ internal static class Administration
         string[]? KeyboardExcludedApplications = null, bool? FileShadowCopyEnabled = null,
         bool? PrintShadowEnabled = null, int? ShadowMaxBytes = null, bool? UsbControlEnabled = null,
         string? UsbControlMode = null, string[]? UsbAllowedDevices = null, string[]? UsbAllowedClasses = null,
-        string[]? UsbExceptedUsers = null);
+        string[]? UsbExceptedUsers = null, string[]? NetworkExcludedApplications = null,
+        string[]? NetworkExcludedDomains = null, int? NetworkMaxEventsPerMinute = null,
+        string[]? WebCommunicationHosts = null);
     internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
     internal sealed record PolicyPreset(string Key, string Name, string Description, bool Enabled, string[] Categories,
         string[] Applications, string[] KeyboardApplications, string[] KeyboardExcludedApplications,
         int ScreenIntervalSeconds, int ScreenEventDelaySeconds, int ScreenJpegQuality, int ScreenMaxSide,
         string[] AiClients, bool AiDetectSecrets, bool AiCaptureOnFocus, bool FileShadowCopyEnabled,
         bool PrintShadowEnabled, int ShadowMaxBytes, bool UsbControlEnabled, string UsbControlMode,
-        string[] UsbAllowedDevices, string[] UsbAllowedClasses, string[] UsbExceptedUsers);
+        string[] UsbAllowedDevices, string[] UsbAllowedClasses, string[] UsbExceptedUsers,
+        string[] NetworkExcludedApplications, string[] NetworkExcludedDomains, int NetworkMaxEventsPerMinute,
+        string[] WebCommunicationHosts);
     internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
         DateTimeOffset ReleasedAt, string Notes, string CompatibleServer,
         string? MsiName = null, string? MsiSha256 = null, long? MsiSize = null,

@@ -554,7 +554,7 @@ def verify_usb_control(call, item):
            "USB rule presets are available")
     token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
     device = call("POST", "/enroll", data={"token": token, "hostname": "usb-control-test",
-                  "os": "Windows test", "version": "0.20.3"})
+                  "os": "Windows test", "version": "0.21.0"})
     key = device["deviceToken"]
     sid = "S-1-5-21-1-2-3-3001"
     base_ctx = {"deviceClass": "flash", "deviceInstanceId": r"USBSTOR\DISK&VEN_TEST\SERIAL123",
@@ -620,7 +620,7 @@ def verify_usb_control(call, item):
     expect(any(rule["serial"] == "1A2B3C4D" and rule["mode"] == "readonly"
                for rule in delivered.get("usbMediaRules", [])), "device policy carries VNI access overrides")
     call("POST", "/device/heartbeat", key=key, status=204,
-         data={"version": "0.20.3", "policyVersion": policy["version"], "queueDepth": 0, "error": "",
+         data={"version": "0.21.0", "policyVersion": policy["version"], "queueDepth": 0, "error": "",
                "sourceStatus": {"usb-control": "blocking", "usb-device": "disabled"}})
     now = dt.datetime.now(dt.timezone.utc)
     window = {"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": (now + dt.timedelta(minutes=1)).isoformat()}
@@ -718,6 +718,148 @@ def verify_observations(call, device_id, key, item, now):
     expect(not other["observations"] and all(row["count"] == 0 for row in other["sources"]),
            "account selection cannot inherit another account's records or intervals")
 
+
+
+def verify_network_channels(call, item, now):
+    group = "network-channels"
+    base = dict(enabled=True, categories=["network", "mail", "browser", "messenger"], applications=["*"],
+                description="Synthetic network, mail and web channels", group=group, contact="")
+    for override in ({"networkExcludedApplications": ["chrome"]},
+                     {"networkExcludedDomains": ["bad domain"]},
+                     {"networkMaxEventsPerMinute": 10},
+                     {"webCommunicationHosts": ["-bad.example"]}):
+        call("POST", "/policies", actor="owner", status=400, data=dict(base, **override))
+    policy = call("POST", "/policies", actor="owner", data=dict(base,
+        networkExcludedApplications=["excluded.exe"], networkExcludedDomains=["*.Ignored.Example"],
+        networkMaxEventsPerMinute=120, webCommunicationHosts=["chat.example.test"]))
+    expect(policy["networkExcludedApplications"] == ["excluded.exe"] and
+           policy["networkExcludedDomains"] == ["ignored.example"] and
+           policy["webCommunicationHosts"] == ["chat.example.test"] and
+           policy["networkMaxEventsPerMinute"] == 120,
+           "network policy fields are normalized and saved")
+    presets = call("GET", "/policies/presets", actor="owner")
+    dlp = next(row for row in presets if row["key"] == "dlp-standard")
+    basic = next(row for row in presets if row["key"] == "basic-audit")
+    expect("network" in dlp["categories"] and "mail" in dlp["categories"] and "messenger" in dlp["categories"] and
+           dlp["networkMaxEventsPerMinute"] == 300 and dlp["webCommunicationHosts"] == [] and
+           basic["networkMaxEventsPerMinute"] == 300, "policy presets carry network channel defaults")
+    rules = call("GET", "/rules/presets", actor="owner")
+    expect(any(row["key"] == "mail-with-attachment" and row["category"] == "mail" for row in rules) and
+           any(row["key"] == "messenger-keyword" and row["category"] == "messenger" for row in rules) and
+           any(row["key"] == "network-vpn" and row["category"] == "network" for row in rules),
+           "network, mail and messenger rule presets are available")
+
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
+    device = call("POST", "/enroll", data={"token": token, "hostname": "network-test",
+                  "os": "Windows test", "version": "0.21.0"})
+    key = device["deviceToken"]
+    sid = "S-1-5-21-1-2-3-4001"
+    mail_rule = call("POST", "/rules", actor="owner", data=dict(label="Mail body detection", category="mail",
+        field="messageText", mode="contains", pattern="Тело письма", severity="medium", effect="detect"))
+    vpn_rule = call("POST", "/rules", actor="owner", data=dict(label="VPN connection", category="network",
+        field="networkService", mode="equals", pattern="vpn", severity="high", effect="detect"))
+    base_event = dict(item, occurredAt=now.isoformat(), account=sid, session="2", result="observed")
+    connection = dict(base_event, id=str(uuid.uuid4()), category="network", source="windows-network",
+                      action="connection-opened", context={"protocol": "tcp", "application": "chrome.exe",
+                      "processId": "1234", "remoteAddress": "203.0.113.10", "remotePort": "443",
+                      "localPort": "50000", "networkService": "https"})
+    vpn = dict(connection, id=str(uuid.uuid4()), context={"protocol": "udp", "application": "openvpn.exe",
+               "processId": "4321", "remoteAddress": "198.51.100.20", "remotePort": "1194",
+               "localPort": "51000", "networkService": "vpn"})
+    dns = dict(base_event, id=str(uuid.uuid4()), category="network", source="windows-network",
+               action="dns-query", context={"domain": "Example.COM", "queryType": "A"})
+    mail = dict(base_event, id=str(uuid.uuid4()), category="mail", source="windows-mail",
+                action="mail-message", context={"application": "thunderbird.exe", "direction": "incoming",
+                "protocol": "imap", "sender": "sender@example.test", "recipients": "user1@example.test",
+                "subject": "Проверка", "messageText": "Тело письма", "attachmentCount": "1",
+                "attachmentNames": "report.pdf"})
+    invalid = [
+        dict(connection, id=str(uuid.uuid4()), context=dict(connection["context"], remotePort="0")),
+        dict(connection, id=str(uuid.uuid4()), context=dict(connection["context"], remoteAddress="not-an-ip")),
+        dict(connection, id=str(uuid.uuid4()), context=dict(connection["context"], networkService="unknown")),
+        dict(connection, id=str(uuid.uuid4()), context=dict(connection["context"], application="excluded.exe")),
+        dict(dns, id=str(uuid.uuid4()), context={"domain": "sub.ignored.example", "queryType": "A"}),
+        dict(dns, id=str(uuid.uuid4()), context={"domain": "bad domain", "queryType": "A"}),
+        dict(mail, id=str(uuid.uuid4()), context=dict(mail["context"], direction="sideways")),
+        dict(mail, id=str(uuid.uuid4()), context=dict(mail["context"], application="not-an-exe")),
+        dict(mail, id=str(uuid.uuid4()), source="other-source"),
+        dict(mail, id=str(uuid.uuid4()), context={"application": "thunderbird.exe", "direction": "incoming",
+             "protocol": "imap"}),
+    ]
+    response = call("POST", "/device/events", key=key,
+                    data={"events": [connection, vpn, dns, mail] + invalid})
+    expect(response == {"accepted": 4, "discarded": len(invalid), "duplicates": 0},
+           f"typed network, DNS and mail contract: {response}")
+    stored = {row["id"]: row for row in call("GET", params("/events", deviceId=device["deviceId"]), actor="analyst")}
+    expect(stored[dns["id"]]["context"] == {"domain": "example.com", "queryType": "A"} and
+           stored[mail["id"]]["context"]["messageText"] == "Тело письма" and
+           stored[mail["id"]]["context"]["attachmentNames"] == "report.pdf" and
+           stored[connection["id"]]["context"]["networkService"] == "https",
+           "network, DNS and mail metadata are normalized and preserved")
+    expect(stored[mail["id"]]["actionLabel"] == "Письмо в почтовом клиенте" and
+           stored[dns["id"]]["actionLabel"] == "Выполнен DNS-запрос",
+           "network and mail actions have Russian labels")
+    incidents = {row["ruleId"] for row in call("GET", "/incidents", actor="analyst")}
+    expect(mail_rule["id"] in incidents and vpn_rule["id"] in incidents,
+           "mail content and network service rules create incidents")
+    for rule in (mail_rule, vpn_rule):
+        call("POST", "/rules/" + rule["id"] + "/disable", actor="owner", status=204)
+
+    browser = call("POST", "/sources", actor="admin", data={"name": "Web channel source", "kind": "browser"})
+    browser_id = browser["deviceId"]
+    browser_key = browser["deviceToken"]
+    call("PATCH", "/devices/" + browser_id + "/group", actor="admin", status=204, data={"group": group})
+    call("PUT", "/sources/" + browser_id + "/browser-binding", actor="admin", status=204,
+         data={"deviceId": device["deviceId"], "configuredAccount": "TEST\\Browser"})
+    browser_base = dict(id=str(uuid.uuid4()), occurredAt=dt.datetime.now(dt.timezone.utc).isoformat(),
+                        source="managed-browser", account="ignored", session="ignored", result="observed")
+    downloaded = dict(browser_base, category="browser", action="file-downloaded", context={
+        "requestUrl": "https://files.example.test/report.pdf", "fileName": "report.pdf", "fileSize": "1024",
+        "mediaType": "application/pdf"})
+    uploaded = dict(browser_base, id=str(uuid.uuid4()), category="browser", action="file-uploaded", context={
+        "pageUrl": "https://portal.example.test/upload", "fileName": "report.pdf", "fileSize": "1024",
+        "mediaType": "application/pdf"})
+    form = dict(browser_base, id=str(uuid.uuid4()), category="browser", action="form-submitted", context={
+        "pageUrl": "https://portal.example.test/form", "formAction": "https://portal.example.test/submit",
+        "formMethod": "POST", "formFieldCount": "2", "formFields": "email,text"})
+    messenger = dict(browser_base, id=str(uuid.uuid4()), category="messenger", action="messenger-message", context={
+        "pageUrl": "https://chat.example.test/room", "service": "CHAT.Example.Test", "direction": "outgoing",
+        "messageText": "Синтетическое сообщение", "attachmentCount": "1", "attachmentNames": "doc.txt"})
+    invalid_browser = [
+        dict(downloaded, id=str(uuid.uuid4()), context=dict(downloaded["context"], fileName="../escape.pdf")),
+        dict(form, id=str(uuid.uuid4()), context=dict(form["context"], formMethod="PATCH")),
+        dict(form, id=str(uuid.uuid4()), context=dict(form["context"], formFields="EMAIL, text")),
+        dict(messenger, id=str(uuid.uuid4()), context=dict(messenger["context"],
+             pageUrl="https://other.example.test/room", service="other.example.test")),
+        dict(messenger, id=str(uuid.uuid4()), context={k: v for k, v in messenger["context"].items() if k != "messageText"}),
+        dict(messenger, id=str(uuid.uuid4()), source="windows-network"),
+    ]
+    response = call("POST", "/device/events", key=browser_key,
+                    data={"events": [downloaded, uploaded, form, messenger] + invalid_browser})
+    expect(response == {"accepted": 4, "discarded": len(invalid_browser), "duplicates": 0},
+           f"browser transfer, form and web messenger contract: {response}")
+    browser_rows = {row["id"]: row for row in call("GET", params("/events", deviceId=browser_id), actor="analyst")}
+    expect(browser_rows[messenger["id"]]["context"]["service"] == "chat.example.test" and
+           browser_rows[messenger["id"]]["eventHostname"] == "network-test" and
+           browser_rows[messenger["id"]]["configuredAccount"] == "TEST\\Browser" and
+           browser_rows[messenger["id"]]["subjectAttribution"] == "configured-browser-binding" and
+           browser_rows[downloaded["id"]]["context"]["fileName"] == "report.pdf",
+           "browser communication events keep only validated metadata and server-side attribution")
+    call("POST", "/device/heartbeat", key=key, status=204,
+         data={"version": "0.21.0", "policyVersion": policy["version"], "queueDepth": 0, "error": "",
+               "sourceStatus": {"network": "ready", "mail": "ready"}})
+    window = {"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": (now + dt.timedelta(minutes=1)).isoformat()}
+    coverage = {row["source"]: row for row in call("GET", params("/events/coverage/" + device["deviceId"], **window),
+                                                    actor="analyst")["sources"]}
+    expect(coverage["network"]["count"] == 3 and coverage["network"]["status"] == "ready" and
+           coverage["mail"]["count"] == 1 and coverage["mail"]["status"] == "ready",
+           "network and mail channels have coverage counts and diagnostics")
+    case = call("POST", "/cases", actor="owner", status=201, data=dict(title="Network and mail report",
+                description="Fixture", basis="Synthetic test", severity="low"))
+    call("POST", "/cases/" + case["id"] + "/events", actor="owner", status=204, data={"eventId": mail["id"]})
+    html = call("GET", "/cases/" + case["id"] + "/report?format=html&preset=management", actor="owner", binary=True).decode("utf-8")
+    expect("Сеть, почта и веб-коммуникации" in html and "user1@example.test" in html and "Тело письма" in html,
+           "case report includes the network and mail section with details")
 
 def verify_browser_binding(call):
     def station(hostname):
@@ -1832,6 +1974,7 @@ def smoke(config):
         verify_windows_print(call, item)
         verify_shadow_copies(call, item)
         verify_usb_control(call, item)
+        verify_network_channels(call, item, now)
         verify_observations(call, device["deviceId"], key, item, now)
 
         case = call("POST", "/cases", actor="owner", status=201,
