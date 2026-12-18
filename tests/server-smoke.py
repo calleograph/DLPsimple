@@ -1285,6 +1285,48 @@ def verify_reports_notifications_and_retention(call):
            "retention rule removal")
 
 
+def verify_keyboard_policy(call, enrollment):
+    for bad in (
+        dict(enabled=True, categories=["keyboard"], applications=[], keyboardApplications=["notepad.exe", "*"],
+             description="Wildcard mixed with application"),
+        dict(enabled=True, categories=["keyboard"], applications=[], keyboardExcludedApplications=["*"],
+             description="All applications excluded"),
+        dict(enabled=True, categories=["keyboard"], applications=[], keyboardApplications=["notepad.exe"],
+             keyboardExcludedApplications=["NOTEPAD.exe"], description="Overlapping keyboard application"),
+        dict(enabled=True, categories=["keyboard"], applications=[],
+             keyboardApplications=["app%d.exe" % index for index in range(101)], description="Too many keyboard applications"),
+    ):
+        call("POST", "/policies", actor="admin", status=400, data=bad)
+    default_policy = call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["keyboard"],
+        applications=[], description="Keyboard policy defaults"))
+    expect(default_policy["keyboardApplications"] == ["*"] and default_policy["keyboardExcludedApplications"] == [],
+           "keyboard policy defaults are applied for legacy payloads")
+    policy = call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["keyboard"], applications=[],
+        keyboardApplications=["notepad.exe", "WINWORD.EXE"], keyboardExcludedApplications=["keepass.exe"],
+        description="Keyboard input in approved applications"))
+    expect([item.lower() for item in policy["keyboardApplications"]] == ["notepad.exe", "winword.exe"] and
+           policy["keyboardExcludedApplications"] == ["keepass.exe"], "keyboard filters are normalized")
+    audit = call("GET", "/audit?action=configure_keyboard_policy&limit=1", actor="owner")
+    expect(audit and audit[0]["target"] == str(policy["version"]), "keyboard policy changes are audited")
+    token = call("POST", "/enrollment-tokens", actor="admin", data={"minutes": 5})["token"]
+    device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname="keyboard-policy-client"))
+    delivered = call("GET", "/device/policy", key=device["deviceToken"])
+    expect([item.lower() for item in delivered["keyboardApplications"]] == ["notepad.exe", "winword.exe"] and
+           delivered["keyboardExcludedApplications"] == ["keepass.exe"], "keyboard filters are delivered to the agent")
+    now = dt.datetime.now(dt.timezone.utc)
+    event = dict(id=str(uuid.uuid4()), occurredAt=now.isoformat(), category="keyboard", source="windows-keyboard",
+                 account="S-1-5-21-1-2-3-1000", session="2", action="keys-recorded", result="observed",
+                 context={"application": "notepad.exe", "keyboardText": "Synthetic keyboard policy text"})
+    accepted = call("POST", "/device/events", key=device["deviceToken"], data={"events": [event]})
+    expect(accepted["accepted"] == 1, "keyboard policy event accepted")
+    coverage = call("GET", params("/events/coverage/" + device["deviceId"],
+        **{"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": (now + dt.timedelta(minutes=1)).isoformat()}),
+        actor="analyst")
+    expect(any(row["source"] == "keyboard" and row["count"] == 1 for row in coverage["sources"]),
+           "keyboard events appear in source coverage")
+    call("POST", "/devices/" + device["deviceId"] + "/revoke", actor="admin", status=204)
+
+
 def smoke(config):
     with tempfile.TemporaryDirectory(prefix="dlpsimple-api-test-") as directory:
         api = Api(config, directory)
@@ -1725,6 +1767,7 @@ def smoke(config):
 
         check_usage(0, 0, 1)
         verify_multiuser(call, analyst["username"])
+        verify_keyboard_policy(call, enrollment)
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 
 

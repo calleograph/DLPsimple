@@ -20,6 +20,8 @@ internal static class Administration
                            'screenIntervalSeconds',screen_interval_seconds,
                            'screenEventDelaySeconds',screen_event_delay_seconds,
                            'screenJpegQuality',screen_jpeg_quality,'screenMaxSide',screen_max_side,
+                           'keyboardApplications',keyboard_applications,
+                           'keyboardExcludedApplications',keyboard_excluded_applications,
                            'aiControl',ai_control)
         """;
 
@@ -255,14 +257,18 @@ internal static class Administration
         SELECT ({PolicyJson} || CASE WHEN legacy.preserved IS NULL THEN jsonb_build_object()
             ELSE jsonb_build_object('enabled',p.enabled OR cardinality(legacy.preserved)>0,'categories',
                 (CASE WHEN p.enabled THEN array_remove(array_remove(p.categories,'keyboard'),'screen')
-                    ELSE ARRAY[]::text[] END) || legacy.preserved)
+                    ELSE ARRAY[]::text[] END) || legacy.preserved,
+                'keyboardApplications',legacy.legacy_keyboard_applications,
+                'keyboardExcludedApplications',legacy.legacy_keyboard_excluded_applications)
             END)::text
         FROM ({query}) p
         -- These separately managed categories retain their existing direct assignment.
         LEFT JOIN LATERAL (
             SELECT CASE WHEN general.enabled THEN ARRAY(
                 SELECT category FROM unnest(general.categories) AS category WHERE category IN ('keyboard','screen')
-            ) ELSE ARRAY[]::text[] END AS preserved
+            ) ELSE ARRAY[]::text[] END AS preserved,
+                general.keyboard_applications AS legacy_keyboard_applications,
+                general.keyboard_excluded_applications AS legacy_keyboard_excluded_applications
             FROM policies general WHERE general.group_name='' ORDER BY general.version DESC LIMIT 1
         ) legacy ON p.group_name NOT IN ('',$1)
         """, group);
@@ -296,6 +302,11 @@ internal static class Administration
         await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185742)");
         var version = await InsertPolicy(db, validated, actor);
         await Store.Audit(db, actor, "write_policy", version.ToString());
+        var keyboardRestricted = validated.KeyboardApplications is { Length: > 0 } &&
+            !(validated.KeyboardApplications.Length == 1 && validated.KeyboardApplications[0] == "*");
+        if (validated.Categories.Contains("keyboard") || keyboardRestricted ||
+            validated.KeyboardExcludedApplications is { Length: > 0 })
+            await Store.Audit(db, actor, "configure_keyboard_policy", version.ToString());
         await tx.CommitAsync();
         return Results.Ok(await Policy(db, validated.Group!));
     }
@@ -368,11 +379,28 @@ internal static class Administration
             throw new RequestError("Для категории «Контроль ИИ» укажите хотя бы одно приложение ИИ.");
         var aiControl = new AiControlInput(aiClients, input.AiControl?.DetectSecrets == true,
             input.AiControl?.CaptureOnFocus == true);
+        if (input.KeyboardApplications is { Length: > 100 } || input.KeyboardExcludedApplications is { Length: > 100 })
+            throw new RequestError("Список приложений ввода с клавиатуры превышает допустимый размер.");
+        var keyboardApplications = (input.KeyboardApplications ?? ["*"]).Select(x =>
+            Store.Require(x, "Приложение ввода с клавиатуры", 160))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (keyboardApplications.Length == 0)
+            keyboardApplications = ["*"];
+        if (keyboardApplications.Contains("*", StringComparer.Ordinal) && keyboardApplications.Length > 1)
+            throw new RequestError("Символ * в списке приложений ввода указывается отдельно.");
+        var keyboardExcluded = (input.KeyboardExcludedApplications ?? []).Select(x =>
+            Store.Require(x, "Исключённое приложение ввода", 160))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        if (keyboardExcluded.Contains("*", StringComparer.Ordinal))
+            throw new RequestError("Нельзя исключить все приложения из ввода с клавиатуры; отключите категорию.");
+        if (keyboardExcluded.Any(app => keyboardApplications.Contains(app, StringComparer.OrdinalIgnoreCase)))
+            throw new RequestError("Приложение не может быть одновременно разрешённым и исключённым для ввода с клавиатуры.");
         return new PolicyInput(input.Enabled, categories, apps,
             Store.Require(input.Contact, "Связь с администратором", 240, 0),
             Store.Require(input.Description, "Описание", 360), group, contentFields, windowTitles,
             scopes.Select(scope => scope.Id + "|" + scope.Root).ToArray(), printers,
-            screenInterval, screenEventDelay, screenQuality, screenMaxSide, aiControl);
+            screenInterval, screenEventDelay, screenQuality, screenMaxSide, aiControl,
+            keyboardApplications, keyboardExcluded);
     }
 
     internal static string AiControlJson(PolicyInput input) =>
@@ -382,12 +410,13 @@ internal static class Administration
         Store.Scalar<int>(db, """
             INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,
                 window_titles,windows_file_scopes,printers,screen_interval_seconds,screen_event_delay_seconds,
-                screen_jpeg_quality,screen_max_side,ai_control)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb) RETURNING version
+                screen_jpeg_quality,screen_max_side,ai_control,keyboard_applications,keyboard_excluded_applications)
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18) RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
             input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers,
             input.ScreenIntervalSeconds ?? 300, input.ScreenEventDelaySeconds ?? 60,
-            input.ScreenJpegQuality ?? 55, input.ScreenMaxSide ?? 1280, AiControlJson(input));
+            input.ScreenJpegQuality ?? 55, input.ScreenMaxSide ?? 1280, AiControlJson(input),
+            input.KeyboardApplications ?? ["*"], input.KeyboardExcludedApplications ?? []);
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -402,9 +431,10 @@ internal static class Administration
         var newVersion = await Store.Scalar<int>(db, """
             INSERT INTO policies(enabled,categories,applications,contact,description,author,group_name,content_fields,
                 window_titles,windows_file_scopes,printers,screen_interval_seconds,screen_event_delay_seconds,
-                screen_jpeg_quality,screen_max_side,ai_control)
+                screen_jpeg_quality,screen_max_side,ai_control,keyboard_applications,keyboard_excluded_applications)
             SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers,
-                screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side,ai_control
+                screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side,ai_control,
+                keyboard_applications,keyboard_excluded_applications
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -589,7 +619,8 @@ internal static class Administration
         string? Description, string? Group, string[]? ContentFields, string[]? WindowTitles = null,
         string[]? FileScopes = null, string[]? Printers = null, int? ScreenIntervalSeconds = null,
         int? ScreenEventDelaySeconds = null, int? ScreenJpegQuality = null, int? ScreenMaxSide = null,
-        AiControlInput? AiControl = null);
+        AiControlInput? AiControl = null, string[]? KeyboardApplications = null,
+        string[]? KeyboardExcludedApplications = null);
     internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
     internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
         DateTimeOffset ReleasedAt, string Notes, string CompatibleServer,

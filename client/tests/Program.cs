@@ -104,7 +104,29 @@ Require(captionPolicy.HasWindowTitles("NOTEPAD.exe") &&
         captionPolicy.ApprovedWindowTitle("notepad.exe", "Другое окно") is null &&
         captionPolicy.ApprovedWindowTitle("other.exe", "Консоль аудита") is null,
     "Only exact approved titles for permitted applications enter the event payload");
+var keyboardPolicy = new ClientPolicy(5, true, ["keyboard"], [], null, null,
+    KeyboardApplications: ["notepad.exe", "word.exe"], KeyboardExcludedApplications: ["keepass.exe"]);
+Require(keyboardPolicy.AllowsKeyboardApplication("notepad.exe") &&
+        keyboardPolicy.AllowsKeyboardApplication("WORD.EXE") &&
+        !keyboardPolicy.AllowsKeyboardApplication("excel.exe") &&
+        !keyboardPolicy.AllowsKeyboardApplication("KEEPASS.EXE"),
+    "keyboard application allowlist and exclusions are case-insensitive");
+var wildcardKeyboard = new ClientPolicy(6, true, ["keyboard"], [], null, null,
+    KeyboardApplications: ["*"], KeyboardExcludedApplications: ["keepass.exe"]);
+Require(wildcardKeyboard.AllowsKeyboardApplication("chrome.exe") &&
+        !wildcardKeyboard.AllowsKeyboardApplication("keepass.exe"),
+    "keyboard wildcard permits applications except explicit exclusions");
 var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+var legacyKeyboard = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":1,"enabled":true,"categories":["keyboard"],"applications":[],"contact":null,"description":null}""", options);
+Require(legacyKeyboard?.AllowsKeyboardApplication("notepad.exe") == true,
+    "older server policy without keyboard filters remains compatible");
+var keyboardJson = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":2,"enabled":true,"categories":["keyboard"],"applications":[],"contact":null,"description":null,"keyboardApplications":["notepad.exe"],"keyboardExcludedApplications":["keepass.exe"]}""", options);
+Require(keyboardJson?.AllowsKeyboardApplication("notepad.exe") == true &&
+        keyboardJson.AllowsKeyboardApplication("keepass.exe") == false &&
+        keyboardJson.AllowsKeyboardApplication("word.exe") == false,
+    "server keyboard policy fields deserialize");
 var screenDefaults = new ClientPolicy(1, true, ["screen"], [], null, null);
 Require(screenDefaults.ScreenIntervalSeconds == 300 && screenDefaults.ScreenEventDelaySeconds == 60 &&
         screenDefaults.ScreenJpegQuality == 55 && screenDefaults.ScreenMaxSide == 1280,

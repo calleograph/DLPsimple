@@ -13,7 +13,8 @@ public sealed record ClientPolicy(
     int Version, bool Enabled, string[]? Categories, string[]? Applications, string? Contact, string? Description,
     string[]? WindowTitles = null, string[]? FileScopes = null, string[]? Printers = null,
     int ScreenIntervalSeconds = 300, int ScreenEventDelaySeconds = 60, int ScreenJpegQuality = 55, int ScreenMaxSide = 1280,
-    AiControlSettings? AiControl = null)
+    AiControlSettings? AiControl = null, string[]? KeyboardApplications = null,
+    string[]? KeyboardExcludedApplications = null)
 {
     public bool Allows(string category) =>
         Enabled && Categories?.Contains(category, StringComparer.Ordinal) == true;
@@ -21,6 +22,13 @@ public sealed record ClientPolicy(
     public bool AllowsApplication(string? application) =>
         application is not null && (Applications?.Contains("*") == true ||
             Applications?.Contains(application, StringComparer.OrdinalIgnoreCase) == true);
+
+    public bool AllowsKeyboardApplication(string? application) =>
+        application is not null &&
+        (KeyboardApplications is null || KeyboardApplications.Contains("*") ||
+         KeyboardApplications.Contains(application, StringComparer.OrdinalIgnoreCase)) &&
+        KeyboardExcludedApplications?.Contains("*") != true &&
+        KeyboardExcludedApplications?.Contains(application, StringComparer.OrdinalIgnoreCase) != true;
 
     public bool HasWindowTitles(string application) =>
         WindowTitles?.Any(rule => rule.StartsWith(application.ToLowerInvariant() + "|", StringComparison.Ordinal)) == true;

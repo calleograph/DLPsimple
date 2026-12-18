@@ -155,7 +155,7 @@ internal sealed class AgentContext : ApplicationContext
         sampleTimer.Tick += (_, _) =>
         {
             session.Observe(ActivePolicy);
-            keyboard.Observe(ActivePolicy);
+            keyboard.Observe(ActivePolicy, session.InputStatus);
             keyboard.FlushDue();
             clipboard.Observe(ActivePolicy);
             aiMonitor.Observe(ActivePolicy);
@@ -591,7 +591,8 @@ internal sealed class AgentContext : ApplicationContext
     {
         var policy = ActivePolicy;
         if (policy?.Allows(category) != true ||
-            (category == "application" && !policy.AllowsApplication(details.GetValueOrDefault("application"))))
+            (category == "application" && !policy.AllowsApplication(details.GetValueOrDefault("application"))) ||
+            (category == "keyboard" && !policy.AllowsKeyboardApplication(details.GetValueOrDefault("application"))))
             return;
 
         try
@@ -669,7 +670,7 @@ internal sealed class AgentContext : ApplicationContext
             image.DrawToBitmap(bitmap, new Rectangle(0, 0, image.Width, image.Height));
             using var buffer = new MemoryStream();
             bitmap.Save(buffer, System.Drawing.Imaging.ImageFormat.Png);
-            using var dialog = new SaveFileDialog { Filter = "PNG (*.png)|*.png", FileName = "dlpsimple-test.png", DefaultExt = "png" };
+            using var dialog = new System.Windows.Forms.SaveFileDialog { Filter = "PNG (*.png)|*.png", FileName = "dlpsimple-test.png", DefaultExt = "png" };
             if (dialog.ShowDialog() != DialogResult.OK || minimalUi || ActivePolicy?.Allows("test-screenshot") != true)
                 return;
 

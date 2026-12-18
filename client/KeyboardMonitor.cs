@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using System.Windows.Automation;
 
 namespace DLPsimple.Client;
 
@@ -12,13 +13,28 @@ internal sealed class KeyboardMonitor : IDisposable
     private const uint KeyDown = 0x0100;
     private const uint KeySysKeyDown = 0x0104;
     private const uint Injected = 0x10;
+    private const int GwlStyle = -16;
+    private const int EsPassword = 0x20;
+    private const uint EventObjectFocus = 0x8005;
+    private const uint WineventOutOfContext = 0x0000;
+    private const uint WineventSkipOwnProcess = 0x0002;
+    private static readonly HashSet<string> SensitiveApplications = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "lastpass.exe", "dashlane.exe",
+        "keeper.exe", "protonpass.exe", "kpm.exe", "credentialui.exe", "logonui.exe", "consent.exe",
+        "lsass.exe", "winlogon.exe"
+    };
     private readonly Action<string, string, DateTime, Dictionary<string, string>> publish;
     private HookDelegate? hook;
+    private WinEventDelegate? focusDelegate;
     private IntPtr installed;
+    private IntPtr focusHook;
+    private ClientPolicy? policy;
     private StringBuilder text = new();
     private string application = "";
     private IntPtr window;
     private uint processId;
+    private bool uiaPasswordFocus;
     private DateTime startedAt;
     private DateTime lastFlush = DateTime.UtcNow;
     private string status = "waiting-for-sample";
@@ -30,34 +46,47 @@ internal sealed class KeyboardMonitor : IDisposable
 
     public string Status => status;
 
-    public void Observe(ClientPolicy? policy)
+    public void Observe(ClientPolicy? policy, string? sessionState = null)
     {
-        var active = policy?.Allows("keyboard") == true;
-        if (active)
+        this.policy = policy;
+        var monitor = policy?.Allows("keyboard") == true;
+        var sessionReady = sessionState is null or "ready";
+        if (monitor && sessionReady)
         {
             if (installed == IntPtr.Zero)
             {
                 hook = HookEvent;
                 installed = SetWindowsHookEx(WhKeyboardLowLevel, hook, GetModuleHandle(null), 0);
-                status = installed == IntPtr.Zero ? "keyboard-hook-unavailable" : "ready";
+                if (installed == IntPtr.Zero)
+                {
+                    status = "keyboard-hook-unavailable";
+                    return;
+                }
+                EnsureFocusHook();
             }
+            status = "ready";
         }
         else
         {
             Flush(final: true);
-            status = "disabled";
+            status = monitor ? sessionState ?? "session-state-unavailable" : "disabled";
             if (installed != IntPtr.Zero)
             {
                 _ = UnhookWindowsHookEx(installed);
                 installed = IntPtr.Zero;
                 hook = null;
             }
+            RemoveFocusHook();
         }
     }
 
     public void Boundary(bool flush)
     {
         Flush(final: true);
+        window = IntPtr.Zero;
+        processId = 0;
+        application = "";
+        uiaPasswordFocus = false;
         status = flush ? "waiting-for-sample" : "disabled";
     }
 
@@ -110,14 +139,22 @@ internal sealed class KeyboardMonitor : IDisposable
         var foreground = GetForegroundWindow();
         if (foreground == IntPtr.Zero)
             return;
-        _ = GetWindowThreadProcessId(foreground, out var process);
+        var thread = GetWindowThreadProcessId(foreground, out var process);
+        var app = ApplicationName(process) ?? "unknown.exe";
         if (foreground != window || process != processId)
         {
             Flush(final: false);
             window = foreground;
             processId = process;
-            application = ApplicationName(process) ?? "unknown.exe";
+            application = app;
             startedAt = DateTime.UtcNow;
+            uiaPasswordFocus = IsUiaPasswordFocused();
+        }
+        if (policy?.AllowsKeyboardApplication(app) != true || SensitiveApplications.Contains(app) ||
+            IsPasswordControl(foreground, thread) || uiaPasswordFocus)
+        {
+            Flush(final: false);
+            return;
         }
         if (startedAt == default)
             startedAt = DateTime.UtcNow;
@@ -141,6 +178,68 @@ internal sealed class KeyboardMonitor : IDisposable
             text.Append(produced);
         if (text.Length >= 3800)
             Flush(final: false);
+    }
+
+    private void EnsureFocusHook()
+    {
+        if (focusHook != IntPtr.Zero)
+            return;
+        focusDelegate = FocusChanged;
+        focusHook = SetWinEventHook(EventObjectFocus, EventObjectFocus, IntPtr.Zero, focusDelegate,
+            0, 0, WineventOutOfContext | WineventSkipOwnProcess);
+    }
+
+    private void RemoveFocusHook()
+    {
+        if (focusHook == IntPtr.Zero)
+            return;
+        _ = UnhookWinEvent(focusHook);
+        focusHook = IntPtr.Zero;
+        focusDelegate = null;
+    }
+
+    private void FocusChanged(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild,
+        uint threadId, uint eventTime)
+    {
+        try
+        {
+            uiaPasswordFocus = hwnd != IntPtr.Zero && GetForegroundWindow() == window && IsUiaPasswordFocused();
+        }
+        catch
+        {
+            uiaPasswordFocus = false;
+        }
+    }
+
+    private static bool IsUiaPasswordFocused()
+    {
+        try
+        {
+            var focused = AutomationElement.FocusedElement;
+            return focused is not null && focused.Current.IsPassword;
+        }
+        catch (Exception exception) when (exception is ElementNotAvailableException or COMException or
+            InvalidOperationException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsPasswordControl(IntPtr foreground, uint threadId)
+    {
+        var target = foreground;
+        var info = new GuiThreadInfo { Size = (uint)Marshal.SizeOf<GuiThreadInfo>() };
+        if (GetGUIThreadInfo(threadId, ref info) && info.Focus != IntPtr.Zero)
+            target = info.Focus;
+        var builder = new StringBuilder(128);
+        if (GetClassName(target, builder, builder.Capacity) <= 0)
+            return false;
+        var name = builder.ToString();
+        if (!name.StartsWith("Edit", StringComparison.OrdinalIgnoreCase) &&
+            !name.StartsWith("RichEdit", StringComparison.OrdinalIgnoreCase))
+            return false;
+        var style = GetWindowLongPtr(target, GwlStyle).ToInt64();
+        return (style & EsPassword) != 0;
     }
 
     private static string ApplicationName(uint process)
@@ -177,6 +276,7 @@ internal sealed class KeyboardMonitor : IDisposable
         Flush(final: true);
         if (installed != IntPtr.Zero)
             _ = UnhookWindowsHookEx(installed);
+        RemoveFocusHook();
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -189,7 +289,32 @@ internal sealed class KeyboardMonitor : IDisposable
         public nuint ExtraInformation;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct GuiThreadInfo
+    {
+        public uint Size;
+        public uint Flags;
+        public IntPtr Active;
+        public IntPtr Focus;
+        public IntPtr Capture;
+        public IntPtr MenuOwner;
+        public IntPtr MoveSize;
+        public IntPtr Caret;
+        public GuiRect Rect;
+    }
+
     private delegate IntPtr HookDelegate(int code, IntPtr wParam, IntPtr lParam);
+    private delegate void WinEventDelegate(IntPtr hook, uint eventType, IntPtr hwnd, int idObject, int idChild,
+        uint threadId, uint eventTime);
 
     [DllImport("user32.dll")]
     private static extern IntPtr SetWindowsHookEx(int hook, HookDelegate procedure, IntPtr module, uint thread);
@@ -220,4 +345,22 @@ internal sealed class KeyboardMonitor : IDisposable
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int ToUnicodeEx(uint key, uint scan, byte[] state, StringBuilder text, int capacity,
         uint flags, IntPtr layout);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr module, WinEventDelegate callback,
+        uint processId, uint threadId, uint flags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnhookWinEvent(IntPtr hook);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetGUIThreadInfo(uint threadId, ref GuiThreadInfo info);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
 }

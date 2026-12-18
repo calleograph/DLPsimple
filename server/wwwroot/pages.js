@@ -845,7 +845,7 @@ export async function policies(main, { refresh }) {
   const contentControl = h('fieldset', { class: 'checkbox-set' }, h('legend', {}, 'Поля корпоративного источника'),
     Object.entries({ messageText: 'Текст сообщения', searchQuery: 'Поисковый запрос', commandText: 'Текст команды' }).map(([key, text]) =>
       h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'content', value: key, checked: list(current.contentFields).includes(key) }), text)));
-  const advancedPolicy = disclosure('Дополнительные параметры: окна, файлы, печать, снимки, ИИ и контакты', [
+  const advancedPolicy = disclosure('Дополнительные параметры: окна, файлы, печать, снимки, клавиатура, ИИ и контакты', [
     field('Разрешённые заголовки окон', 'windowTitles', { type: 'textarea', rows: 3, value: list(current.windowTitles).join('\n'),
       hint: 'Точные пары на отдельных строках в формате имя.exe|Заголовок. Включайте только заранее известные заголовки без персональных данных.' }),
     field('Каталоги файлового аудита Windows', 'fileScopes', { type: 'textarea', rows: 3, value: list(current.fileScopes).join('\n'),
@@ -860,6 +860,12 @@ export async function policies(main, { refresh }) {
       value: current.screenJpegQuality ?? 55 }),
     field('Длинная сторона снимка, пикселей', 'screenMaxSide', { type: 'number', required: true, min: 800, max: 2560,
       value: current.screenMaxSide ?? 1280 }),
+    field('Приложения ввода с клавиатуры', 'keyboardApplications', { type: 'textarea', rows: 3,
+      value: list(current.keyboardApplications ?? ['*']).join('\n'),
+      hint: 'По одному имени EXE на строку; * разрешает все приложения. Поля ввода паролей, менеджеры паролей и экран входа не записываются всегда.' }),
+    field('Исключённые приложения ввода', 'keyboardExcludedApplications', { type: 'textarea', rows: 3,
+      value: list(current.keyboardExcludedApplications).join('\n'),
+      hint: 'По одному имени EXE на строку. Исключённые приложения не записываются, даже если категория включена.' }),
     field('Приложения ИИ, имена процессов', 'aiClients', { type: 'textarea', rows: 3,
       value: list(current.aiControl?.clients).join('\n') || defaultAiClients.join('\n'),
       hint: 'По одному имени EXE на строку для категории «Контроль ИИ»: фокус, буфер обмена и инвентаризация. Содержимое промптов и буфера не сохраняется.' }),
@@ -888,6 +894,8 @@ export async function policies(main, { refresh }) {
         screenEventDelaySeconds: Number(data.get('screenEventDelaySeconds')),
         screenJpegQuality: Number(data.get('screenJpegQuality')),
         screenMaxSide: Number(data.get('screenMaxSide')),
+        keyboardApplications: data.get('keyboardApplications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        keyboardExcludedApplications: data.get('keyboardExcludedApplications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         aiControl: { clients: data.get('aiClients').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
           detectSecrets: data.has('aiDetectSecrets'), captureOnFocus: data.has('aiCaptureOnFocus') },
         applications: data.get('applications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean), contact: data.get('contact'), description: data.get('description') } });
@@ -1021,6 +1029,7 @@ export async function audits(main, { refresh }) {
     view_directory_snapshot: 'Просмотр снимка каталога', view_related_investigations: 'Просмотр связанных расследований',
     view_source_coverage: 'Просмотр покрытия источников', view_workstation_inventory: 'Просмотр инвентаря компьютера',
     view_incidents: 'Просмотр инцидентов', update_incident: 'Изменение инцидента', update_settings: 'Изменение настроек', check_origin: 'Проверка адреса сервера',
+    configure_keyboard_policy: 'Настройка политики ввода с клавиатуры', save_retention_rule: 'Сохранение правила хранения', remove_retention_rule: 'Удаление правила хранения', bulk_status_incidents: 'Массовое изменение инцидентов', archive_incident: 'Архивирование инцидента', restore_incident: 'Восстановление инцидента', create_report_definition: 'Создание отчёта', update_report_definition: 'Изменение отчёта', remove_report_definition: 'Удаление отчёта', send_saved_report: 'Отправка отчёта', run_report_definition: 'Запуск отчёта', read_notification: 'Прочтение уведомления', read_all_notifications: 'Прочтение уведомлений',
     write_policy: 'Публикация политики', rollback_policy: 'Возврат политики', retention_delete_events: 'Удаление событий по сроку хранения',
     retention_delete_ai: 'Удаление событий контроля ИИ по сроку', retention_delete_ai_inventory: 'Удаление ИИ-инвентаря по сроку',
     queue_backup: 'Запуск резервного копирования', queue_update: 'Запуск обновления', queue_rollback: 'Запуск отката',
