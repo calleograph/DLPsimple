@@ -22,6 +22,8 @@ public static class UsbPolicy
         var mode = Mode(policy);
         if (mode == "disabled")
             return ("monitored", "monitor");
+        if (deviceClass is "cd-dvd" or "mtp")
+            return ("monitored", mode);
         var decision = mode switch { "block" => "blocked", "readonly" => "readonly", _ => "monitored" };
         if (policy.UsbControlEnabled && policy.UsbMediaRules is { Length: > 0 } rules)
         {

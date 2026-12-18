@@ -158,6 +158,8 @@ var usbMedia = usbJson! with { UsbControlMode = "readonly", UsbAllowedDevices = 
 Require(UsbPolicy.Decide(usbMedia, "external-disk", "USBSTOR\\DISK\\OTHER", "", "OTHER", ["9999"], false) == ("allowed", "readonly") &&
     UsbPolicy.Decide(usbMedia, "external-disk", "USBSTOR\\DISK\\BLOCKME", "", "BLOCKME", ["8888"], false) == ("blocked", "block") &&
     UsbPolicy.Decide(usbMedia, "flash", "USBSTOR\\DISK\\UNKNOWN", "", "UNKNOWN", ["7777"], false) == ("readonly", "readonly") &&
+    UsbPolicy.Decide(usbBlock, "cd-dvd", "CDROM\\E:", "", "", ["CD:1234"], false) == ("monitored", "block") &&
+    UsbPolicy.Decide(usbBlock, "mtp", "USB\\VID_1234&PID_5678\\PHONE", "VID_1234&PID_5678", "PHONE", ["MTP:1234"], false) == ("monitored", "block") &&
     UsbPolicy.Status(usbMedia with { UsbControlEnabled = false }) == "monitor" &&
     UsbPolicy.Status(usbMedia with { Categories = ["file"] }) == "disabled",
     "USB media overrides and module status");

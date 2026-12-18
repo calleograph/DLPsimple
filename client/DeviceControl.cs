@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Management;
+using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Security.Cryptography;
@@ -13,7 +14,7 @@ using System.Text.RegularExpressions;
 namespace DLPsimple.Client;
 
 internal sealed record DeviceControlStatus(string Status, int PolicyVersion, string Mode, bool Enabled,
-    DateTime UpdatedAt, string? ActiveUser = null, string? LastError = null);
+    DateTime UpdatedAt, string? ActiveUser = null, string? LastError = null, string? PrintSpool = null);
 
 internal static class DeviceControlStatusReader
 {
@@ -75,15 +76,19 @@ internal sealed class DeviceControlStore
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly byte[] EventEntropy = Encoding.UTF8.GetBytes("DLPsimple.DeviceControl.Event.v1");
     private static readonly byte[] PolicyEntropy = Encoding.UTF8.GetBytes("DLPsimple.DeviceControl.Policy.v1");
+    private static readonly byte[] ShadowEntropy = Encoding.UTF8.GetBytes("DLPsimple.DeviceControl.Shadow.v1");
     internal readonly string Root;
     internal readonly string Events;
+    internal readonly string Shadows;
 
     internal DeviceControlStore()
     {
         Root = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "DLPsimple", "device-control");
         Events = System.IO.Path.Combine(Root, "events");
+        Shadows = System.IO.Path.Combine(Root, "shadows");
         Directory.CreateDirectory(Events);
+        Directory.CreateDirectory(Shadows);
     }
 
     internal ClientPolicy? ReadPolicy()
@@ -164,6 +169,67 @@ internal sealed class DeviceControlStore
     {
         foreach (var path in paths)
             try { File.Delete(path); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+    }
+
+    internal void WriteShadow(ShadowCopy item)
+    {
+        try
+        {
+            var name = FormattableString.Invariant($"{item.OccurredAt.Ticks:D19}-{item.Id:N}.shadow");
+            var path = System.IO.Path.Combine(Shadows, name);
+            var bytes = ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(item, Json), ShadowEntropy,
+                DataProtectionScope.LocalMachine);
+            WriteAtomic(path, bytes);
+            var files = Directory.EnumerateFiles(Shadows, "*.shadow").Order(StringComparer.Ordinal).ToList();
+            var total = files.Sum(file => new FileInfo(file).Length);
+            while (files.Count > 64 || total > 32 * 1024 * 1024)
+            {
+                var oldest = files[0];
+                total -= new FileInfo(oldest).Length;
+                files.RemoveAt(0);
+                try { File.Delete(oldest); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException) { }
+    }
+
+    internal List<(string Path, ShadowCopy Shadow)> PeekShadows(int limit)
+    {
+        var result = new List<(string, ShadowCopy)>();
+        foreach (var path in Directory.EnumerateFiles(Shadows, "*.shadow").Order(StringComparer.Ordinal))
+        {
+            if (result.Count >= limit)
+                break;
+            try
+            {
+                var plain = ProtectedData.Unprotect(File.ReadAllBytes(path), ShadowEntropy, DataProtectionScope.LocalMachine);
+                var item = JsonSerializer.Deserialize<ShadowCopy>(plain, Json);
+                if (item is not null)
+                    result.Add((path, item));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or CryptographicException or JsonException)
+            {
+                try { File.Move(path, System.IO.Path.ChangeExtension(path, ".bad"), overwrite: true); }
+                catch (Exception inner) when (inner is IOException or UnauthorizedAccessException) { }
+            }
+        }
+        return result;
+    }
+
+    internal void AcknowledgeShadows(List<(string Path, ShadowCopy Shadow)> batch)
+    {
+        foreach (var (path, _) in batch)
+            try { File.Delete(path); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+    }
+
+    internal void ClearShadows()
+    {
+        try
+        {
+            foreach (var path in Directory.EnumerateFiles(Shadows, "*.shadow"))
+                try { File.Delete(path); } catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
     }
 
     internal void WriteStatus(DeviceControlStatus status)
@@ -370,8 +436,9 @@ internal static class UsbControlApi
                 foreach (ManagementObject item in mtp.Get())
                 {
                     var id = item["DeviceID"]?.ToString() ?? "";
-                    if (id.Length == 0 || id.Length > 300)
-                        continue;
+                    if (id.Length == 0 || id.Length > 300 ||
+                        id.Contains("USBSTOR#", StringComparison.OrdinalIgnoreCase))
+                        continue; // WPDBUSENUM creates a portable-device node for USB flash too; it is not MTP.
                     var vidPid = FindVidPid(id);
                     var serial = "MTP:" + ShortHash(id);
                     var parts = id.Split('\\');
@@ -392,74 +459,95 @@ internal static class UsbControlApi
         return result;
     }
 
+    private const uint DiskAttributeOffline = 0x0000000000000001;
+    private const uint DiskAttributeReadOnly = 0x0000000000000002;
+    private const uint IoctlDiskSetDiskAttributes = 0x0007C0F4;
+    private const uint GenericRead = 0x80000000;
+    private const uint GenericWrite = 0x40000000;
+    private const uint FileShareRead = 0x00000001;
+    private const uint FileShareWrite = 0x00000002;
+    private const uint OpenExisting = 3;
+
+    [StructLayout(LayoutKind.Sequential, Pack = 1)]
+    private struct SetDiskAttributesInput
+    {
+        public uint Version;
+        public byte Persist;
+        public byte Reserved1;
+        public byte Reserved2;
+        public byte Reserved3;
+        public ulong Attributes;
+        public ulong AttributesMask;
+        public uint Reserved4;
+        public uint Reserved5;
+        public uint Reserved6;
+        public uint Reserved7;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern SafeFileHandle CreateFileW(string fileName, uint desiredAccess, uint shareMode,
+        IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(SafeFileHandle device, uint ioControlCode,
+        ref SetDiskAttributesInput inputBuffer, int inputSize, IntPtr outputBuffer, int outputSize,
+        out int bytesReturned, IntPtr overlapped);
+
     internal static bool ApplyState(int diskNumber, bool offline, bool readOnly, out string error)
     {
         error = "";
         try
         {
-            using var searcher = new ManagementObjectSearcher(StorageScope(),
-                new ObjectQuery($"SELECT Number,IsOffline,IsReadOnly,Guid,Signature FROM MSFT_Disk WHERE Number={diskNumber}"));
-            using var enumerator = searcher.Get().GetEnumerator();
-            if (!enumerator.MoveNext() || enumerator.Current is not ManagementObject disk)
+            bool currentOffline;
+            bool currentReadOnly;
+            using (var searcher = new ManagementObjectSearcher(StorageScope(),
+                new ObjectQuery($"SELECT Number,IsOffline,IsReadOnly FROM MSFT_Disk WHERE Number={diskNumber}")))
+            using (var enumerator = searcher.Get().GetEnumerator())
             {
-                error = "Диск не найден.";
-                return false;
+                if (!enumerator.MoveNext() || enumerator.Current is not ManagementObject disk)
+                {
+                    error = "Диск не найден.";
+                    return false;
+                }
+                currentOffline = Convert.ToBoolean(disk["IsOffline"] ?? false, CultureInfo.InvariantCulture);
+                currentReadOnly = Convert.ToBoolean(disk["IsReadOnly"] ?? false, CultureInfo.InvariantCulture);
             }
-            if (offline)
-            {
-                var current = Convert.ToBoolean(disk["IsOffline"] ?? false, CultureInfo.InvariantCulture);
-                if (!current && !Invoke(disk, "Offline", null))
-                {
-                    error = "Windows не перевела диск в автономный режим.";
-                    return false;
-                }
-                if (Convert.ToBoolean(disk["IsReadOnly"] ?? false, CultureInfo.InvariantCulture) &&
-                    !Invoke(disk, "SetAttributes", new Dictionary<string, object?>
-                        { ["IsReadOnly"] = false, ["Guid"] = disk["Guid"]?.ToString() ?? "", ["Signature"] = disk["Signature"] ?? 0U }))
-                {
-                    error = "Windows не сняла атрибут только чтения перед блокировкой.";
-                    return false;
-                }
-            }
-            else
-            {
-                var current = Convert.ToBoolean(disk["IsOffline"] ?? false, CultureInfo.InvariantCulture);
-                if (current && !Invoke(disk, "Online", null))
-                {
-                    error = "Windows не вернула диск в оперативный режим.";
-                    return false;
-                }
-                if (Convert.ToBoolean(disk["IsOffline"] ?? false, CultureInfo.InvariantCulture))
-                {
-                    error = "Диск остаётся автономным.";
-                    return false;
-                }
-                if (!Invoke(disk, "SetAttributes", new Dictionary<string, object?>
-                    { ["IsReadOnly"] = readOnly, ["Guid"] = disk["Guid"]?.ToString() ?? "", ["Signature"] = disk["Signature"] ?? 0U }))
-                {
-                    error = "Windows не изменила атрибут только чтения диска.";
-                    return false;
-                }
-            }
-            return true;
+            if (currentOffline == offline && currentReadOnly == readOnly)
+                return true;
+            return ApplyDiskAttributes(diskNumber, offline, readOnly, out error);
         }
-        catch (Exception exception) when (exception is ManagementException or COMException or InvalidOperationException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is ManagementException or COMException or InvalidOperationException or
+            UnauthorizedAccessException or IOException)
         {
             error = exception.Message;
             return false;
         }
     }
 
-    private static bool Invoke(ManagementObject disk, string method, Dictionary<string, object?>? arguments)
+    private static bool ApplyDiskAttributes(int diskNumber, bool offline, bool readOnly, out string error)
     {
-        var parameters = disk.GetMethodParameters(method);
-        if (arguments is not null)
-            foreach (var pair in arguments)
-                parameters[pair.Key] = pair.Value;
-        var result = disk.InvokeMethod(method, parameters, null);
-        if (result is null || result["ReturnValue"] is null)
-            return true;
-        return Convert.ToUInt32(result["ReturnValue"], CultureInfo.InvariantCulture) == 0;
+        error = "";
+        using var handle = CreateFileW($@"\\.\PhysicalDrive{diskNumber}",
+            GenericRead | GenericWrite, FileShareRead | FileShareWrite, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+        if (handle.IsInvalid)
+        {
+            error = "Windows не открыла диск (код " + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture) + ").";
+            return false;
+        }
+        var input = new SetDiskAttributesInput
+        {
+            Version = (uint)Marshal.SizeOf<SetDiskAttributesInput>(),
+            Attributes = (offline ? DiskAttributeOffline : 0UL) | (readOnly ? DiskAttributeReadOnly : 0UL),
+            AttributesMask = DiskAttributeOffline | DiskAttributeReadOnly
+        };
+        if (!DeviceIoControl(handle, IoctlDiskSetDiskAttributes, ref input,
+                Marshal.SizeOf<SetDiskAttributesInput>(), IntPtr.Zero, 0, out _, IntPtr.Zero))
+        {
+            error = "Windows не изменила режим диска (код " + Marshal.GetLastWin32Error().ToString(CultureInfo.InvariantCulture) + ").";
+            return false;
+        }
+        return true;
     }
 
     private static int SystemDiskNumber()
@@ -571,11 +659,17 @@ internal sealed class DeviceControlEngine
     private string lastError = "";
     private int emittedInWindow;
     private DateTime rateStart = DateTime.UtcNow;
+    private readonly PrintSpoolMonitor printSpool;
+    private volatile ClientPolicy? printPolicy;
+
+    internal DeviceControlEngine() => printSpool = new PrintSpoolMonitor(HandlePrintSpool);
 
     internal async Task RunAsync(CancellationToken cancellationToken)
     {
         LoadApplied();
         policy = store.ReadPolicy();
+        printPolicy = policy;
+        var printLoop = Task.Run(() => PrintLoopAsync(cancellationToken), CancellationToken.None);
         try
         {
             while (!cancellationToken.IsCancellationRequested)
@@ -601,9 +695,11 @@ internal sealed class DeviceControlEngine
         {
             try { await ReleaseAllAsync(CancellationToken.None); } catch { }
             ClearWatchers();
+            try { await printLoop.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
+            printSpool.Dispose();
             store.WriteStatus(new DeviceControlStatus("stopped", policy?.Version ?? 0,
                 policy?.UsbControlMode ?? "monitor", policy?.UsbControlEnabled == true, DateTime.UtcNow,
-                null, lastError));
+                null, lastError, printSpool.Status));
             server?.Dispose();
         }
     }
@@ -614,6 +710,7 @@ internal sealed class DeviceControlEngine
         var user = UsbControlApi.ActiveUser() ?? SystemUser();
         if (registration is null)
         {
+            printPolicy = null;
             await ReleaseAllAsync(cancellationToken);
             ClearWatchers();
             tracked.Clear();
@@ -665,6 +762,7 @@ internal sealed class DeviceControlEngine
         }
         if (rejected)
         {
+            printPolicy = null;
             WriteStatus("registration-rejected", user, null);
             await UploadEventsAsync(registration, cancellationToken);
             await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
@@ -672,10 +770,18 @@ internal sealed class DeviceControlEngine
         }
         if (policy is null)
         {
+            printPolicy = null;
             WriteStatus("waiting-for-policy", user, null);
             await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
             return;
         }
+        printPolicy = policy;
+        if (policy.Allows("print") && policy.PrintShadowEnabled)
+        {
+            // Keep previously captured print shadows until uploaded.
+        }
+        else
+            store.ClearShadows();
         if (!policy.Allows("usb"))
         {
             if (applied.Count > 0)
@@ -689,15 +795,13 @@ internal sealed class DeviceControlEngine
             ClearWatchers();
             WriteStatus("disabled", user, policy);
             await UploadEventsAsync(registration, cancellationToken);
+            await UploadShadowsAsync(registration, cancellationToken);
             await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
             return;
         }
         try
         {
             await ApplyDevicesAsync(user, cancellationToken);
-            if (lastError.StartsWith("Не удалось", StringComparison.Ordinal) ||
-                lastError.StartsWith("Windows ", StringComparison.Ordinal))
-                lastError = "";
         }
         catch (IOException exception)
         {
@@ -707,8 +811,150 @@ internal sealed class DeviceControlEngine
         EnsureWatchers();
         WriteStatus(UsbPolicy.Status(policy), user, policy);
         await UploadEventsAsync(registration, cancellationToken);
+        await UploadShadowsAsync(registration, cancellationToken);
         await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
     }
+
+    private async Task PrintLoopAsync(CancellationToken cancellationToken)
+    {
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try { printSpool.Observe(printPolicy); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException) { }
+            try { await Task.Delay(100, cancellationToken); }
+            catch (OperationCanceledException) { break; }
+        }
+    }
+
+    private void HandlePrintSpool(DateTime at, Dictionary<string, string> context, byte[]? shadow, string? fileName,
+        string? mediaType, bool truncated)
+    {
+        var current = printPolicy;
+        if (current?.Allows("print") != true || !current.PrintShadowEnabled || shadow is null ||
+            fileName is null || mediaType is null)
+            return;
+        try
+        {
+            var eventId = Guid.NewGuid();
+            var shadowId = Guid.NewGuid();
+            var fields = new Dictionary<string, string>(context, StringComparer.Ordinal)
+            {
+                ["shadowId"] = shadowId.ToString("D"),
+                ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(shadow)),
+                ["fileName"] = fileName,
+                ["mediaType"] = mediaType,
+                ["shadowTruncated"] = truncated ? "true" : "false"
+            };
+            var (sid, session) = ResolvePrintOwner(fileName, at);
+            store.WriteShadow(new ShadowCopy(shadowId, eventId, "print", fileName, mediaType, shadow, truncated, at));
+            store.WriteEvent(new ClientEvent(eventId, at, "print", "windows-print-spool", sid,
+                session.ToString(CultureInfo.InvariantCulture), "print-shadow-captured", "observed", fields));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+            CryptographicException or InvalidOperationException or ArgumentException) { }
+    }
+
+    private (string Sid, int SessionId) ResolvePrintOwner(string fileName, DateTime at)
+    {
+        var active = UsbControlApi.ActiveUser();
+        var owner = "";
+        var bestDistance = double.MaxValue;
+        try
+        {
+            using var jobs = new ManagementObjectSearcher("SELECT JobId,Owner,TimeSubmitted FROM Win32_PrintJob");
+            foreach (ManagementObject job in jobs.Get())
+            {
+                var candidate = (job["Owner"]?.ToString() ?? "").Trim();
+                if (candidate.Length == 0)
+                    continue;
+                var distance = 0d;
+                try
+                {
+                    if (job["TimeSubmitted"] is { } submitted && submitted is not DBNull)
+                    {
+                        var time = Convert.ToDateTime(submitted, CultureInfo.InvariantCulture);
+                        distance = Math.Abs((time - at.ToLocalTime()).TotalSeconds);
+                    }
+                }
+                catch (Exception exception) when (exception is FormatException or InvalidCastException or ArgumentException) { }
+                if (owner.Length == 0 || distance < bestDistance)
+                {
+                    owner = candidate;
+                    bestDistance = distance;
+                }
+            }
+        }
+        catch (Exception exception) when (exception is ManagementException or COMException or InvalidOperationException
+            or UnauthorizedAccessException) { }
+        if (owner.Length == 0)
+            return active is not null ? (active.Sid, active.SessionId) : ("S-1-5-18", 0);
+        if (active is not null && string.Equals(active.Name, owner, StringComparison.OrdinalIgnoreCase))
+            return (active.Sid, active.SessionId);
+        string? sidValue = null;
+        try
+        {
+            sidValue = (new NTAccount(owner).Translate(typeof(SecurityIdentifier)) as SecurityIdentifier)?.Value;
+            if (sidValue is null && !owner.Contains('\\'))
+                sidValue = (new NTAccount(Environment.MachineName, owner).Translate(typeof(SecurityIdentifier)) as SecurityIdentifier)?.Value;
+        }
+        catch (Exception exception) when (exception is IdentityNotMappedException or ArgumentException or
+            System.Security.SecurityException or SystemException) { }
+        if (sidValue is null)
+            return active is not null ? (active.Sid, active.SessionId) : ("S-1-5-18", 0);
+        var sessionId = FindSessionForAccount(owner, sidValue);
+        return (sidValue, sessionId);
+    }
+
+    private static int FindSessionForAccount(string owner, string sid)
+    {
+        try
+        {
+            if (!WtsEnumerateSessionsW(IntPtr.Zero, 0, 1, out var buffer, out var count))
+                return 0;
+            try
+            {
+                var size = Marshal.SizeOf<WtsSessionInfo>();
+                for (var i = 0; i < count; i++)
+                {
+                    var info = Marshal.PtrToStructure<WtsSessionInfo>(IntPtr.Add(buffer, i * size));
+                    if (info.SessionId == 0)
+                        continue;
+                    if (!WtsQuerySessionInformationW(IntPtr.Zero, info.SessionId, 5, out var userPtr, out var userBytes) ||
+                        userPtr == IntPtr.Zero)
+                        continue;
+                    try
+                    {
+                        var user = userBytes > 2 ? Marshal.PtrToStringUni(userPtr) ?? "" : "";
+                        if (user.Length == 0)
+                            continue;
+                        if (string.Equals(owner, user, StringComparison.OrdinalIgnoreCase) ||
+                            owner.EndsWith("\\" + user, StringComparison.OrdinalIgnoreCase))
+                            return info.SessionId;
+                    }
+                    finally { WtsFreeMemory(userPtr); }
+                }
+            }
+            finally { WtsFreeMemory(buffer); }
+        }
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException) { }
+        return 0;
+    }
+
+#pragma warning disable 0649
+    private struct WtsSessionInfo
+    {
+        public int SessionId;
+        public IntPtr WinStationName;
+        public int State;
+    }
+#pragma warning restore 0649
+
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool WtsEnumerateSessionsW(IntPtr server, int reserved, int version, out IntPtr info, out int count);
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool WtsQuerySessionInformationW(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes);
+    [DllImport("wtsapi32.dll")]
+    private static extern void WtsFreeMemory(IntPtr memory);
 
     private static ActiveUserInfo SystemUser() =>
         new("S-1-5-18", "NT AUTHORITY\\SYSTEM", new HashSet<string>(StringComparer.OrdinalIgnoreCase), 0);
@@ -740,6 +986,29 @@ internal sealed class DeviceControlEngine
         {
             if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
                 return;
+        }
+    }
+
+    private async Task UploadShadowsAsync(RegisteredClient registration, CancellationToken cancellationToken)
+    {
+        if (server is null || printPolicy is not { } current || !current.Allows("print") || !current.PrintShadowEnabled)
+            return;
+        var shadows = store.PeekShadows(20);
+        if (shadows.Count == 0)
+            return;
+        try
+        {
+            foreach (var (path, shadow) in shadows)
+            {
+                await server.SendShadowCopyAsync(registration.Credentials, shadow, cancellationToken);
+                store.AcknowledgeShadows([(path, shadow)]);
+            }
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or IOException or
+            InvalidDataException or JsonException)
+        {
+            if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                throw;
         }
     }
 
@@ -788,6 +1057,7 @@ internal sealed class DeviceControlEngine
     {
         var devices = UsbControlApi.Disks();
         var present = new HashSet<string>(StringComparer.Ordinal);
+        string? failure = null;
         foreach (var device in devices)
         {
             present.Add(device.Key);
@@ -795,32 +1065,22 @@ internal sealed class DeviceControlEngine
                 device.Volumes.AddRange(existing.Snapshot.Volumes);
             var (decision, policyMode) = Decide(device, policy!, user);
             var isNew = !tracked.ContainsKey(device.Key);
+            var previous = isNew ? null : existing;
+            var changed = previous is not null && (previous.Decision != decision || previous.PolicyMode != policyMode);
             if (isNew)
-            {
-                tracked[device.Key] = new TrackedDevice(device, decision, policyMode);
                 EmitMount(device, user, policyMode, decision, unmount: false);
-                if (decision is "blocked" or "readonly")
-                    EmitEnforcement(device, user, policyMode, decision);
-            }
-            else
-            {
-                var previous = existing!;
-                if (previous.Decision != decision || previous.PolicyMode != policyMode)
-                {
-                    tracked[device.Key] = new TrackedDevice(device, decision, policyMode);
-                    if (decision is "blocked" or "readonly")
-                        EmitEnforcement(device, user, policyMode, decision);
-                }
-                else
-                {
-                    // Preserve fresher drive letters/labels while keeping the same decision.
-                    tracked[device.Key] = new TrackedDevice(device, decision, policyMode);
-                }
-            }
+            tracked[device.Key] = new TrackedDevice(device, decision, policyMode);
             if (device.DiskNumber >= 0 && decision is "blocked" or "readonly" or "allowed" or "monitored")
             {
+                var hadApplied = applied.ContainsKey(device.Key);
                 if (!EnsureEnforcement(device, decision))
-                    lastError = "Не удалось применить режим USB к устройству.";
+                {
+                    failure = lastError;
+                }
+                else if (decision is "blocked" or "readonly" && (isNew || changed || !hadApplied))
+                {
+                    EmitEnforcement(device, user, policyMode, decision);
+                }
             }
         }
         foreach (var key in tracked.Keys.Where(key => !present.Contains(key)).ToArray())
@@ -831,6 +1091,11 @@ internal sealed class DeviceControlEngine
             if (applied.Remove(key))
                 SaveApplied();
         }
+        if (failure is not null)
+            lastError = failure;
+        else if (lastError.StartsWith("Не удалось применить режим USB", StringComparison.Ordinal) ||
+                 lastError.StartsWith("Windows ", StringComparison.Ordinal))
+            lastError = "";
         await Task.CompletedTask;
     }
 
@@ -852,7 +1117,7 @@ internal sealed class DeviceControlEngine
         {
             if (!UsbControlApi.ApplyState(device.DiskNumber, true, false, out var error))
             {
-                lastError = error;
+                lastError = "Не удалось применить режим USB: " + error;
                 return false;
             }
             applied[device.Key] = new AppliedDeviceState(device.Key, device.DiskNumber, true, false, "blocked");
@@ -861,7 +1126,7 @@ internal sealed class DeviceControlEngine
         }
         if (!UsbControlApi.ApplyState(device.DiskNumber, false, true, out var readOnlyError))
         {
-            lastError = readOnlyError;
+            lastError = "Не удалось применить режим USB: " + readOnlyError;
             return false;
         }
         applied[device.Key] = new AppliedDeviceState(device.Key, device.DiskNumber, false, true, "readonly");
@@ -1084,7 +1349,8 @@ internal sealed class DeviceControlEngine
         var mode = current?.UsbControlEnabled == true ? current.UsbControlMode : "monitor";
         store.WriteStatus(new DeviceControlStatus(status, current?.Version ?? 0, mode,
             current?.UsbControlEnabled == true, DateTime.UtcNow, user.Name,
-            lastError.Length <= 200 ? lastError : lastError[..200]));
+            lastError.Length <= 200 ? lastError : lastError[..200],
+            current?.Allows("print") == true ? printSpool.Status : "disabled"));
     }
 
     private static bool Same(string[]? left, string[]? right) =>

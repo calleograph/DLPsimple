@@ -164,7 +164,7 @@ internal sealed class AgentContext : ApplicationContext
         UpdateTray();
 
         spoolTimer = new System.Windows.Forms.Timer { Interval = 100, Enabled = true };
-        spoolTimer.Tick += (_, _) => printSpool.Observe(ActivePolicy);
+        spoolTimer.Tick += (_, _) => printSpool.Observe(DeviceControlStatusReader.ReadFresh() is null ? ActivePolicy : null);
         sampleTimer = new System.Windows.Forms.Timer { Interval = 2000, Enabled = true };
         sampleTimer.Tick += (_, _) =>
         {
@@ -367,8 +367,9 @@ internal sealed class AgentContext : ApplicationContext
                 sourceStatus["keyboard"] = ActivePolicy?.Allows("keyboard") == true ? keyboard.Status : "disabled";
                 sourceStatus["clipboard"] = ActivePolicy?.Allows("clipboard") == true ? clipboard.Status : "disabled";
                 sourceStatus["file-ops"] = ActivePolicy?.Allows("file") == true ? fileMonitor.Status : "disabled";
-                sourceStatus["print-spool"] = ActivePolicy?.Allows("print") == true ? printSpool.Status : "disabled";
                 var usbControl = DeviceControlStatusReader.ReadFresh();
+                sourceStatus["print-spool"] = ActivePolicy?.Allows("print") == true
+                    ? (usbControl is not null ? usbControl.PrintSpool ?? "disabled" : printSpool.Status) : "disabled";
                 sourceStatus["usb-device"] = ActivePolicy?.Allows("usb") == true && usbControl is null ? usbMonitor.Status : "disabled";
                 sourceStatus["usb-control"] = ActivePolicy?.Allows("usb") == true
                     ? usbControl?.Status ?? "service-unavailable" : "disabled";

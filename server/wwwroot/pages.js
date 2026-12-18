@@ -874,7 +874,7 @@ export async function policies(main, { refresh }) {
       max: 8388608, value: current.shadowMaxBytes ?? 1048576,
       hint: 'От 1024 до 8388608 байт. Файлы больше лимита сохраняются частично с признаком усечения.' }),
     h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'printShadowEnabled',
-      checked: current.printShadowEnabled === true }), 'Сохранять теневые копии заданий печати из спулера (нужен доступ к спулеру)'),
+      checked: current.printShadowEnabled === true }), 'Сохранять теневые копии заданий печати из спулера'),
     h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'usbControlEnabled',
       checked: current.usbControlEnabled === true }), 'Применять режим управления USB (нужна категория «USB-накопители»)'),
     field('Режим управления USB', 'usbControlMode', { choices: { monitor: 'Мониторинг', block: 'Блокировка', readonly: 'Только чтение' },
