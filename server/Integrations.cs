@@ -4,6 +4,8 @@ using System.Net.Http.Headers;
 using System.Net.Mail;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Amazon.Runtime;
@@ -45,18 +47,18 @@ internal static class Integrations
         var scope = kind == "ldaps"
             ? Store.Require(input.Scope, "Base DN проверяемой области", 512)
             : Store.Require(input.Scope, "Область", 512, 0);
-        if (kind != "ldaps" && !string.IsNullOrWhiteSpace(input.CaPem))
-            throw new RequestError("Профильный УЦ доступен только для LDAPS.");
+        if (kind is not ("ldaps" or "syslog") && !string.IsNullOrWhiteSpace(input.CaPem))
+            throw new RequestError("Профильный УЦ доступен только для LDAPS и Syslog.");
         if (kind == "webhook")
         {
             if (password.Length is < 16 or > 128 || password.Any(char.IsControl))
                 throw new RequestError("Укажите секрет подписи вебхочу от 16 до 128 символов.");
             password = password.Trim();
         }
+        var caPem = kind is "ldaps" or "syslog" ? DirectoryProfiles.NormalizeCa(input.CaPem) : null;
         var credentials = new Details(kind == "webhook" ? "" : Store.Require(input.Username, "Пользователь", 512, 0),
             password, kind == "webhook" ? "" : scope,
-            kind == "webhook" ? "" : Store.Require(input.Target, "Цель", 512, 0),
-            kind == "ldaps" ? DirectoryProfiles.NormalizeCa(input.CaPem) : null);
+            kind == "webhook" ? "" : Store.Require(input.Target, "Цель", 512, 0), caPem);
         if (kind is "ldaps" or "s3" && (credentials.Username.Length == 0 || credentials.Password.Length == 0))
             throw new RequestError("Введите учётные данные с правом проверки интеграции.");
         if (kind == "s3" && credentials.Scope.Length == 0)
@@ -118,8 +120,12 @@ internal static class Integrations
                     message = "SMTP-сервер принял тестовое письмо.";
                     break;
                 case "syslog":
-                    await Syslog(uri, limit.Token);
-                    message = "Синтетическое сообщение отправлено. Проверьте его появление в SIEM.";
+                    await Syslog(uri, limit.Token, "DIAGNOSTIC",
+                        Cef.Line("DIAGNOSTIC", "Integration check", 1, new Dictionary<string, string>
+                        {
+                            ["msg"] = "Synthetic integration check"
+                        }), details.CaPem);
+                    message = "Синтетическое CEF-сообщение отправлено. Проверьте его появление в SIEM.";
                     break;
                 case "s3":
                     await S3(uri, details, limit.Token);
@@ -251,11 +257,27 @@ internal static class Integrations
     }
 
     internal static async Task Syslog(Uri uri, CancellationToken token, string messageId = "DIAGNOSTIC",
-        string content = "Synthetic integration check")
+        string content = "Synthetic integration check", string? caPem = null)
     {
         using var client = new TcpClient();
         await client.ConnectAsync(uri.DnsSafeHost, uri.Port > 0 ? uri.Port : 6514, token);
-        await using var stream = new SslStream(client.GetStream());
+        var certificates = caPem is null ? null : DirectoryProfiles.CertificateCollection(caPem);
+        await using var stream = new SslStream(client.GetStream(), false, (_, certificate, systemChain, errors) =>
+        {
+            if (certificates is null)
+                return errors == SslPolicyErrors.None;
+            if (certificate is null || (errors & ~SslPolicyErrors.RemoteCertificateChainErrors) != 0)
+                return false;
+            using var leaf = new X509Certificate2(certificate);
+            using var chain = new X509Chain();
+            chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            chain.ChainPolicy.CustomTrustStore.AddRange(certificates);
+            if (systemChain is not null)
+                foreach (var element in systemChain.ChainElements.Cast<X509ChainElement>().Skip(1))
+                    chain.ChainPolicy.ExtraStore.Add(element.Certificate);
+            return chain.Build(leaf);
+        });
         await stream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions { TargetHost = uri.DnsSafeHost }, token);
         var message = $"<14>1 {DateTimeOffset.UtcNow:O} - DLPsimple - {messageId} - {content}";
         var body = Encoding.UTF8.GetBytes(message);

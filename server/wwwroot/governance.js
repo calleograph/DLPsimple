@@ -398,7 +398,7 @@ export async function retention(main, { refresh }) {
 }
 
 const integrationTypes = { ldaps: 'Каталог AD по LDAPS', smtp: 'SMTP с STARTTLS', exchange: 'HTTPS-интерфейс Exchange',
-  syslog: 'Syslog по TLS', s3: 'S3-совместимое хранилище', ollama: 'Локальный API Ollama',
+  syslog: 'Syslog/CEF по TLS', s3: 'S3-совместимое хранилище', ollama: 'Локальный API Ollama',
   webhook: 'Webhook (HTTPS)' };
 const schemes = { ldaps: 'ldaps', smtp: 'smtp', syslog: 'tls' };
 const integrationStatus = (value) => value === 'ok' ? pill('Связь подтверждена', 'good')
@@ -430,8 +430,11 @@ export async function integrations(main, { refresh, session }) {
       minlength: 16, maxlength: 128, autocomplete: 'new-password',
       hint: 'Не менее 16 символов. Не отображается после сохранения.' })] : []),
     ...(kind === 'ldaps' ? [field('Base DN проверяемой области', 'scope', { placeholder: 'DC=example,DC=org', maxlength: 512, required: true,
-      hint: 'Укажите точную запись, на которую у служебной учётной записи есть право чтения.' }),
-      disclosure('УЦ этого профиля', [h('p', { class: 'subtle' }, 'Оставьте поле пустым, чтобы использовать системные УЦ.'), directoryCaField()])] : []),
+      hint: 'Укажите точную запись, на которую у служебной учётной записи есть право чтения.' })] : []),
+    ...(['ldaps', 'syslog'].includes(kind) ? [disclosure(kind === 'ldaps' ? 'УЦ этого профиля' : 'УЦ приёмника Syslog',
+      [h('p', { class: 'subtle' }, kind === 'ldaps'
+        ? 'Оставьте поле пустым, чтобы использовать системные УЦ.'
+        : 'Проверка TLS-сертификата Syslog по частному УЦ. Пустое поле использует системные УЦ.'), directoryCaField()])] : []),
     ...(kind === 'smtp' ? [h('div', { class: 'field-row' }, field('Отправитель тестового письма', 'scope', { type: 'email', required: true, maxlength: 512 }),
       field('Получатель тестового письма', 'target', { type: 'email', required: true, maxlength: 512 }))] : []),
     ...(kind === 's3' ? [h('div', { class: 'field-row' }, field('Бакет', 'scope', { required: true, maxlength: 512 }),
@@ -454,7 +457,7 @@ export async function integrations(main, { refresh, session }) {
     const check = button('Проверить', { onclick: async (event) => {
       const control = event.currentTarget;
       if (['smtp', 'syslog'].includes(item.kind) && !await confirmAction('Проверить подключение?', item.kind === 'smtp'
-        ? 'Сервер отправит тестовое письмо указанному получателю.' : 'Сервер отправит синтетическое сообщение в Syslog.', 'Выполнить проверку')) return;
+        ? 'Сервер отправит тестовое письмо указанному получателю.' : 'Сервер отправит синтетическое CEF-сообщение через Syslog по TLS.', 'Выполнить проверку')) return;
       control.disabled = true;
       try {
         const result = await api(`/integrations/${id(item.id)}/test`, { method: 'POST' });

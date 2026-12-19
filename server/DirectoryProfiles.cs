@@ -33,6 +33,14 @@ internal static partial class DirectoryProfiles
         return certificates.Count == 0 ? null : string.Join("\n", certificates.Select(item => item.Pem));
     }
 
+    internal static X509Certificate2Collection CertificateCollection(string pem)
+    {
+        var collection = new X509Certificate2Collection();
+        foreach (var item in Certificates(pem, validate: false))
+            collection.Add(X509Certificate2.CreateFromPem(item.Pem));
+        return collection;
+    }
+
     internal static Task Check(Uri address, Integrations.Details details, CancellationToken token) =>
         Connect(address, details, connection =>
         {

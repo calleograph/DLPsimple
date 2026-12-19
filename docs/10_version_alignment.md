@@ -4,7 +4,7 @@
 
 ## Как устроено в DLPsimple
 
-- Единый источник версии — файл `VERSION` (сейчас `0.27.0`), синхронизированный с `<Version>` сервера, клиента, установщика-утилиты и `client/installer/DLPsimple.iss`.
+- Единый источник версии — файл `VERSION` (сейчас `0.28.0`), синхронизированный с `<Version>` сервера, клиента, установщика-утилиты и `client/installer/DLPsimple.iss`.
 - Workflow `Signed release` проверяет, что тег имеет вид `vX.Y.Z` и совпадает с `VERSION` в коммите тега; сборка Windows подписывает EXE/MSI/утилиту и публикует их вместе с `server-release.json` (версия, образ, schema).
 - Агент передаёт свою сборку в каждом heartbeat (`version`), сервер сохраняет её в `devices.version`; `GET /api/v1/fleet/devices` и `GET /api/v1/overview` показывают версию сервера и версии станций. Установленный EXE содержит `InformationalVersion` с версией и commit-хэшем сборки.
 - Автообновление `DLPsimple Auto Update` сверяет `FileVersion` установленного EXE с версией из `/api/v1/device/update`, скачивает подписанный пакет и перезапускает агент.
@@ -87,4 +87,11 @@
 
 ### После публикации 0.26.0
 
+- Сервер dlp1 обновлён операцией `c0b08543-cd4f-4730-b697-13e9a4a19d34` (started 09:20:31Z, backup 09:20:41Z, completed 09:23:09Z, backup `dlpsimple-c0b08543-cd4f-4730-b697-13e9a4a19d34.gpg`), `/api/v1/overview`: `version: "0.26.0"`, `commit: "45428dd67aa9d0f48d18830993fbfc5c5459b67a"`, `/healthz` ok, schema 45 (миграция `045.sql`). Пакет клиента импортирован операцией `df7fdebf-691b-4b73-a995-f29f5d30d9e4` (09:23:20Z–09:24:26Z), в каталоге EXE/MSI/утилита с SHA-256, совпадающими с `SHA256SUMS`.
+- W002: автообновление 0.25.0 → 0.26.0 (`installing 0.26.0 from 0.25.0` 09:25:09Z → `task-registered` 09:25:26Z → `updated 0.25.0 -> 0.26.0` 09:25:28Z), `ProductVersion 0.26.0+45428dd67aa9d0f48d18830993fbfc5c5459b67a`, `FileVersion 0.26.0.0`, служба Running, агенты в сеансах 0 и 34 (`W002\user1`), SCM 7031 = 0.
+- Живая проверка 0.26.0 на W002: политика `live-0260` v45 (`clipboard`+`network`, флаги файлов/изображений буфера включены); в сеансе 34 при активном `notepad.exe` получены `image-copied` (PNG 160×100, 388 байт, SHA-256 `c3b96b63…cd11`), `files-copied` (2 файла, имена `alpha.txt`/`beta.txt` без путей) и `udp-endpoint-observed` (`powershell.exe`, PID 19152, UDP 45678, `0.0.0.0`, `networkService=other`, без удалённого адреса). После проверки группа снята (политика v42), 3 события удалены из БД, временные файлы и задача удалены; устройство онлайн, `queueDepth: 0`, статусы `clipboard`/`network`: `disabled`.
 - Выпуск `v0.26.0` (run `50468924503`, `test-authenticode`) опубликован 19.12.2026 09:17:21Z: https://github.com/calleograph/DLPsimple/releases/tag/v0.26.0, коммит `45428dd67aa9d0f48d18830993fbfc5c5459b67a`, schema 45 (миграция `045.sql`), образ `ghcr.io/calleograph/dlpsimple-server@sha256:855bbee6887952b02866f7a83e5b957a60d390247cfc981e6a0984824507911e`. Артефакты: EXE `95519105302990043ad972da7c1df751423070eb7a81a36c58bca90bce47d14d` (64 006 512 байт), MSI `71874ab8a38b0c64b2338e952089e84e30d4fe4a5344c230a77d7f57210c4fa7` (87 355 392 байта), утилита `9ae40ce6dc683a89ed78d65231e0c980977d0b13aa2d59faae78cee7ee981a37` (116 195 416 байт).
+
+### После публикации 0.27.0
+
+- Выпуск `v0.27.0` (run `50470230141`, `test-authenticode`) опубликован 19.12.2026 09:32:07Z: https://github.com/calleograph/DLPsimple/releases/tag/v0.27.0, коммит `8916bf412103efadafff185a75738d7871f891f1`, schema 46 (миграция `046.sql`), образ `ghcr.io/calleograph/dlpsimple-server@sha256:ca15161828b8fdf3085f6c5035c56e3a1297634a17df86ab54f7b3466b50b54c`. Артефакты: EXE `60343e6ee0fc98376e5ec8b80992d3ae765512a73e01ecb30744d6ca9d41b214` (64 032 328 байт), MSI `0c1f1e8b5d11b214dfec57c2a7a65dd93478a693591246364813d36ff7ba75b7` (87 355 392 байта), утилита `4aafe621188d70f156df9e126b136cf4956d123d7275cbd713f2d46aecda261b` (116 195 416 байт).

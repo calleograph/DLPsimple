@@ -2228,7 +2228,7 @@ def verify_keyboard_policy(call, enrollment):
     call("POST", "/devices/" + device["deviceId"] + "/revoke", actor="admin", status=204)
 
 
-def verify_api_and_webhooks(call, enrollment):
+def verify_api_and_webhooks(call, enrollment, ca_path):
     settings = call("GET", "/settings", actor="admin")
     expect(settings.get("apiEnabled") is False, "public API is disabled by default")
     common = {key: settings[key] for key in ("organization", "timezone", "retentionDays",
@@ -2276,6 +2276,19 @@ def verify_api_and_webhooks(call, enrollment):
     device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname="webhook-client"))
     call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["clipboard"], applications=[],
          group=group, description="Webhook clipboard policy"))
+    ca_pem = pathlib.Path(ca_path).read_text()
+    call("POST", "/integrations", actor="admin", status=400, data={"name": "Bad syslog CA", "kind": "syslog",
+         "endpoint": "tls://syslog.example.test:6514", "username": "", "password": "", "scope": "", "target": "",
+         "caPem": "not a certificate"})
+    call("POST", "/integrations", actor="admin", status=400, data={"name": "Webhook CA rejected", "kind": "webhook",
+         "endpoint": "https://hooks.example.test/hook", "username": "", "password": "Synthetic webhook secret 123",
+         "scope": "", "target": "", "caPem": ca_pem})
+    syslog_ca = call("POST", "/integrations", actor="admin", data={"name": "Synthetic syslog CEF", "kind": "syslog",
+         "endpoint": "tls://syslog.example.test:6514", "username": "", "password": "", "scope": "", "target": "",
+         "caPem": ca_pem})
+    expect(any(row["id"] == syslog_ca["id"] and row["kind"] == "syslog" for row in call("GET", "/integrations", actor="admin")),
+           "syslog integration with private CA is stored")
+    call("DELETE", f"/integrations/{syslog_ca['id']}", actor="admin", status=204)
     call("POST", "/integrations", actor="admin", status=400, data={"name": "Short secret", "kind": "webhook",
          "endpoint": "https://hooks.example.test/hook", "username": "", "password": "short", "scope": "", "target": ""})
     webhook = call("POST", "/integrations", actor="admin", data={"name": "Synthetic webhook", "kind": "webhook",
@@ -2751,7 +2764,7 @@ def smoke(config):
         verify_multiuser(call, analyst["username"])
         verify_keyboard_policy(call, enrollment)
         verify_detectors_and_presets(call, enrollment)
-        verify_api_and_webhooks(call, enrollment)
+        verify_api_and_webhooks(call, enrollment, api.config.ca)
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 
 

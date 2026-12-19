@@ -68,6 +68,7 @@ with tempfile.TemporaryDirectory() as work:
     assert incident['id'].encode() in (root/'capture'/'smtp.log').read_bytes() or b'ib@example.test' in (root/'capture'/'smtp.log').read_bytes()
     syslog = (root/'capture'/'syslog.log').read_text().splitlines()[-1]
     assert 'DLP-INCIDENT' in syslog and incident['id'] in syslog and event_id in syslog
+    assert 'DLP-INCIDENT CEF:0|DLPsimple|DLPsimple|' in syslog and 'cs1=' + incident['id'] in syslog and 'cs2=' + event_id in syslog
     assert event['action'] not in syslog and 'approved-app' not in syslog
     object_ip = (root/'object-ip').read_text().strip()
     url = f'https://object-fixture:9000/sample-evidence/dlpsimple/evidence/{c["id"]}/{material["id"]}.bin'

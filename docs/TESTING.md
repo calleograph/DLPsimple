@@ -94,11 +94,21 @@ Windows CI запускает установленный EXE с защищённ
 - Nextcloud 32.0.15. Проверена цепочка WebDAV `PUT`, событие Activity, приём в DLPsimple, привязка к делу, снимок видимой строки в Chromium, SHA-256 исходного PNG, OCR и PDF.
 - Nextcloud 32.0.15 и Talk 22.0.20. В PDF сверены разрешённая фраза Talk, префикс WebDAV-поиска, количество результатов и идентификатор запроса. Для второго сообщения сохранён только факт публикации. [Результаты испытаний источников v0.6.0](SOURCE-EVIDENCE-060.md)
 
+## Результаты для v0.26.0
+
+- **Файлы и изображения буфера обмена**: миграция `045.sql` (schema 45), политика `clipboardFilesEnabled`/`clipboardImagesEnabled` (только с категорией `clipboard`), события `files-copied`/`image-copied` без содержимого, серверная валидация, метки/отчёты/UI; клиентский `ClipboardMetadata`.
+- **UDP-сокеты сети**: `NetworkMonitor` (`GetExtendedUdpTable`), событие `udp-endpoint-observed` (`protocol=udp`, приложение, PID, локальный адрес/порт, `networkService`), серверная валидация/метка/отчёт/UI.
+- **Выпуск**: run `50468924503` (`test-authenticode`) опубликован 2026-12-19 09:17:21Z https://github.com/calleograph/DLPsimple/releases/tag/v0.26.0, коммит `45428dd67aa9d0f48d18830993fbfc5c5459b67a`; EXE `95519105302990043ad972da7c1df751423070eb7a81a36c58bca90bce47d14d` (64 006 512 байт), MSI `71874ab8a38b0c64b2338e952089e84e30d4fe4a5344c230a77d7f57210c4fa7` (87 355 392 байта), утилита `9ae40ce6dc683a89ed78d65231e0c980977d0b13aa2d59faae78cee7ee981a37` (116 195 416 байт), образ `ghcr.io/calleograph/dlpsimple-server@sha256:855bbee6887952b02866f7a83e5b957a60d390247cfc981e6a0984824507911e`, schema 45.
+- **Локальные проверки**: Release-сборки сервера, клиента и утилизатора, клиентские тесты (включая `ClipboardMetadata`), `node --check`; `tests/server-smoke.py` на чистом HTTPS/PostgreSQL 17 (образ `dlpsimple-server:clipboard`, миграция `045.sql`) — exit 0.
+- **Стенд dlp1**: операция `c0b08543-cd4f-4730-b697-13e9a4a19d34` (09:20:31Z–09:23:09Z, backup `dlpsimple-c0b08543-cd4f-4730-b697-13e9a4a19d34.gpg`), schema 45; импорт пакета `df7fdebf-691b-4b73-a995-f29f5d30d9e4` (09:23:20Z–09:24:26Z). W002 автообновление 0.25.0 → 0.26.0 (`installing 0.26.0 from 0.25.0` 09:25:09Z → `updated 0.25.0 -> 0.26.0` 09:25:28Z), `ProductVersion 0.26.0+45428dd67aa9d0f48d18830993fbfc5c5459b67a`, служба Running, агенты в сеансах 0 и 34 (`W002\user1`), SCM 7031 = 0.
+- **Живая проверка W002**: политика `live-0260` v45; в сеансе 34 при активном `notepad.exe` доставлены `image-copied` (PNG 160×100, 388 байт, SHA-256 `c3b96b63…cd11`), `files-copied` (2 файла: `alpha.txt`, `beta.txt` без путей) и `udp-endpoint-observed` (`powershell.exe`, PID 19152, UDP 45678, `localAddress=0.0.0.0`, `networkService=other`, без удалённого адреса). После проверки группа снята (v42), 3 события удалены из БД, временные файлы и задача удалены; статусы `clipboard`/`network` снова `disabled`.
+
 ## Результаты для v0.27.0
 
 - **Месячные шарды событий**: миграция `046.sql` (schema 46, таблица `event_shards`), `GET/POST /event-shards`, `DELETE /event-shards/{month}`, агрегатные таблицы `event_shard_YYYYMM` за UTC-месяц по дню/устройству/категории/источнику/действию, транзакционный advisory-lock, метрики строк/размера и оценка сырого объёма, аудит `build_event_shard`/`delete_event_shard`, UI «Эксплуатация → Шарды событий».
 - **Локальные проверки**: Release-сборки сервера, клиента и утилизатора, клиентские тесты, `node --check`; `tests/server-smoke.py` на чистом HTTPS/PostgreSQL 17 (образ `dlpsimple-server:shards`, миграция `046.sql`) — exit 0: список месяцев, сборка `2025-01`, повтор `409`, отказы `400/403`, удаление с сохранением сырого события в `events` (поиск с периодом 2025-01), аудит, повторное удаление `404`.
-- **Стенд dlp1 и W002 (0.27.0)**: фиксируется в отчёте выпуска и `docs/20_cluster_shards.md`.
+- **Выпуск**: run `50470230141` (`test-authenticode`) опубликован 2026-12-19 09:32:07Z https://github.com/calleograph/DLPsimple/releases/tag/v0.27.0, коммит `8916bf412103efadafff185a75738d7871f891f1`; EXE `60343e6ee0fc98376e5ec8b80992d3ae765512a73e01ecb30744d6ca9d41b214` (64 032 328 байт), MSI `0c1f1e8b5d11b214dfec57c2a7a65dd93478a693591246364813d36ff7ba75b7`, утилита `4aafe621188d70f156df9e126b136cf4956d123d7275cbd713f2d46aecda261b`, образ `ghcr.io/calleograph/dlpsimple-server@sha256:ca15161828b8fdf3085f6c5035c56e3a1297634a17df86ab54f7b3466b50b54c`, schema 46.
+- **Стенд dlp1 и W002 (0.27.0)**: живая проверка шардов и автообновление фиксируются в отчёте выпуска и `docs/20_cluster_shards.md`.
 
 ## Результаты для v0.25.0
 

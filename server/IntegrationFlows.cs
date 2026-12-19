@@ -57,7 +57,25 @@ internal static class IntegrationFlows
                 await Integrations.Smtp(connector.Uri, connector.Details, token, "DLPsimple — уведомление об инциденте",
                     $"В DLPsimple зарегистрирован инцидент {id:D}. Откройте консоль под своей учётной записью.");
             else
-                await Integrations.Syslog(connector.Uri, token, "DLP-INCIDENT", incident.GetRawText());
+            {
+                var severity = incident.GetProperty("severity").GetString() switch
+                {
+                    "critical" => 10,
+                    "high" => 8,
+                    "medium" => 5,
+                    _ => 3
+                };
+                var line = Cef.Line("INCIDENT", "DLP incident", severity, new Dictionary<string, string>
+                {
+                    ["externalId"] = id.ToString("D"),
+                    ["cs1Label"] = "incidentId",
+                    ["cs1"] = id.ToString("D"),
+                    ["cs2Label"] = "eventId",
+                    ["cs2"] = incident.GetProperty("eventId").GetString() ?? "",
+                    ["outcome"] = incident.GetProperty("status").GetString() ?? ""
+                });
+                await Integrations.Syslog(connector.Uri, token, "DLP-INCIDENT", line, connector.Details.CaPem);
+            }
             return Results.NoContent();
         });
     }

@@ -1,5 +1,12 @@
 # Изменения
 
+## 0.28.0 — интеграции: Syslog/CEF и частный УЦ приёмника
+
+- **Syslog/CEF**: проверка интеграции `syslog` отправляет синтетическое CEF-сообщение `DIAGNOSTIC` (RFC 5424 + TLS), доставка инцидента — `CEF:0|DLPsimple|DLPsimple|<версия>|INCIDENT|DLP incident|<severity>` с `externalId`, `cs1`/`cs2` (ID инцидента/события) и `outcome`; действие/приложение события и контекст в SIEM не передаются. Экранирование CEF — `Cef.Line`.
+- **Частный УЦ для Syslog**: `POST /integrations` принимает `caPem` (1–8 сертификатов УЦ, до 64 КиБ) для `syslog` наравне с `ldaps`; TLS-проверка приёмника строит цепочку с `CustomRootTrust` по профильному УЦ, проверяет имя хоста и срок действия; неверный PEM/не-УЦ отклоняется с `400`; в UI добавлено поле «УЦ приёмника Syslog».
+- **Остаточные направления среза 7**: AD/ALD Pro покрываются LDAPS-профилями (ALD Pro — LDAP-совместимый каталог); ICAP, внешний ML-сервер (речь/лица/биометрия) и краулеры SMB/NFS не развёрнуты по причинам в `docs/21_integrations_syslog_cef.md` и `docs/LIMITATIONS.md`; Power BI/прямой SQL и СКУД CSV вынесены в под-срез 7B (`docs/22_bi_sql_access.md`, `docs/23_skud_import.md`).
+- **Проверки**: Release-сборки сервера/клиента/утилизатора, `node --check`, `tests/server-smoke.py` на чистом HTTPS/PostgreSQL 17 (проверки `caPem` Syslog/Webhook и хранения Syslog-интеграции с УЦ), `tests/integration-flows-smoke.py` (CEF в Syslog-сообщении инцидента); живая проверка dlp1 (0.28.0) с локальным TLS-приёмником — в отчёте выпуска.
+
 ## 0.27.0 — кластер/ClickHouse-гибрид: месячные шарды событий
 
 - **Месячные агрегатные шарды**: миграция `046.sql` (schema 46, таблица `event_shards`); `POST /api/v1/event-shards` с `month=ГГГГ-ММ` создаёт в PostgreSQL таблицу `event_shard_YYYYMM` с агрегацией событий `events` за UTC-месяц по дню, устройству, категории, источнику и действию (`day`, `device_id`, `category`, `source`, `action`, `events`), сохраняет строки, размер (`pg_total_relation_size`), оценку сырого объёма и автора; повтор — `409`, неверный месяц — `400`, сборка блокируется транзакционным advisory-lock и пишет аудит `build_event_shard`.
