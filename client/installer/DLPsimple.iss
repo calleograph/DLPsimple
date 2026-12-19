@@ -145,22 +145,6 @@ begin
   end;
 end;
 
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep = ssPostInstall then
-  begin
-    if not ApplyDeploymentFiles() then
-      Log('DLPsimple: файлы комплекта установки применены не полностью.');
-    ApplyProtectionFlags();
-  end;
-end;
-
-procedure DeinitializeSetup();
-begin
-  if StealthRequested() then
-    RegDeleteKeyIncludingSubkeys(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{D45FBA6B-5C4E-4419-A8A6-EDB467B75509}_is1');
-end;
-
 function StealthRequested(): Boolean;
 begin
   Result := ExpandConstant('{param:STEALTH|0}') = '1';
@@ -214,6 +198,22 @@ begin
   end;
 end;
 
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+  begin
+    if not ApplyDeploymentFiles() then
+      Log('DLPsimple: файлы комплекта установки применены не полностью.');
+    ApplyProtectionFlags();
+  end;
+end;
+
+procedure DeinitializeSetup();
+begin
+  if StealthRequested() then
+    RegDeleteKeyIncludingSubkeys(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{D45FBA6B-5C4E-4419-A8A6-EDB467B75509}_is1');
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
@@ -231,6 +231,7 @@ begin
     end;
   end;
 end;
+
 
 procedure StopDeviceControlService();
 var
