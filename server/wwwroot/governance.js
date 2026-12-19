@@ -21,6 +21,7 @@ const supportedFields = {
   documentText: 'Извлечённый текст документа', documentMedia: 'Тип документа', documentBytes: 'Размер документа в байтах',
   keyboardText: 'Введённый текст', clipboardText: 'Текст из буфера обмена',
   scriptText: 'Команда или сценарий PowerShell',
+  commandLine: 'Командная строка процесса',
   screenshotId: 'Идентификатор снимка экрана',
   recordingId: 'Идентификатор видеозаписи или аудиозаписи', durationMs: 'Длительность записи, мс',
   format: 'Формат записи (dlpmedia, wav)', frames: 'Число кадров записи', target: 'Область записи (screen, window)',

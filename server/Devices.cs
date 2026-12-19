@@ -35,7 +35,7 @@ internal static partial class Devices
         "formAction", "formMethod", "formFieldCount", "formFields",
         "initiatorPid", "initiatorApplication", "initiatorSource",
         "recordingId", "format", "frames", "target",
-        "wmClass", "tty", "logPath", "logLine"
+        "wmClass", "tty", "logPath", "logLine", "commandLine"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -748,7 +748,7 @@ internal static partial class Devices
                 discarded++;
                 continue;
             }
-            if (sourceKind == "windows" && !ValidateWindowsOperation(category, source, action, result, account, session, fields))
+            if (sourceKind == "windows" && !ValidateWindowsOperation(category, source, action, result, account, session, fields, policy))
             {
                 discarded++;
                 continue;
@@ -908,7 +908,7 @@ internal static partial class Devices
     }
 
     private static bool ValidateWindowsOperation(string category, string source, string action, string result, string account,
-        string session, Dictionary<string, string> fields)
+        string session, Dictionary<string, string> fields, JsonElement policy)
     {
         if (category is "video" or "camera" or "microphone" ||
             source is "windows-video" or "windows-camera" or "windows-microphone")
@@ -1064,6 +1064,11 @@ internal static partial class Devices
         }
 
         fields.Remove("runspaceId");
+        if (fields.TryGetValue("commandLine", out var commandLine) &&
+            (category != "process" || source != "windows-security" || action != "process-started" || result != "observed" ||
+             !policy.TryGetProperty("commandLineCaptureEnabled", out var commandLineEnabled) || !commandLineEnabled.GetBoolean() ||
+             commandLine.Length is 0 or > 1024 || commandLine.Any(ch => char.IsControl(ch) && ch is not ('\t' or '\r' or '\n'))))
+            return false;
         if (category != "administration")
             return true;
 
@@ -1161,6 +1166,14 @@ internal static partial class Devices
                 };
                 if (unixValue is not null)
                     values[item.Name] = unixValue;
+                continue;
+            }
+            if (item.Name == "commandLine")
+            {
+                if (sourceKind == "windows" && category == "process" && item.Value.ValueKind == JsonValueKind.String &&
+                    item.Value.GetString() is { Length: > 0 and <= 1024 } commandLine &&
+                    !commandLine.Any(character => char.IsControl(character) && character is not ('\t' or '\r' or '\n')))
+                    values[item.Name] = commandLine;
                 continue;
             }
             if (item.Name == "scriptText")

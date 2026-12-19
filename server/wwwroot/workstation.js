@@ -189,7 +189,7 @@ function eventContextRows(event, limit = 7) {
     initiatorPid: 'PID инициатора', initiatorApplication: 'Приложение-инициатор', initiatorSource: 'Источник атрибуции',
     commandText: 'Команда терминала', clipboardText: 'Текст буфера обмена',
     format: 'Формат записи', target: 'Область записи', wmClass: 'WM_CLASS', tty: 'Терминал',
-    logPath: 'Лог-файл', logLine: 'Строка лога',
+    logPath: 'Лог-файл', logLine: 'Строка лога', commandLine: 'Командная строка процесса',
   };
   return Object.entries(context).filter(([key, value]) => !hidden.has(key) && value !== '' && value !== null
     && value !== undefined).slice(0, limit).map(([key, value]) => {
@@ -242,6 +242,10 @@ function eventTableDetails(item) {
     const text = context.scriptText.replace(/\s+/g, ' ');
     rows.unshift(`Команда: ${text.length > 160 ? text.slice(0, 157) + '…' : text}`);
   }
+  if (typeof context.commandLine === 'string' && context.commandLine) {
+    const text = context.commandLine.replace(/\s+/g, ' ');
+    rows.unshift(`Командная строка: ${text.length > 160 ? text.slice(0, 157) + '…' : text}`);
+  }
   if (item.result && !['observed', 'reported', 'success'].includes(item.result))
     rows.push(`Результат: ${val(item.resultLabel || item.result)}`);
   return rows.join(' · ') || '—';
@@ -269,6 +273,8 @@ function openEventDialog(item, device, canViewScreenshots, canInvestigate = fals
   if (item.category === 'clipboard' && typeof context.clipboardText === 'string' && context.clipboardText)
     parts.push(h('section', {}, h('strong', { class: 'ws-script-label' }, 'Текст из буфера обмена'), h('pre', { class: 'ws-typed' }, context.clipboardText)));
   if (context.scriptText) parts.push(scriptBlock(item));
+  if (typeof context.commandLine === 'string' && context.commandLine)
+    parts.push(h('section', {}, h('strong', { class: 'ws-script-label' }, 'Командная строка процесса'), h('pre', { class: 'ws-typed' }, context.commandLine)));
   if (item.category === 'screen' && context.screenshotId) {
     if (canViewScreenshots) {
       const src = apiPath(`/fleet/devices/${id(device.id)}/screenshots/${id(context.screenshotId)}`);

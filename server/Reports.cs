@@ -171,7 +171,7 @@ internal static class Reports
             "windows-security" when item.Category == "session" =>
                 ["eventId", "recordId", "logonType", "wtsSessionId"],
             "windows-security" when item.Category == "process" =>
-                ["eventId", "recordId", "application", "processId", "parentProcessId", "status"],
+                ["eventId", "recordId", "application", "processId", "parentProcessId", "status", "commandLine"],
             "windows-event-forwarding" when item.Origin == "wef" =>
                 ["eventId", "recordId", "logonType", "groupSid", "memberSid", "directoryAttribute", "objectId", "operationId", "protocol"],
             "windows-powershell" or "powershell-7" when item.Category == "powershell" =>

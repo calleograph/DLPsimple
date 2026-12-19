@@ -381,7 +381,7 @@ internal static class ContentRules
     private static Condition Validate(Condition input)
     {
         var field = Store.Require(input.Field, "Поле правила", 64);
-        if (field is not ("action" or "result" or "source" or "account" or "documentText" or "keyboardText" or "clipboardText" or "scriptText") &&
+        if (field is not ("action" or "result" or "source" or "account" or "documentText" or "keyboardText" or "clipboardText" or "scriptText" or "commandLine") &&
             !Devices.IsMetadata(field))
             throw new RequestError("Укажите поддерживаемое поле правила.");
         var mode = Store.EnumValue(input.Mode, "Сравнение", "equals", "contains", "regex", "dictionary", "detector");

@@ -221,7 +221,7 @@ internal sealed class EventCollector(Storage storage, string account)
             4647 => ["TargetLogonId"],
             4800 or 4801 => ["TargetLogonId", "SessionId"],
             4656 or 4663 => ["SubjectLogonId", "ObjectType", "ObjectName", "AccessMask", "ProcessName"],
-            4688 => ["SubjectLogonId", "NewProcessName", "NewProcessId", "ProcessId"],
+            4688 => ["SubjectLogonId", "NewProcessName", "NewProcessId", "ProcessId", "ProcessCommandLine"],
             4689 => ["SubjectLogonId", "ProcessName", "ProcessId", "Status"],
             >= 4697 and <= 4702 => ["SubjectLogonId"],
             4719 => ["SubjectLogonId", "SubcategoryGuid", "AuditPolicyChanges"],

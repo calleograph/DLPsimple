@@ -94,6 +94,14 @@ Require(rejectedInstallerRange, "installer tool accepted a reversed IPv4 range")
 var timestamp = new DateTime(2026, 12, 7, 9, 0, 0, DateTimeKind.Utc);
 ActivityObservationSmoke.Verify();
 var deviceId = Guid.Parse("174ac79e-6b58-462b-b410-1dc85f93c52a");
+var redacted = CommandLineRedaction.Redact("powershell.exe -NoProfile -Password \"S3cret!\" -Token abc123 --api-key=xyz Authorization: Bearer tok.en keep-me");
+Require(redacted is not null && !redacted.Contains("S3cret") && !redacted.Contains("abc123") &&
+        !redacted.Contains("xyz") && !redacted.Contains("tok.en") && redacted.Contains("keep-me") &&
+        redacted.Contains("***"), "command line secret redaction failed");
+Require(CommandLineRedaction.Redact("  ") is null &&
+        CommandLineRedaction.Redact("echo " + new string('a', 2000))!.Length == 1024 &&
+        CommandLineRedaction.Redact("safe\u0001command") == "safecommand",
+    "command line cleaning or length bound failed");
 var policy = new ClientPolicy(2, true, ["process", "powershell", "administration", "session"], ["notepad.exe"], null, null);
 Require((policy with { Applications = ["*"] }).AllowsApplication("anything.exe") &&
         policy.AllowsApplication("notepad.exe") && !policy.AllowsApplication("other.exe"),
@@ -390,7 +398,19 @@ var fields = new Dictionary<string, string?>
 var process = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4688, 41, timestamp, fields, policy);
 Require(process is { Category: "process", Session: "0x137" }, "allowed process was not converted");
 Require(process!.Context["application"] == "notepad.exe" && process.Context["processId"] == "1168" &&
-    process.Context["parentProcessId"] == "104", "process details were normalized incorrectly");
+    process.Context["parentProcessId"] == "104" && !process.Context.ContainsKey("commandLine"),
+    "process details were normalized incorrectly");
+fields["ProcessCommandLine"] = "notepad.exe C:\\Synthetic.txt -Password Hunter2";
+var withoutCommandLine = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4688, 44,
+    timestamp, fields, policy);
+Require(withoutCommandLine is not null && !withoutCommandLine.Context.ContainsKey("commandLine"),
+    "command line was captured without explicit policy");
+var commandLinePolicy = policy with { CommandLineCaptureEnabled = true };
+var withCommandLine = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4688, 45,
+    timestamp, fields, commandLinePolicy);
+Require(withCommandLine?.Context.GetValueOrDefault("commandLine") == "notepad.exe C:\\Synthetic.txt -Password ***" &&
+    !JsonSerializer.Serialize(withCommandLine, options).Contains("Hunter2"),
+    "explicit policy command line was not redacted");
 var payload = JsonSerializer.Serialize(process, options);
 Require(!payload.Contains(secret) && !payload.Contains("Windows\\\\Notepad") && payload.Contains("2026-12-07T09:00:00Z"),
     "non-allowed field or non-UTC timestamp in the upload");

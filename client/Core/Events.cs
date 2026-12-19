@@ -26,7 +26,8 @@ public sealed record ClientPolicy(
     int CameraDurationSeconds = 10, int CameraIntervalSeconds = 300, int CameraFrameIntervalMs = 500,
     int CameraJpegQuality = 55, int CameraMaxSide = 1280, int CameraMaxBytes = 4194304,
     int MicrophoneDurationSeconds = 10, int MicrophoneIntervalSeconds = 300,
-    int MicrophoneSampleRate = 16000, int MicrophoneMaxBytes = 8388608)
+    int MicrophoneSampleRate = 16000, int MicrophoneMaxBytes = 8388608,
+    bool CommandLineCaptureEnabled = false)
 {
     public int EffectiveShadowMaxBytes => Math.Clamp(ShadowMaxBytes, 1024, 8388608);
     public int EffectiveNetworkMaxEvents => Math.Clamp(NetworkMaxEventsPerMinute, 30, 600);
@@ -167,6 +168,9 @@ public static class WindowsEvents
                         IncludeNumber(context, "parentProcessId", Read("ProcessId"), hex: true);
                     else
                         IncludeNumber(context, "status", Read("Status"), hex: true);
+                    if (starting && policy.CommandLineCaptureEnabled &&
+                        CommandLineRedaction.Redact(Read("ProcessCommandLine")) is { Length: > 0 } commandLine)
+                        context["commandLine"] = commandLine;
                     break;
                 case 4719 when policy.Allows("administration"):
                     if (account is null || session is null || !auditSuccess || auditFailure ||

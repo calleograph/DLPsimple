@@ -133,6 +133,10 @@
 
 Проверка отражает доступность с сервера. Она не устанавливает принадлежность ресурса к этому экземпляру и не проверяет разрешение DNS на других компьютерах. Адрес в настройках не меняет сетевую привязку, сертификат или конфигурацию обратного прокси.
 
+## Командная строка процессов
+
+Политика группы может включать `commandLineCaptureEnabled` (только вместе с категорией `process`; по умолчанию `false`). Событие `process-started` (`windows-security`, `eventId=4688`) может нести в контексте `commandLine` (1–1024 символа, без управляющих, кроме таба/переводов строк) — только при включённом флаге и после редактирования секретов клиентом. Сервер отклоняет событие с `commandLine` при выключенной политике или для другого действия/источника; поле доступно в правилах (`equals`/`contains`/`regex`/словарь/детекторы), отчётах и UI. [Командная строка процессов](17_command_line.md)
+
 ## Linux- и macOS-агенты
 
 `POST /api/v1/enroll` с `platform=linux|macos` создаёт устройство с `source_kind` `linux`/`macos`; политика выбирается по группе/родительской/общей, как для Windows. Поля политики `unixPaths` (`id|/абсолютный/путь`, до 32), `unixLogPaths` (абсолютные пути лог-файлов, до 32) и `unixExcludedApplications` (имена процессов/WM_CLASS, до 100) валидируются `Administration.NormalizeUnix*`. Агент использует общие маршруты `GET /device/policy`, `POST /device/heartbeat`, `POST /device/events`; события `linux-*`/`macos-*` проверяются `UnixAgent.Validate` (файлы с `scopeId`/`relativePath`/`previousPath`, логи с `logPath`/`logLine`, окна с `application`/`wmClass`, команды с `application`/`tty`/`commandText`, буфер `clipboardText`, сеансы `session-started`/`session-ended`). `GET /events/coverage/{deviceId}` возвращает источники `linux-preload`, `linux-file`, `linux-logfile`, `linux-window`, `linux-tty`, `linux-clipboard`, `linux-session` и соответствующие `macos-*`. Устройства `linux`/`macos` входят в `/fleet/devices`, `/fleet/devices/{id}`, фильтр `/events?deviceId=...` и отчёты; отчёт по делу содержит раздел «Рабочие станции Linux и macOS».

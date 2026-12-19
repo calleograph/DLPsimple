@@ -1,5 +1,11 @@
 # Изменения
 
+## 0.25.0 — командная строка процессов с редактированием секретов
+
+- **Сбор**: Windows-клиент при включённой политике `commandLineCaptureEnabled` (категория `process`) читает поле `ProcessCommandLine` события Security 4688 и добавляет в контекст процесса `commandLine` до 1024 символов. Перед отправкой `CommandLineRedaction` удаляет значения паролей/токенов/ключей в формах `password=…`, `--password …`, `/token …`, `Authorization: Bearer …` и заменяет их на `***`, удаляет управляющие символы и ограничивает длину.
+- **Политика и сервер**: миграция `044.sql` (schema 44: `policies.command_line_capture_enabled`, по умолчанию `false`); `commandLineCaptureEnabled` нельзя включить без категории `process`. Валидация событий принимает `commandLine` только у `windows-security`/`process-started`/`4688` при включённой политике, ограничивает длину 1024 и управляющие символы; отчётный раздел, поля правил (`commandLine`), метки и UI показывают командную строку в хронологии, карточке события и правилах. В `server-smoke` добавлены проверки политики, приёма, отказа при выключенной политике и отбрасывания слишком длинной строки.
+- **Проверки**: Release-сборки сервера и клиента, переносимые клиентские тесты (включая `CommandLineRedaction`), `node --check`, `tests/server-smoke.py` на чистом HTTPS/PostgreSQL 17 (образ `dlpsimple-server:cmdline`, миграция `044.sql`). Живая проверка W002: включение аудита создания процессов с командной строкой, политика группы `cmdline-live`, события `process-started` с редактированной `commandLine` (секрет заменён на `***`) — результаты фиксируются в `docs/17_command_line.md`.
+
 ## 0.24.1 — Linux- и macOS-агенты (исправление shellcheck)
 
 - Исправлены замечания ShellCheck SC2015 в `agent/linux/agent-install.sh` и `agent/macos/agent-macos.sh` (проверка наличия аргументов и перезагрузка LaunchDaemon через `if`); функциональность 0.24.0 не менялась. Выпуск 0.24.0 не опубликован: job Shell lint остановил Signed release до подписи и публикации.

@@ -541,6 +541,55 @@ def verify_shadow_copies(call, item):
            "new Windows channels have coverage counts and agent diagnostics")
 
 
+
+def verify_command_line(call, item):
+    group = "command-line-fixture"
+    base = dict(enabled=True, categories=["process"], applications=["*"], group=group, contact="",
+                description="Synthetic process command line")
+    call("POST", "/policies", actor="owner", status=400,
+         data=dict(base, categories=["application"], commandLineCaptureEnabled=True))
+    policy = call("POST", "/policies", actor="owner", data=dict(base, commandLineCaptureEnabled=True))
+    expect(policy["commandLineCaptureEnabled"] is True, "process command line policy saved")
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
+    device = call("POST", "/enroll", data={"token": token, "hostname": "command-line-test",
+                  "os": "Windows test", "version": "0.25.0"})
+    key = device["deviceToken"]
+    delivered = call("GET", "/device/policy", key=key)
+    expect(delivered["commandLineCaptureEnabled"] is True, "agent receives process command line policy")
+    valid = dict(item, id=str(uuid.uuid4()), category="process", source="windows-security",
+                 account="S-1-5-21-1-2-3-1000", session="0x1f", action="process-started", result="observed",
+                 context={"eventId": "4688", "recordId": "77", "application": "powershell.exe",
+                          "processId": "4661", "parentProcessId": "123",
+                          "commandLine": "powershell.exe -NoProfile -Command Get-Process"})
+    wrong_action = dict(valid, id=str(uuid.uuid4()), action="process-exited",
+                        context=dict(valid["context"], eventId="4689"))
+    replied = call("POST", "/device/events", key=key, data={"events": [valid, wrong_action]})
+    expect(replied == {"accepted": 1, "discarded": 1, "duplicates": 0},
+           f"process command line event contract: {replied}")
+    stored = next(row for row in call("GET", params("/events", deviceId=device["deviceId"]), actor="analyst")
+                  if row["id"] == valid["id"])
+    expect(stored["context"]["commandLine"] == valid["context"]["commandLine"] and
+           stored["actionLabel"].startswith("Запущено приложение ") and "powershell.exe" in stored["actionLabel"],
+           "process command line is stored and displayed")
+    other_group = "command-line-disabled"
+    call("POST", "/policies", actor="owner",
+         data=dict(base, group=other_group, commandLineCaptureEnabled=False))
+    other_token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": other_group})["token"]
+    other = call("POST", "/enroll", data={"token": other_token, "hostname": "command-line-disabled",
+                 "os": "Windows test", "version": "0.25.0"})
+    rejected = call("POST", "/device/events", key=other["deviceToken"], data={"events": [valid]})
+    expect(rejected == {"accepted": 0, "discarded": 1, "duplicates": 0},
+           "command line event is rejected when policy disables capture")
+    too_long = dict(valid, id=str(uuid.uuid4()), context=dict(valid["context"], commandLine="x" * 1500))
+    ignored = call("POST", "/device/events", key=key, data={"events": [too_long]})
+    expect(ignored == {"accepted": 1, "discarded": 0, "duplicates": 0} and
+           not any(row["id"] == too_long["id"] and "commandLine" in row["context"]
+                   for row in call("GET", params("/events", deviceId=device["deviceId"]), actor="analyst")),
+           "oversized command line is dropped from stored context")
+    call("POST", "/device/heartbeat", key=key, status=204,
+         data={"version": "0.25.0", "policyVersion": policy["version"], "queueDepth": 0, "error": "",
+               "sourceStatus": {"windows-security": "ready"}})
+
 def verify_recordings(call, item):
     group = "recording-fixture"
     base = dict(enabled=True, categories=["video", "camera", "microphone"], applications=["*"],
@@ -2304,6 +2353,7 @@ def smoke(config):
         verify_windows_print(call, item)
         verify_shadow_copies(call, item)
         verify_recordings(call, item)
+        verify_command_line(call, item)
         verify_unix_agent(call, item)
         verify_usb_control(call, item)
         verify_network_channels(call, item, now)
