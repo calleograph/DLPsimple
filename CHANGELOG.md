@@ -1,5 +1,13 @@
 # Изменения
 
+## 0.32.0 — эксплуатационные хвосты: автоочистка диска и уточнение политик видео
+
+- **Автоочистка комплектов**: `scripts/install-release.sh` при свободном месте ниже порога `DLP_MIN_RELEASE_FREE_MIB` (по умолчанию 3 ГиБ) удаляет старые каталоги `v*` в каталоге комплектов, оставляя `DLP_KEEP_RELEASE_BUNDLES` (по умолчанию 2) самых новых, затем повторно проверяет минимальный порог 1 ГиБ (`1 048 576` КиБ).
+- **Ротация бэкапов**: `scripts/backup.sh` после успешного бэкапа оставляет `DLP_KEEP_BACKUPS` (по умолчанию 4) самых новых `dlpsimple-*.gpg` в каталоге архивов (минимум 2), не затрагивая текущий архив и посторонние файлы.
+- **Хост-очистка**: `scripts/prune-host-artifacts.sh` удаляет старые `/opt/dlpsimple/v*` (кроме текущей версии из `release.env`, `DLP_KEEP_OPT_VERSIONS`=2), старые бэкапы (`DLP_KEEP_BACKUPS`=4) и старые теги образа `ghcr.io/calleograph/dlpsimple-server` (кроме текущего контейнера, `DLP_KEEP_SERVER_IMAGES`=2), затем `docker image prune -f`; выводит `df -h /`.
+- **Документация**: `docs/15_video_camera_microphone.md` — полный перечень параметров видео/камеры/микрофона, `silentModeEnabled` (0.31.0) и актуальные ограничения; ссылки на `docs/02_legal_flags.md`, `docs/24_stealth_and_selfdefense.md`.
+- **Проверки**: `bash -n` скриптов, Release-сборки, `tests/server-smoke.py` на чистом образе (схема не меняется); живая проверка dlp1/W002 (0.32.0) — обновление и очистка диска.
+
 ## 0.31.0 — тихая установка, защита от закрытия и тихий режим
 
 - **Политика**: миграция `049.sql` (schema 49) добавляет `policies.silent_mode_enabled` и `policies.tamper_protection_enabled` (boolean, по умолчанию false); поля в JSON политики, `PolicyInput`, `InsertPolicy`, rollback и редакторе политики; активные модули и флаги всегда видны администратору в консоли/heartbeat/аудите.

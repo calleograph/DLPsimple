@@ -68,6 +68,30 @@ install_dir=$(realpath -e -- "$install_dir")
     fail "Каталог комплектов должен принадлежать текущему пользователю и иметь права 0700."
 free_kib=$(df -Pk -- "$install_dir" | awk 'END { print $4 }')
 [[ "$free_kib" =~ ^[0-9]+$ ]] || fail "Не удалось проверить свободное место для комплекта."
+prune_stale_bundles() {
+    local keep=${DLP_KEEP_RELEASE_BUNDLES:-2}
+    [[ "$keep" =~ ^[0-9]+$ ]] && (( keep >= 1 )) || keep=2
+    mapfile -t stale_bundles < <(
+        find "$install_dir" -mindepth 1 -maxdepth 1 -type d -name 'v*' -printf '%T@ %p\n' |
+            sort -rn | tail -n +$((keep + 1)) | cut -d' ' -f2-
+    )
+    for stale in "${stale_bundles[@]}"; do
+        case "$stale" in
+            "$install_dir"/v*) rm -rf -- "$stale" ;;
+        esac
+    done
+}
+if [[ -n "${DLP_MIN_RELEASE_FREE_MIB:-}" ]]; then
+    [[ "$DLP_MIN_RELEASE_FREE_MIB" =~ ^[0-9]+$ ]] || fail "Некорректный порог DLP_MIN_RELEASE_FREE_MIB."
+    auto_free_kib=$(( DLP_MIN_RELEASE_FREE_MIB * 1024 ))
+else
+    auto_free_kib=3145728
+fi
+if (( free_kib < auto_free_kib )); then
+    prune_stale_bundles
+    free_kib=$(df -Pk -- "$install_dir" | awk 'END { print $4 }')
+    [[ "$free_kib" =~ ^[0-9]+$ ]] || fail "Не удалось проверить свободное место для комплекта."
+fi
 (( free_kib >= 1048576 )) || fail "На разделе каталога комплектов нужен 1 ГиБ свободного места для загрузки."
 exec 8>"$install_dir/.install.lock"
 flock -n 8 || fail "В этот каталог уже устанавливается релиз."

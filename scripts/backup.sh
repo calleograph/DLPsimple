@@ -67,3 +67,15 @@ printf 'Зашифрованная резервная копия: %s\n' "$archiv
 if "$restart_failed"; then
     fail "Архив сохранён. Проверьте запуск сервисов в экземпляре $DLP_STATE_DIR."
 fi
+keep_backups=${DLP_KEEP_BACKUPS:-4}
+if [[ "$keep_backups" =~ ^[0-9]+$ ]] && (( keep_backups >= 2 )); then
+    archive_parent=$(dirname -- "$archive")
+    mapfile -t stale_backups < <(
+        find "$archive_parent" -maxdepth 1 -type f -name 'dlpsimple-*.gpg' -printf '%T@ %p\n' |
+            sort -rn | tail -n +$((keep_backups + 1)) | cut -d' ' -f2-
+    )
+    for stale in "${stale_backups[@]}"; do
+        [[ -n "$stale" && "$stale" != "$archive" ]] && rm -f -- "$stale"
+    done
+fi
+
