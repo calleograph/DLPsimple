@@ -67,6 +67,11 @@ const sourceLabels = {
   'print-spool': 'Спулер печати Windows',
   'windows-screen': 'Снимки экрана Windows', 'windows-video': 'Видео рабочего стола Windows',
   'windows-camera': 'Веб-камера Windows', 'windows-microphone': 'Микрофон Windows',
+  'linux-preload': 'Файлы Linux (preloader)', 'linux-file': 'Файловый монитор Linux',
+  'linux-logfile': 'Лог-файлы Linux', 'linux-window': 'Окна Linux (WM_CLASS)',
+  'linux-tty': 'Терминал Linux', 'linux-clipboard': 'Буфер обмена Linux', 'linux-session': 'Сеансы Linux',
+  'macos-file': 'Файловый монитор macOS', 'macos-logfile': 'Лог-файлы macOS', 'macos-window': 'Окна macOS',
+  'macos-tty': 'Терминал macOS', 'macos-clipboard': 'Буфер обмена macOS', 'macos-session': 'Сеансы macOS',
   'windows-ai': 'Контроль ИИ Windows', 'windows-network': 'Сетевые соединения и DNS Windows',
   'windows-mail': 'Почта Windows', 'managed-browser': 'Управляемый браузер', etw: 'ETW-атрибуция инициатора',
 };
@@ -182,7 +187,9 @@ function eventContextRows(event, limit = 7) {
     attachmentNames: 'Имена вложений', formAction: 'Адрес отправки формы', formMethod: 'Метод формы',
     formFieldCount: 'Полей формы', formFields: 'Типы полей формы', messageText: 'Текст сообщения',
     initiatorPid: 'PID инициатора', initiatorApplication: 'Приложение-инициатор', initiatorSource: 'Источник атрибуции',
-    format: 'Формат записи', target: 'Область записи',
+    commandText: 'Команда терминала', clipboardText: 'Текст буфера обмена',
+    format: 'Формат записи', target: 'Область записи', wmClass: 'WM_CLASS', tty: 'Терминал',
+    logPath: 'Лог-файл', logLine: 'Строка лога',
   };
   return Object.entries(context).filter(([key, value]) => !hidden.has(key) && value !== '' && value !== null
     && value !== undefined).slice(0, limit).map(([key, value]) => {

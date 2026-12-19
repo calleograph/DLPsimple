@@ -25,6 +25,12 @@ const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журн�
   'windows-keyboard': 'Ввод с клавиатуры Windows', 'windows-clipboard': 'Буфер обмена Windows',
   'windows-screen': 'Снимки экрана Windows', 'windows-video': 'Видео рабочего стола Windows',
   'windows-camera': 'Веб-камера Windows', 'windows-microphone': 'Микрофон Windows',
+  'linux-preload': 'Файлы Linux (preloader)', 'linux-file': 'Файловый монитор Linux',
+  'linux-logfile': 'Лог-файлы Linux', 'linux-window': 'Окна Linux (WM_CLASS)',
+  'linux-tty': 'Терминал Linux', 'linux-clipboard': 'Буфер обмена Linux', 'linux-session': 'Сеансы Linux',
+  'macos-file': 'Файловый монитор macOS', 'macos-logfile': 'Лог-файлы macOS',
+  'macos-window': 'Окна macOS', 'macos-tty': 'Терминал macOS', 'macos-clipboard': 'Буфер обмена macOS',
+  'macos-session': 'Сеансы macOS',
   'windows-file-audit': 'Доступ к файлам Windows', 'windows-file-ops': 'Файловые операции Windows',
   'windows-usb-audit': 'USB-накопители Windows', 'windows-usb-device': 'Съёмные носители Windows',
   'windows-print-spool': 'Спулер печати Windows', 'windows-usb-control': 'Управление USB и ВНИ',
@@ -97,6 +103,12 @@ function eventDetail(event, { caseId, forSubject, canReadScreenshots } = {}) {
   ]),
   event.context?.scriptText && h('section', { class: 'context' }, h('h3', {}, 'Команда или сценарий PowerShell'),
     h('pre', { class: 'ws-typed' }, event.context.scriptText)),
+  event.context?.commandText && h('section', { class: 'context' }, h('h3', {}, 'Команда терминала'),
+    h('pre', { class: 'ws-typed' }, event.context.commandText)),
+  event.context?.clipboardText && h('section', { class: 'context' }, h('h3', {}, 'Текст из буфера обмена'),
+    h('pre', { class: 'ws-typed' }, event.context.clipboardText)),
+  event.context?.logLine && h('section', { class: 'context' }, h('h3', {}, 'Строка лог-файла'),
+    h('pre', { class: 'ws-typed' }, event.context.logLine)),
   event.id && h('div', { class: 'actions' },
     !caseId && button('В дело', { tone: 'primary', symbol: 'plus', onclick: () => openAddToCaseDialog({ event }) }),
     button('Скопировать идентификатор', { onclick: () => copy(event.id, copied) }), copied),
@@ -960,6 +972,15 @@ export async function policies(main, { refresh }) {
       value: current.microphoneSampleRate ?? 16000, hint: 'PCM 16 бит, моно; файл WAV.' }),
     field('Максимальный размер записи микрофона, байт', 'microphoneMaxBytes', { type: 'number', required: true, min: 65536, max: 8388608,
       value: current.microphoneMaxBytes ?? 8388608 }),
+    field('Области файлового мониторинга Linux/macOS', 'unixPaths', { type: 'textarea', rows: 3,
+      value: list(current.unixPaths).join('\n'),
+      hint: 'По одной области на строку в формате id|/абсолютный/путь, например docs|/tmp/dlp-data. Действует для категории «Файлы и передача».' }),
+    field('Лог-файлы Linux/macOS', 'unixLogPaths', { type: 'textarea', rows: 2,
+      value: list(current.unixLogPaths).join('\n'),
+      hint: 'По одному абсолютному пути на строку, например /var/log/app.log. Агент передаёт новые строки как log-changed.' }),
+    field('Исключения Linux/macOS (процесс или WM_CLASS)', 'unixExcludedApplications', { type: 'textarea', rows: 2,
+      value: list(current.unixExcludedApplications).join('\n'),
+      hint: 'По одному имени на строку; WM_CLASS и приложения из списка не собираются Linux/macOS-агентом.' }),
     field('Приложения ввода с клавиатуры', 'keyboardApplications', { type: 'textarea', rows: 3,
       value: list(current.keyboardApplications ?? ['*']).join('\n'),
       hint: 'По одному имени EXE на строку; * разрешает все приложения. Поля ввода паролей, менеджеры паролей и экран входа не записываются всегда.' }),
@@ -1011,6 +1032,9 @@ export async function policies(main, { refresh }) {
         microphoneIntervalSeconds: Number(data.get('microphoneIntervalSeconds')),
         microphoneSampleRate: Number(data.get('microphoneSampleRate')),
         microphoneMaxBytes: Number(data.get('microphoneMaxBytes')),
+        unixPaths: data.get('unixPaths').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        unixLogPaths: data.get('unixLogPaths').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
+        unixExcludedApplications: data.get('unixExcludedApplications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         keyboardApplications: data.get('keyboardApplications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         keyboardExcludedApplications: data.get('keyboardExcludedApplications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         fileShadowCopyEnabled: data.has('fileShadowCopyEnabled'), printShadowEnabled: data.has('printShadowEnabled'),
@@ -1065,6 +1089,9 @@ export async function policies(main, { refresh }) {
     edit.elements.microphoneIntervalSeconds.value = preset.microphoneIntervalSeconds ?? 300;
     edit.elements.microphoneSampleRate.value = preset.microphoneSampleRate ?? 16000;
     edit.elements.microphoneMaxBytes.value = preset.microphoneMaxBytes ?? 8388608;
+    edit.elements.unixPaths.value = list(preset.unixPaths).join('\n');
+    edit.elements.unixLogPaths.value = list(preset.unixLogPaths).join('\n');
+    edit.elements.unixExcludedApplications.value = list(preset.unixExcludedApplications).join('\n');
     edit.querySelector('input[name="fileShadowCopyEnabled"]').checked = preset.fileShadowCopyEnabled === true;
     edit.querySelector('input[name="printShadowEnabled"]').checked = preset.printShadowEnabled === true;
     edit.elements.shadowMaxBytes.value = preset.shadowMaxBytes ?? 1048576;

@@ -8,6 +8,7 @@ internal static partial class Devices
     internal const string TimelineOrigin = """
         CASE
           WHEN d.source_kind = 'corporate' AND e.source IN ('nextcloud-talk','nextcloud-files-search','postfix-delivery') THEN e.source
+          WHEN d.source_kind IN ('linux','macos') THEN e.source
           WHEN d.source_kind <> 'windows' THEN d.source_kind
           WHEN e.source = 'windows-security' THEN 'windows-security'
           WHEN e.source IN ('windows-print','windows-file-audit','windows-usb-audit') THEN e.source
@@ -18,7 +19,7 @@ internal static partial class Devices
 
     private static string? EventHostname(string sourceKind, string deliveryHostname, JsonElement context)
     {
-        if (sourceKind == "windows")
+        if (sourceKind is "windows" or "linux" or "macos")
             return deliveryHostname;
         if (sourceKind == "wef" && context.ValueKind == JsonValueKind.Object &&
             context.TryGetProperty("originHost", out var origin) && origin.ValueKind == JsonValueKind.String &&
@@ -38,7 +39,7 @@ internal static partial class Devices
           AND ($9='' OR EXISTS(
               SELECT 1 FROM materials m WHERE m.case_id=$8 AND m.event_id=e.id AND m.content_type=$9))
           AND ($10='00000000-0000-0000-0000-000000000000'::uuid OR e.subject_device_id=$10
-               OR (d.source_kind='windows' AND e.device_id=$10))
+               OR (d.source_kind IN ('windows','linux','macos') AND e.device_id=$10))
           AND ($11='' OR lower(e.configured_account)=lower($11))
           AND ($12='' OR lower(COALESCE(NULLIF(e.account_name,''),
                 CASE WHEN e.account ~* '^S-1-[0-9]+(-[0-9]+)*$' THEN '' ELSE e.account END))=lower($12)

@@ -10,13 +10,13 @@
 | POST | `/setup` | Однократная настройка по коду установки и выдача TOTP-ключа |
 | POST | `/login` | Имя, пароль и шестизначный код |
 | GET / POST | `/users` | Список и создание администраторов или аналитиков владельцем |
-| POST | `/enrollment-tokens` | Одноразовый ограниченный по времени код для Windows-клиента |
+| POST | `/enrollment-tokens` | Одноразовый ограниченный по времени код регистрации (Windows, Linux, macOS) |
 | POST | `/client-releases/kit` | Архив комплекта установки: выбранный пакет Windows, `client.json` сервера и одноразовый ключ регистрации |
-| POST | `/enroll` | Регистрация по коду и получение индивидуального ключа |
+| POST | `/enroll` | Регистрация по коду и получение индивидуального ключа; необязательное поле `platform`: `windows` (по умолчанию), `linux`, `macos` |
 | GET / POST | `/sources` | Управление источниками структурированного аудита |
 | GET | `/device/policy` | Действующая политика |
-| GET | `/fleet/devices/{id}` | Краткие сведения о рабочей станции Windows |
-| POST | `/device/heartbeat` | Версия, состояние очереди и источников; необязательные `hostDomain`, `ipAddresses`, `activeAccount`, `hostname` (обновляет имя устройства после переименования) и `accounts` (объект SID → имя профиля Windows для отображения и бэкфилла событий/снимков) |
+| GET | `/fleet/devices/{id}` | Краткие сведения о рабочей станции Windows, Linux или macOS |
+| POST | `/device/heartbeat` | Версия, состояние очереди и источников; необязательные `hostDomain`, `ipAddresses`, `activeAccount`, `hostname` (обновляет имя устройства после переименования) и `accounts` (объект SID → имя профиля Windows для отображения и бэкфилла событий/снимков); Linux/macOS-агент передаёт статусы источников `linux-*`/`macos-*` |
 | POST | `/device/events` | Пакет событий, счётчики принятых, отброшенных и повторов |
 | POST | `/device/screenshots/{id}` | JPEG-снимок Windows или управляемого браузера при разрешённой категории |
 | GET | `/screenshots/{id}` | Зашифрованный снимок для роли расследования |
@@ -132,3 +132,8 @@
 Сервер запрашивает `/healthz` без переадресации и cookies. Успех требует доверенной цепочки TLS, HTTP 200 и JSON с полем `status`, равным `ok`. Ответ проверки содержит `origin`, `status`, `code`, `message`, `checkedAt` и `elapsedMs`. Причины отказа — `dns`, `tls`, `timeout`, `connection`, `redirect`, `http`, `size` или `response`. В журнале действие `check_origin` содержит адрес и код результата.
 
 Проверка отражает доступность с сервера. Она не устанавливает принадлежность ресурса к этому экземпляру и не проверяет разрешение DNS на других компьютерах. Адрес в настройках не меняет сетевую привязку, сертификат или конфигурацию обратного прокси.
+
+## Linux- и macOS-агенты
+
+`POST /api/v1/enroll` с `platform=linux|macos` создаёт устройство с `source_kind` `linux`/`macos`; политика выбирается по группе/родительской/общей, как для Windows. Поля политики `unixPaths` (`id|/абсолютный/путь`, до 32), `unixLogPaths` (абсолютные пути лог-файлов, до 32) и `unixExcludedApplications` (имена процессов/WM_CLASS, до 100) валидируются `Administration.NormalizeUnix*`. Агент использует общие маршруты `GET /device/policy`, `POST /device/heartbeat`, `POST /device/events`; события `linux-*`/`macos-*` проверяются `UnixAgent.Validate` (файлы с `scopeId`/`relativePath`/`previousPath`, логи с `logPath`/`logLine`, окна с `application`/`wmClass`, команды с `application`/`tty`/`commandText`, буфер `clipboardText`, сеансы `session-started`/`session-ended`). `GET /events/coverage/{deviceId}` возвращает источники `linux-preload`, `linux-file`, `linux-logfile`, `linux-window`, `linux-tty`, `linux-clipboard`, `linux-session` и соответствующие `macos-*`. Устройства `linux`/`macos` входят в `/fleet/devices`, `/fleet/devices/{id}`, фильтр `/events?deviceId=...` и отчёты; отчёт по делу содержит раздел «Рабочие станции Linux и macOS».
+

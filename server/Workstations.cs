@@ -63,6 +63,19 @@ internal static class Workstations
                 ('windows','video','video',ARRAY['video']),
                 ('windows','camera','camera',ARRAY['camera']),
                 ('windows','microphone','microphone',ARRAY['microphone']),
+                ('linux','linux-window','linux-window',ARRAY['application']),
+                ('linux','linux-preload','linux-preload',ARRAY['file']),
+                ('linux','linux-file','linux-file',ARRAY['file']),
+                ('linux','linux-logfile','linux-logfile',ARRAY['file']),
+                ('linux','linux-tty','linux-tty',ARRAY['process']),
+                ('linux','linux-clipboard','linux-clipboard',ARRAY['clipboard']),
+                ('linux','linux-session','linux-session',ARRAY['session']),
+                ('macos','macos-window','macos-window',ARRAY['application']),
+                ('macos','macos-file','macos-file',ARRAY['file']),
+                ('macos','macos-logfile','macos-logfile',ARRAY['file']),
+                ('macos','macos-tty','macos-tty',ARRAY['process']),
+                ('macos','macos-clipboard','macos-clipboard',ARRAY['clipboard']),
+                ('macos','macos-session','macos-session',ARRAY['session']),
                 ('windows','clipboard','clipboard',ARRAY['clipboard']),
                 ('windows','network','network',ARRAY['network']),
                 ('windows','mail','mail',ARRAY['mail']),
@@ -93,7 +106,8 @@ internal static class Workstations
                       CASE WHEN e.account ~* '^S-1-[0-9]+(-[0-9]+)*$' THEN '' ELSE e.account END))=lower($6)
                     OR lower(COALESCE(e.configured_account,''))=lower($6))
             ), counts AS (
-                SELECT device_id,CASE WHEN source_kind<>'windows' THEN source_kind
+                SELECT device_id,CASE WHEN source_kind IN ('linux','macos') THEN source
+                  WHEN source_kind<>'windows' THEN source_kind
                   WHEN source='windows-session' AND category='session' THEN 'session'
                   WHEN source='windows-session' AND category='application' THEN 'focus'
                   WHEN source='windows-keyboard' AND category='keyboard' THEN 'keyboard'

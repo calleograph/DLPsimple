@@ -694,6 +694,145 @@ def verify_recordings(call, item):
     call("DELETE", f"/fleet/devices/{device['deviceId']}/recordings/{audio_id}", actor="admin", status=200)
 
 
+def verify_unix_agent(call, item):
+    group = "unix-agent-fixture"
+    base = dict(enabled=True, categories=["file", "application", "process", "clipboard", "session"],
+                applications=["*"], description="Synthetic Linux/macOS agent", group=group, contact="")
+    for name, value in (
+        ("unixPaths", ["bad"]), ("unixPaths", ["docs|relative/path"]), ("unixPaths", ["docs|/tmp/../etc"]),
+        ("unixPaths", ["Bad_id|/tmp/dlp"]), ("unixPaths", ["docs|/tmp/" + "a" * 250]),
+        ("unixLogPaths", ["relative.log"]), ("unixLogPaths", ["/var/log/../etc/passwd"]),
+        ("unixLogPaths", ["/var/log/" + "a" * 240]),
+        ("unixExcludedApplications", ["bad/app"]), ("unixExcludedApplications", ["*"]),
+    ):
+        call("POST", "/policies", actor="owner", status=400, data=dict(base, **{name: value}))
+    policy = call("POST", "/policies", actor="owner", data=dict(base,
+        unixPaths=["docs|/tmp/dlp-docs", "deep|/tmp/dlp-docs/sub"],
+        unixLogPaths=["/var/log/dlp-app.log"], unixExcludedApplications=["keepass"]))
+    expect(policy["unixPaths"] == ["docs|/tmp/dlp-docs", "deep|/tmp/dlp-docs/sub"] and
+           policy["unixLogPaths"] == ["/var/log/dlp-app.log"] and
+           policy["unixExcludedApplications"] == ["keepass"],
+           "Linux/macOS policy fields are validated and saved")
+    call("POST", "/enroll", status=400, data={"token": "a" * 64, "hostname": "x", "os": "x", "version": "0.24.0",
+                                               "platform": "android"})
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
+    device = call("POST", "/enroll", data={"token": token, "hostname": "linux-test",
+                  "os": "Linux test", "version": "0.24.0", "platform": "linux"})
+    key = device["deviceToken"]
+    delivered = call("GET", "/device/policy", key=key)
+    expect(delivered["version"] == policy["version"] and delivered["unixPaths"] == policy["unixPaths"] and
+           delivered["unixLogPaths"] == policy["unixLogPaths"],
+           "Unix agent receives policy with unix paths and log paths")
+    details = call("GET", "/fleet/devices/" + device["deviceId"], actor="admin")
+    expect(details["sourceKind"] == "linux" and details["hostname"] == "linux-test",
+           "Linux device is visible in fleet details")
+    fleet = call("GET", "/fleet/devices?q=linux-test", actor="admin")
+    expect(fleet["total"] == 1 and fleet["items"][0]["id"] == device["deviceId"],
+           "Linux device appears in fleet workstation list")
+    now = dt.datetime.now(dt.timezone.utc)
+    base_event = dict(id=str(uuid.uuid4()), occurredAt=now.isoformat(), account="alice", session="7")
+    file_event = dict(base_event, category="file", source="linux-preload", action="file-written",
+                      result="observed", context={"scopeId": "docs", "relativePath": "reports/a.txt",
+                      "application": "bash", "policyVersion": str(policy["version"]), "fileSize": "12"})
+    rename_event = dict(base_event, id=str(uuid.uuid4()), category="file", source="linux-preload",
+                        action="file-renamed", result="observed", context={"scopeId": "deep",
+                        "relativePath": "sub/b.txt", "previousPath": "sub/a.txt", "application": "mv",
+                        "policyVersion": str(policy["version"])})
+    log_event = dict(base_event, id=str(uuid.uuid4()), category="file", source="linux-logfile",
+                     action="log-changed", result="observed", context={"logPath": "/var/log/dlp-app.log",
+                     "logLine": "synthetic log line", "application": "logfile"})
+    window_event = dict(base_event, id=str(uuid.uuid4()), category="application", source="linux-window",
+                        action="foreground-observed", result="observed",
+                        context={"application": "xterm", "wmClass": "XTerm"})
+    tty_event = dict(base_event, id=str(uuid.uuid4()), category="process", source="linux-tty",
+                     action="command-observed", result="observed",
+                     context={"application": "bash", "tty": "history", "commandText": "echo synthetic"})
+    clipboard_event = dict(base_event, id=str(uuid.uuid4()), category="clipboard", source="linux-clipboard",
+                           action="text-copied", result="observed",
+                           context={"application": "xterm", "clipboardText": "copied text"})
+    session_event = dict(base_event, id=str(uuid.uuid4()), category="session", source="linux-session",
+                         action="session-started", result="observed", context={"application": "login"})
+    invalid = [
+        dict(file_event, id=str(uuid.uuid4()), source="windows-file-ops"),
+        dict(file_event, id=str(uuid.uuid4()), source="macos-file"),
+        dict(file_event, id=str(uuid.uuid4()), action="file-copied"),
+        dict(file_event, id=str(uuid.uuid4()), context=dict(file_event["context"], scopeId="other")),
+        dict(file_event, id=str(uuid.uuid4()), context=dict(file_event["context"], relativePath="../escape")),
+        dict(file_event, id=str(uuid.uuid4()), context=dict(file_event["context"], relativePath="/etc/passwd")),
+        dict(file_event, id=str(uuid.uuid4()), context=dict(file_event["context"], application="bad/app")),
+        dict(rename_event, id=str(uuid.uuid4()), context=dict(rename_event["context"], previousPath="../x")),
+        dict(log_event, id=str(uuid.uuid4()), context=dict(log_event["context"], logPath="/var/log/other.log")),
+        dict(log_event, id=str(uuid.uuid4()), context=dict(log_event["context"], logLine="line\nnext")),
+        dict(window_event, id=str(uuid.uuid4()), context={"application": "keepass", "wmClass": "KeePass"}),
+        dict(window_event, id=str(uuid.uuid4()), context={"application": "xterm", "wmClass": "bad/class"}),
+        dict(window_event, id=str(uuid.uuid4()), action="window-focused"),
+        dict(tty_event, id=str(uuid.uuid4()), context={"application": "bash -x", "tty": "history"}),
+        dict(tty_event, id=str(uuid.uuid4()), context={"application": "bash", "tty": "bad tty"}),
+        dict(tty_event, id=str(uuid.uuid4()), context={"application": "bash"}),
+        dict(clipboard_event, id=str(uuid.uuid4()), context={"application": "xterm", "clipboardText": "bad\x01text"}),
+        dict(session_event, id=str(uuid.uuid4()), action="interactive-logon"),
+        dict(base_event, id=str(uuid.uuid4()), account="", category="file", source="linux-file",
+             action="file-created", result="observed", context={"scopeId": "docs", "relativePath": "a.txt"}),
+    ]
+    response = call("POST", "/device/events", key=key,
+                    data={"events": [file_event, rename_event, log_event, window_event, tty_event,
+                                     clipboard_event, session_event] + invalid})
+    expect(response == {"accepted": 7, "discarded": len(invalid), "duplicates": 0},
+           f"Unix agent event contract: {response}")
+    stored = {row["id"]: row for row in call("GET", params("/events", deviceId=device["deviceId"]), actor="analyst")}
+    expect(stored[file_event["id"]]["actionLabel"] == "Записан файл" and
+           stored[file_event["id"]]["context"] == {"scopeId": "docs", "relativePath": "reports/a.txt",
+                                                   "application": "bash", "policyVersion": str(policy["version"]),
+                                                   "fileSize": "12"} and
+           stored[rename_event["id"]]["actionLabel"] == "Переименован файл" and
+           stored[log_event["id"]]["actionLabel"] == "Изменён лог-файл" and
+           stored[log_event["id"]]["context"]["logLine"] == "synthetic log line" and
+           stored[window_event["id"]]["actionLabel"] == "Активное окно: xterm" and
+           stored[tty_event["id"]]["actionLabel"] == "Команда в терминале" and
+           stored[tty_event["id"]]["context"]["commandText"] == "echo synthetic" and
+           stored[clipboard_event["id"]]["context"]["clipboardText"] == "copied text" and
+           stored[session_event["id"]]["actionLabel"] == "Начало сеанса",
+           "Unix events preserve safe context and canonical labels")
+    call("POST", "/device/heartbeat", key=key, status=204,
+         data={"version": "0.24.0", "policyVersion": policy["version"], "queueDepth": 0, "error": "",
+               "activeAccount": "alice",
+               "sourceStatus": {"linux-preload": "ready", "linux-file": "file-scope-missing",
+                                "linux-logfile": "ready", "linux-window": "ready", "linux-tty": "ready",
+                                "linux-clipboard": "ready", "linux-session": "ready"}})
+    window = {"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": (now + dt.timedelta(minutes=1)).isoformat()}
+    coverage = {row["source"]: row for row in call("GET", params("/events/coverage/" + device["deviceId"], **window),
+                                                    actor="analyst")["sources"]}
+    expect(coverage["linux-preload"]["count"] == 2 and coverage["linux-preload"]["status"] == "ready" and
+           coverage["linux-logfile"]["count"] == 1 and coverage["linux-window"]["count"] == 1 and
+           coverage["linux-tty"]["count"] == 1 and coverage["linux-clipboard"]["count"] == 1 and
+           coverage["linux-session"]["count"] == 1,
+           "Linux sources appear in coverage with heartbeat status")
+
+    token_mac = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
+    mac = call("POST", "/enroll", data={"token": token_mac, "hostname": "macos-test",
+               "os": "macOS test", "version": "0.24.0", "platform": "macos"})
+    mac_key = mac["deviceToken"]
+    mac_events = [
+        dict(base_event, id=str(uuid.uuid4()), category="application", source="macos-window",
+             action="foreground-observed", result="observed",
+             context={"application": "safari", "wmClass": "com.apple.Safari"}),
+        dict(base_event, id=str(uuid.uuid4()), category="file", source="macos-file", action="file-created",
+             result="observed", context={"scopeId": "docs", "relativePath": "notes.txt",
+                                         "policyVersion": str(policy["version"])}),
+        dict(base_event, id=str(uuid.uuid4()), category="process", source="macos-tty", action="command-observed",
+             result="observed", context={"application": "zsh", "tty": "history", "commandText": "ls -la"}),
+    ]
+    accepted = call("POST", "/device/events", key=mac_key, data={"events": mac_events})
+    expect(accepted == {"accepted": 3, "discarded": 0, "duplicates": 0}, "macOS agent events accepted")
+    mac_details = call("GET", "/fleet/devices/" + mac["deviceId"], actor="admin")
+    expect(mac_details["sourceKind"] == "macos" and mac_details["hostname"] == "macos-test",
+           "macOS device is visible in fleet details")
+    # Unix events are visible through the timeline device filter as well.
+    timeline = call("GET", params("/events", deviceId=device["deviceId"], category="process"), actor="analyst")
+    expect([row["id"] for row in timeline] == [tty_event["id"]],
+           "Linux device events are returned by device filter")
+
+
 def verify_usb_control(call, item):
     group = "usb-control-fixture"
     base = dict(enabled=True, categories=["usb"], applications=["*"], description="Synthetic USB control",
@@ -2165,6 +2304,7 @@ def smoke(config):
         verify_windows_print(call, item)
         verify_shadow_copies(call, item)
         verify_recordings(call, item)
+        verify_unix_agent(call, item)
         verify_usb_control(call, item)
         verify_network_channels(call, item, now)
         verify_observations(call, device["deviceId"], key, item, now)

@@ -34,7 +34,8 @@ internal static partial class Devices
         "direction", "service", "sender", "recipients", "subject", "attachmentCount", "attachmentNames",
         "formAction", "formMethod", "formFieldCount", "formFields",
         "initiatorPid", "initiatorApplication", "initiatorSource",
-        "recordingId", "format", "frames", "target"
+        "recordingId", "format", "frames", "target",
+        "wmClass", "tty", "logPath", "logLine"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -110,7 +111,7 @@ internal static partial class Devices
             ), stations AS (
                 SELECT *, CASE WHEN revoked THEN 'revoked' WHEN last_seen IS NULL THEN 'pending'
                     WHEN last_seen >= now() - interval '3 minutes' THEN 'online' ELSE 'offline' END state
-                FROM devices WHERE source_kind='windows'
+                FROM devices WHERE source_kind IN ('windows','linux','macos')
             ), filtered AS (
                 SELECT * FROM stations WHERE ($1='' OR strpos(lower(hostname),lower($1))>0)
                     AND ($2 OR group_name=$3 OR group_name IN (SELECT name FROM selected_groups))
@@ -175,7 +176,7 @@ internal static partial class Devices
                 'eventCount',(SELECT count(*) FROM events e WHERE e.device_id=devices.id))::text
             FROM (SELECT *, CASE WHEN revoked THEN 'revoked' WHEN last_seen IS NULL THEN 'pending'
                 WHEN last_seen >= now() - interval '3 minutes' THEN 'online' ELSE 'offline' END state
-                FROM devices WHERE id=$1 AND source_kind='windows') devices
+                FROM devices WHERE id=$1 AND source_kind IN ('windows','linux','macos')) devices
             """, id);
         if (data.ValueKind != JsonValueKind.Object)
             throw new RequestError("Рабочая станция не найдена.", 404);
@@ -188,7 +189,7 @@ internal static partial class Devices
         await using var db = await store.Open(http.RequestAborted);
         await using var tx = await db.BeginTransactionAsync(http.RequestAborted);
         var hostname = await Store.Scalar<string>(db, """
-            SELECT hostname FROM devices WHERE id=$1 AND source_kind='windows' FOR UPDATE
+            SELECT hostname FROM devices WHERE id=$1 AND source_kind IN ('windows','linux','macos') FOR UPDATE
             """, id);
         if (hostname is null)
             throw new RequestError("Компьютер не найден.", 404);
@@ -225,7 +226,7 @@ internal static partial class Devices
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         if (await Store.Execute(db, """
-            UPDATE devices SET group_name=$2 WHERE id=ANY($1) AND source_kind='windows' AND NOT revoked
+            UPDATE devices SET group_name=$2 WHERE id=ANY($1) AND source_kind IN ('windows','linux','macos') AND NOT revoked
             """, ids, group) != ids.Length)
             throw new RequestError("Часть выбранных станций стала недоступна. Обновите список и повторите выбор.", 409);
         foreach (var id in ids)
@@ -242,7 +243,7 @@ internal static partial class Devices
             FROM (SELECT group_name AS "group",version,count(*) total,
                 count(*) FILTER (WHERE last_seen >= now() - interval '3 minutes') online,
                 count(*) FILTER (WHERE last_seen IS NULL) pending
-                FROM devices WHERE source_kind='windows' AND NOT revoked GROUP BY group_name,version) x
+                FROM devices WHERE source_kind IN ('windows','linux','macos') AND NOT revoked GROUP BY group_name,version) x
             """));
     }
 
@@ -265,7 +266,7 @@ internal static partial class Devices
                 FROM devices d LEFT JOIN document_gateways g ON g.device_id=d.id
                 LEFT JOIN browser_bindings b ON b.source_id=d.id
                 LEFT JOIN devices subject ON subject.id=b.device_id
-                WHERE (d.source_kind<>'windows')=$1 ORDER BY d.hostname,d.id LIMIT 10000) inventory
+                WHERE (d.source_kind NOT IN ('windows','linux','macos'))=$1 ORDER BY d.hostname,d.id LIMIT 10000) inventory
             """, sources);
         return Results.Ok(rows);
     }
@@ -370,6 +371,8 @@ internal static partial class Devices
         var hostname = Store.Require(input.Hostname, "Имя устройства", 128);
         var os = Store.Require(input.Os, "Операционная система", 128);
         var version = Store.Require(input.Version, "Версия клиента", 48);
+        var platform = string.IsNullOrEmpty(input.Platform) ? "windows" :
+            Store.EnumValue(input.Platform, "Платформа", "windows", "linux", "macos");
         var credential = Secrets.NewToken();
         var id = Guid.NewGuid();
         await using var db = await store.Open();
@@ -385,8 +388,9 @@ internal static partial class Devices
         if (group is null)
             throw new RequestError("Код регистрации недействителен, истёк или уже использован.", 401);
         await Store.Execute(db, """
-            INSERT INTO devices (id,secret_digest,hostname,os,version,group_name) VALUES ($1,$2,$3,$4,$5,$6)
-            """, id, Secrets.Digest(credential), hostname, os, version, group);
+            INSERT INTO devices (id,secret_digest,hostname,os,version,group_name,source_kind)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)
+            """, id, Secrets.Digest(credential), hostname, os, version, group, platform);
         await Store.Audit(db, $"device:{id}", "enroll", id.ToString());
         await tx.CommitAsync();
         return Results.Ok(new { deviceId = id, deviceToken = credential });
@@ -585,6 +589,7 @@ internal static partial class Devices
                     "administration" or "diagnostic" or "test-screenshot" or "file" or "usb" or "print"
                     or "keyboard" or "clipboard" or "screen" or "video" or "camera" or "microphone"
                     or "ai" or "network" or "mail",
+                "linux" or "macos" => category is "session" or "application" or "process" or "file" or "clipboard",
                 "wef" => category is "session" or "process" or "powershell" or "administration" or "directory" or "security",
                 "browser" => category is "browser" or "messenger",
                 "exchange" or "keycloak" => category == "corporate",
@@ -598,8 +603,9 @@ internal static partial class Devices
             }
             var keyboard = sourceKind == "windows" && category == "keyboard" &&
                 entry.Source == "windows-keyboard" && entry.Action == "keys-recorded";
-            var clipboard = sourceKind == "windows" && category == "clipboard" &&
-                entry.Source == "windows-clipboard" && entry.Action == "text-copied";
+            var clipboard = category == "clipboard" && entry.Action == "text-copied" &&
+                (sourceKind == "windows" && entry.Source == "windows-clipboard" ||
+                 sourceKind is "linux" or "macos" && entry.Source == sourceKind + "-clipboard");
             var browser = sourceKind == "browser";
             var request = browser && category == "browser" && entry.Source == "managed-browser" &&
                 entry.Action == "request-completed";
@@ -607,7 +613,9 @@ internal static partial class Devices
             var fields = ReadContext(entry.Context, contentFields, keyboard, clipboard, browser, request, scriptAllowed,
                 category, sourceKind ?? "");
             var app = fields.GetValueOrDefault("application") ?? fields.GetValueOrDefault("processName");
-            if (category is "application" or "process" && (app is null || (!allApps && !apps.Contains(app))))
+            var unixTerminal = sourceKind is "linux" or "macos" && category == "process";
+            if (!unixTerminal && (category is "application" or "process") &&
+                (app is null || (!allApps && !apps.Contains(app))))
             {
                 discarded++;
                 continue;
@@ -682,7 +690,7 @@ internal static partial class Devices
                 fields.Remove("pages");
             }
             var duration = 0;
-            if (action is "session-observed" or "foreground-observed")
+            if (sourceKind == "windows" && (action is "session-observed" or "foreground-observed"))
             {
                 if (!Workstations.ReadObservation(sourceKind, category, source, action, result,
                     account, session, fields, out duration))
@@ -730,6 +738,12 @@ internal static partial class Devices
             }
             if (source == "windows-usb-control" &&
                 !WindowsAssetAudit.ValidateUsbControl(category, action, result, account, session, policy, fields))
+            {
+                discarded++;
+                continue;
+            }
+            if (sourceKind is "linux" or "macos" &&
+                !UnixAgent.Validate(sourceKind, category, source, action, result, account, session, policy, fields))
             {
                 discarded++;
                 continue;
@@ -1132,10 +1146,23 @@ internal static partial class Devices
         };
         var communication = category is "mail" or "messenger" &&
             (sourceKind == "browser" || sourceKind == "windows");
+        var unix = sourceKind is "linux" or "macos";
         foreach (var item in context.EnumerateObject())
         {
             if (browser && !browserFields.Contains(item.Name))
                 continue;
+            if (unix && (IsMetadata(item.Name) || item.Name == "clipboardText"))
+            {
+                var unixValue = item.Value.ValueKind switch
+                {
+                    JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => item.Value.GetRawText(),
+                    JsonValueKind.String => item.Value.GetString(),
+                    _ => null
+                };
+                if (unixValue is not null)
+                    values[item.Name] = unixValue;
+                continue;
+            }
             if (item.Name == "scriptText")
             {
                 if (scriptAllowed && item.Value.ValueKind == JsonValueKind.String &&
@@ -1238,7 +1265,7 @@ internal static partial class Devices
                 source == "windows-keyboard" && rows.GetString(9) == "keys-recorded").Clone();
             var deviceId = rows.GetGuid(1);
             var browserBound = kind == "browser" && !rows.IsDBNull(15);
-            var subjectDevice = kind == "windows" ? deviceId : browserBound ? rows.GetGuid(15) : (Guid?)null;
+            var subjectDevice = kind is "windows" or "linux" or "macos" ? deviceId : browserBound ? rows.GetGuid(15) : (Guid?)null;
             var eventHostname = browserBound ? NullableString(rows, 17) : EventHostname(kind, hostname, fields);
             events.Add(new AuditEvent(id, deviceId, hostname, rows.GetDateTime(3), rows.GetDateTime(4),
                 category, source, kind == "browser" ? null : NullableString(rows, 7),
@@ -1304,7 +1331,7 @@ internal static partial class Devices
     internal sealed record GroupInput(string? Group);
     internal sealed record TokenInput(int? Minutes, string? Group);
     internal sealed record KitInput(string? Package, int? Minutes, string? Group);
-    internal sealed record EnrollInput(string? Token, string? Hostname, string? Os, string? Version);
+    internal sealed record EnrollInput(string? Token, string? Hostname, string? Os, string? Version, string? Platform = null);
     internal sealed record HeartbeatInput(string? Version, int PolicyVersion, int QueueDepth, string? Error,
         JsonElement SourceStatus, string? HostDomain = null, string[]? IpAddresses = null, string? ActiveAccount = null,
         string? Hostname = null, Dictionary<string, string>? Accounts = null);
@@ -1422,6 +1449,19 @@ internal static partial class Devices
             ("windows-clipboard", "text-copied") => WithApplication("Скопирован текст в приложении {0}", "Скопирован текст в буфер обмена"),
             ("windows-screen", "screen-captured") => "Сделан снимок экрана",
             ("windows-video", "video-recorded") => "Запись видео рабочего стола",
+            ("linux-preload" or "macos-file", "file-opened") => "Открыт файл",
+            ("linux-preload" or "macos-file" or "linux-file", "file-created") => "Создан файл",
+            ("linux-preload" or "macos-file" or "linux-file", "file-written") => "Записан файл",
+            ("macos-file" or "linux-file", "file-changed") => "Изменён файл",
+            ("linux-preload" or "macos-file" or "linux-file", "file-deleted") => "Удалён файл",
+            ("linux-preload" or "macos-file" or "linux-file", "file-renamed") => "Переименован файл",
+            ("linux-logfile" or "macos-logfile", "log-changed") => "Изменён лог-файл",
+            ("linux-window" or "macos-window", "foreground-observed") => WithApplication("Активное окно: {0}", "Активность приложения"),
+            ("linux-window" or "macos-window", "foreground-entered") => WithApplication("Активным окном выбрано: {0}", "Активное приложение изменено"),
+            ("linux-tty" or "macos-tty", "command-observed") => "Команда в терминале",
+            ("linux-clipboard" or "macos-clipboard", "text-copied") => "Скопирован текст в буфер обмена",
+            ("linux-session" or "macos-session", "session-started") => "Начало сеанса",
+            ("linux-session" or "macos-session", "session-ended") => "Завершение сеанса",
             ("windows-camera", "camera-recorded") => "Запись веб-камеры",
             ("windows-microphone", "microphone-recorded") => "Запись микрофона",
             (_, "usb-disk-recognized") => "Обнаружен USB-накопитель",
@@ -1463,6 +1503,9 @@ internal static partial class Devices
             ("windows-clipboard", "observed") => "Текст скопирован",
             ("windows-screen", "observed") => "Снимок получен",
             ("windows-video" or "windows-camera" or "windows-microphone", "observed") => "Запись получена",
+            ("linux-preload" or "macos-file" or "linux-file" or "linux-logfile" or "macos-logfile" or
+                "linux-window" or "macos-window" or "linux-tty" or "macos-tty" or "linux-clipboard" or
+                "macos-clipboard" or "linux-session" or "macos-session", "observed") => "Наблюдалось",
             ("windows-security" or "windows-event-forwarding" or "keycloak-admin", "success") => "Успех по аудиту",
             ("windows-security" or "keycloak-admin", "failure") => "Отказ по аудиту",
             ("windows-security", "observed") => "Наблюдалось",

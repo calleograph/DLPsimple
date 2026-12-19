@@ -205,6 +205,16 @@ internal static class Reports
             "windows-video" or "windows-camera" or "windows-microphone" when item.Origin == "windows" =>
                 ["recordingId", "sha256", "fileName", "fileSize", "mediaType", "format", "durationMs",
                  "width", "height", "frames", "target", "application"],
+            "linux-preload" or "linux-file" or "macos-file" when item.Origin is "linux-preload" or "linux-file" or "macos-file" =>
+                ["scopeId", "relativePath", "previousPath", "application", "policyVersion", "fileSize"],
+            "linux-logfile" or "macos-logfile" when item.Origin is "linux-logfile" or "macos-logfile" =>
+                ["logPath", "logLine", "application"],
+            "linux-window" or "macos-window" when item.Origin is "linux-window" or "macos-window" =>
+                ["application", "wmClass"],
+            "linux-tty" or "macos-tty" when item.Origin is "linux-tty" or "macos-tty" =>
+                ["application", "tty", "commandText"],
+            "linux-clipboard" or "macos-clipboard" when item.Origin is "linux-clipboard" or "macos-clipboard" =>
+                ["application", "clipboardText"],
             "windows-network" when item.Origin == "windows" =>
                 ["domain", "queryType", "protocol", "application", "processId", "remoteAddress", "remotePort",
                  "localPort", "networkService"],
@@ -316,6 +326,9 @@ internal static class Reports
                 var communications = report.Events.Where(item => item.Category is "network" or "mail" or "messenger" ||
                     item.Source is "windows-network" or "windows-mail").ToArray();
                 if (communications.Length > 0) EventRows("Сеть, почта и веб-коммуникации", communications);
+                var unix = report.Events.Where(item => item.Source.StartsWith("linux-", StringComparison.Ordinal) ||
+                    item.Source.StartsWith("macos-", StringComparison.Ordinal)).ToArray();
+                if (unix.Length > 0) EventRows("Рабочие станции Linux и macOS", unix);
             }
             SourceAssociations(report.Events);
             if (evidence.ValueKind == JsonValueKind.Object)

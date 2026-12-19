@@ -24,6 +24,8 @@ const supportedFields = {
   screenshotId: 'Идентификатор снимка экрана',
   recordingId: 'Идентификатор видеозаписи или аудиозаписи', durationMs: 'Длительность записи, мс',
   format: 'Формат записи (dlpmedia, wav)', frames: 'Число кадров записи', target: 'Область записи (screen, window)',
+  wmClass: 'WM_CLASS окна Linux', tty: 'Терминал или история команд', logPath: 'Путь лог-файла',
+  logLine: 'Строка лог-файла', commandText: 'Команда терминала Linux/macOS',
   pageUrl: 'Адрес страницы', requestUrl: 'Адрес запроса', requestStatus: 'Код или состояние запроса',
   requestType: 'Тип ресурса', requestMethod: 'Метод запроса', requestError: 'Ошибка запроса',
   subject: 'Тема письма', sender: 'Отправитель', recipients: 'Получатели', attachmentCount: 'Число вложений',

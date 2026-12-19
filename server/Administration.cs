@@ -13,7 +13,7 @@ internal static class Administration
     internal static string Version => typeof(Administration).Assembly.GetName().Version?.ToString(3) ?? "0.2.0";
     internal static string Commit => Store.Setting("DLP_COMMIT") is { Length: > 0 } hash ? hash : "development";
     private const string PolicyJson = """
-        jsonb_build_object('version',version,'enabled',enabled,'categories',categories,'applications',applications,
+        (jsonb_build_object('version',version,'enabled',enabled,'categories',categories,'applications',applications,
                            'contact',contact,'description',description,'createdAt',created_at,'author',author,
                            'group',group_name,'contentFields',content_fields,'windowTitles',window_titles,
                            'fileScopes',windows_file_scopes,'printers',printers,
@@ -50,11 +50,15 @@ internal static class Administration
                            'networkExcludedApplications',network_excluded_applications,
                            'networkExcludedDomains',network_excluded_domains,
                            'networkMaxEventsPerMinute',network_max_events_per_minute,
-                           'webCommunicationHosts',web_communication_hosts,
+                           'webCommunicationHosts',web_communication_hosts)
+        || jsonb_build_object(
                            'usbMediaRules',(SELECT coalesce(jsonb_agg(jsonb_build_object(
                                'serial',volume_serial,'hardwareSerial',hardware_serial,'mode',access_mode)),'[]')
                                FROM external_media WHERE access_mode<>'default'),
-                           'aiControl',ai_control)
+                           'unixPaths',unix_paths,
+                           'unixLogPaths',unix_log_paths,
+                           'unixExcludedApplications',unix_excluded_applications,
+                           'aiControl',ai_control))
         """;
 
     internal static void Map(RouteGroupBuilder api)
@@ -96,7 +100,7 @@ internal static class Administration
         var values = await Store.Json(db, """
             SELECT jsonb_build_object(
                 'devices',(SELECT count(*) FROM devices WHERE NOT revoked),
-                'online',(SELECT count(*) FROM devices WHERE NOT revoked AND (source_kind='windows' OR last_seen>registered_at) AND last_seen > now()-interval '3 minutes'),
+                'online',(SELECT count(*) FROM devices WHERE NOT revoked AND (source_kind IN ('windows','linux','macos') OR last_seen>registered_at) AND last_seen > now()-interval '3 minutes'),
                 'events',CASE WHEN $2 THEN (SELECT count(*) FROM events WHERE received_at>now()-interval '24 hours') ELSE NULL END,
                 'cases',CASE WHEN $2 THEN (SELECT count(*) FROM case_members WHERE user_id=$1) ELSE NULL END,
                 'incidents',CASE WHEN $2 THEN (SELECT count(*) FROM incidents WHERE status<>'resolved') ELSE NULL END,
@@ -107,7 +111,7 @@ internal static class Administration
                     'stations', (SELECT jsonb_build_object('total',count(*),
                         'online',count(*) FILTER(WHERE last_seen>=now()-interval '3 minutes'),
                         'pending',count(*) FILTER(WHERE last_seen IS NULL))
-                        FROM devices WHERE source_kind='windows' AND NOT revoked),
+                        FROM devices WHERE source_kind IN ('windows','linux','macos') AND NOT revoked),
                     'accounts',CASE WHEN $6 THEN (SELECT count(*) FROM users WHERE active AND role<>'owner') END,
                     'stores',CASE WHEN $6 THEN (SELECT count(*) FROM file_stores WHERE check_status='ok') END
                 ) END,
@@ -287,7 +291,7 @@ internal static class Administration
         """;
 
     internal static Task<JsonElement> DevicePolicy(NpgsqlConnection db, string group, string? sourceKind) =>
-        sourceKind == "windows" ? FleetPolicy(db, group) : Policy(db, group);
+        sourceKind is "windows" or "linux" or "macos" ? FleetPolicy(db, group) : Policy(db, group);
 
     private static Task<JsonElement> FleetPolicy(NpgsqlConnection db, string group)
     {
@@ -476,6 +480,9 @@ internal static class Administration
         var networkMaxEventsPerMinute = input.NetworkMaxEventsPerMinute ?? 300;
         if (networkMaxEventsPerMinute is < 30 or > 600)
             throw new RequestError("Лимит событий сети в минуту должен быть от 30 до 600.");
+        var unixPaths = NormalizeUnixPaths(input.UnixPaths);
+        var unixLogPaths = NormalizeUnixLogPaths(input.UnixLogPaths);
+        var unixExcluded = NormalizeUnixExcluded(input.UnixExcludedApplications);
         var recorder = ValidateRecorderPolicy(input);
         return new PolicyInput(input.Enabled, categories, apps,
             Store.Require(input.Contact, "Связь с администратором", 240, 0),
@@ -490,7 +497,62 @@ internal static class Administration
             recorder.CameraDurationSeconds, recorder.CameraIntervalSeconds, recorder.CameraFrameIntervalMs,
             recorder.CameraJpegQuality, recorder.CameraMaxSide, recorder.CameraMaxBytes,
             recorder.MicrophoneDurationSeconds, recorder.MicrophoneIntervalSeconds,
-            recorder.MicrophoneSampleRate, recorder.MicrophoneMaxBytes);
+            recorder.MicrophoneSampleRate, recorder.MicrophoneMaxBytes,
+            unixPaths, unixLogPaths, unixExcluded);
+    }
+
+    private static string[] NormalizeUnixPaths(string[]? input)
+    {
+        if (input is { Length: > 32 })
+            throw new RequestError("Добавьте не более 32 областей файлового мониторинга Linux/macOS.");
+        var result = new List<string>();
+        foreach (var raw in input ?? [])
+        {
+            var value = Store.Require(raw, "Область файлового мониторинга Linux/macOS", 260).Trim();
+            var parts = value.Split('|', 2);
+            if (parts.Length != 2 || parts[0].Length is < 1 or > 48 || !Regex.IsMatch(parts[0], @"\A[a-z0-9][a-z0-9._-]{0,47}\z") ||
+                !ValidUnixPath(parts[1], allowRoot: true))
+                throw new RequestError("Укажите область в формате id|/абсолютный/путь без .. и управляющих символов.");
+            var path = parts[1].Length > 1 ? parts[1].TrimEnd('/') : parts[1];
+            var normalized = parts[0] + "|" + path;
+            if (!result.Contains(normalized, StringComparer.Ordinal)) result.Add(normalized);
+        }
+        return result.ToArray();
+    }
+
+    private static string[] NormalizeUnixLogPaths(string[]? input)
+    {
+        if (input is { Length: > 32 })
+            throw new RequestError("Добавьте не более 32 лог-файлов Linux/macOS.");
+        var result = new List<string>();
+        foreach (var raw in input ?? [])
+        {
+            var value = Store.Require(raw, "Лог-файл Linux/macOS", 260).Trim();
+            if (!ValidUnixPath(value, allowRoot: false))
+                throw new RequestError("Укажите абсолютный путь лог-файла Linux/macOS без .. и управляющих символов.");
+            if (!result.Contains(value, StringComparer.Ordinal)) result.Add(value);
+        }
+        return result.ToArray();
+    }
+
+    internal static bool ValidUnixPath(string value, bool allowRoot) =>
+        value.StartsWith('/') && (allowRoot || value.Length > 1) && value.Length <= 240 &&
+        !value.Any(char.IsControl) && !value.Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Any(segment => segment is "." or ".." || segment.Length > 255 || segment.Trim().Length != segment.Length);
+
+    private static string[] NormalizeUnixExcluded(string[]? input)
+    {
+        if (input is { Length: > 100 })
+            throw new RequestError("Список исключений Linux/macOS превышает 100 записей.");
+        var result = new List<string>();
+        foreach (var raw in input ?? [])
+        {
+            var value = Store.Require(raw, "Исключение Linux/macOS", 160).Trim();
+            if (!Regex.IsMatch(value, @"\A[A-Za-z0-9][A-Za-z0-9 ._+:-]{0,159}\z"))
+                throw new RequestError("Укажите имя процесса или WM_CLASS для исключения без спецсимволов.");
+            if (!result.Contains(value, StringComparer.OrdinalIgnoreCase)) result.Add(value);
+        }
+        return result.ToArray();
     }
 
     private static PolicyInput ValidateRecorderPolicy(PolicyInput input)
@@ -645,9 +707,10 @@ internal static class Administration
                 video_duration_seconds,video_interval_seconds,video_frame_interval_ms,video_jpeg_quality,
                 video_max_side,video_max_bytes,video_target,camera_duration_seconds,camera_interval_seconds,
                 camera_frame_interval_ms,camera_jpeg_quality,camera_max_side,camera_max_bytes,
-                microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes)
+                microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes,
+                unix_paths,unix_log_paths,unix_excluded_applications)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21,
-                $22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47)
+                $22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50)
             RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
             input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers,
@@ -665,7 +728,8 @@ internal static class Administration
             input.CameraFrameIntervalMs ?? 500, input.CameraJpegQuality ?? 55, input.CameraMaxSide ?? 1280,
             input.CameraMaxBytes ?? 4194304, input.MicrophoneDurationSeconds ?? 10,
             input.MicrophoneIntervalSeconds ?? 300, input.MicrophoneSampleRate ?? 16000,
-            input.MicrophoneMaxBytes ?? 8388608);
+            input.MicrophoneMaxBytes ?? 8388608,
+            input.UnixPaths ?? [], input.UnixLogPaths ?? [], input.UnixExcludedApplications ?? []);
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -687,7 +751,8 @@ internal static class Administration
                 video_duration_seconds,video_interval_seconds,video_frame_interval_ms,video_jpeg_quality,
                 video_max_side,video_max_bytes,video_target,camera_duration_seconds,camera_interval_seconds,
                 camera_frame_interval_ms,camera_jpeg_quality,camera_max_side,camera_max_bytes,
-                microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes)
+                microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes,
+                unix_paths,unix_log_paths,unix_excluded_applications)
             SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers,
                 screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side,ai_control,
                 keyboard_applications,keyboard_excluded_applications,file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
@@ -696,7 +761,8 @@ internal static class Administration
                 video_duration_seconds,video_interval_seconds,video_frame_interval_ms,video_jpeg_quality,
                 video_max_side,video_max_bytes,video_target,camera_duration_seconds,camera_interval_seconds,
                 camera_frame_interval_ms,camera_jpeg_quality,camera_max_side,camera_max_bytes,
-                microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes
+                microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes,
+                unix_paths,unix_log_paths,unix_excluded_applications
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -741,14 +807,14 @@ internal static class Administration
         var counts = await Store.Json(db, """
             SELECT jsonb_build_object(
               'devices',count(*), 'online',count(*) FILTER(WHERE connected),
-              'stations',count(*) FILTER(WHERE source_kind='windows'),
-              'stationsOnline',count(*) FILTER(WHERE source_kind='windows' AND connected),
-              'stationsPending',count(*) FILTER(WHERE source_kind='windows' AND last_seen IS NULL),
+              'stations',count(*) FILTER(WHERE source_kind IN ('windows','linux','macos')),
+              'stationsOnline',count(*) FILTER(WHERE source_kind IN ('windows','linux','macos') AND connected),
+              'stationsPending',count(*) FILTER(WHERE source_kind IN ('windows','linux','macos') AND last_seen IS NULL),
               'events',(SELECT count(*) FROM events WHERE received_at>now()-interval '1 hour'),
               'databaseBytes',pg_database_size(current_database()),
               'databaseStats',(SELECT jsonb_build_object('connections',numbackends,'deadlocks',deadlocks,
                  'tempFiles',temp_files,'resetAt',stats_reset) FROM pg_stat_database WHERE datname=current_database()))::text
-            FROM (SELECT source_kind, last_seen, (source_kind='windows' OR last_seen>registered_at)
+            FROM (SELECT source_kind, last_seen, (source_kind IN ('windows','linux','macos') OR last_seen>registered_at)
                     AND last_seen >= now()-interval '3 minutes' AS connected
                   FROM devices WHERE NOT revoked) d
             """);
@@ -894,7 +960,8 @@ internal static class Administration
         int? CameraDurationSeconds = null, int? CameraIntervalSeconds = null, int? CameraFrameIntervalMs = null,
         int? CameraJpegQuality = null, int? CameraMaxSide = null, int? CameraMaxBytes = null,
         int? MicrophoneDurationSeconds = null, int? MicrophoneIntervalSeconds = null,
-        int? MicrophoneSampleRate = null, int? MicrophoneMaxBytes = null);
+        int? MicrophoneSampleRate = null, int? MicrophoneMaxBytes = null,
+        string[]? UnixPaths = null, string[]? UnixLogPaths = null, string[]? UnixExcludedApplications = null);
     internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
     internal sealed record PolicyPreset(string Key, string Name, string Description, bool Enabled, string[] Categories,
         string[] Applications, string[] KeyboardApplications, string[] KeyboardExcludedApplications,
