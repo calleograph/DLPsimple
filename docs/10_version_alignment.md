@@ -4,7 +4,7 @@
 
 ## Как устроено в DLPsimple
 
-- Единый источник версии — файл `VERSION` (сейчас `0.26.0`), синхронизированный с `<Version>` сервера, клиента, установщика-утилиты и `client/installer/DLPsimple.iss`.
+- Единый источник версии — файл `VERSION` (сейчас `0.27.0`), синхронизированный с `<Version>` сервера, клиента, установщика-утилиты и `client/installer/DLPsimple.iss`.
 - Workflow `Signed release` проверяет, что тег имеет вид `vX.Y.Z` и совпадает с `VERSION` в коммите тега; сборка Windows подписывает EXE/MSI/утилиту и публикует их вместе с `server-release.json` (версия, образ, schema).
 - Агент передаёт свою сборку в каждом heartbeat (`version`), сервер сохраняет её в `devices.version`; `GET /api/v1/fleet/devices` и `GET /api/v1/overview` показывают версию сервера и версии станций. Установленный EXE содержит `InformationalVersion` с версией и commit-хэшем сборки.
 - Автообновление `DLPsimple Auto Update` сверяет `FileVersion` установленного EXE с версией из `/api/v1/device/update`, скачивает подписанный пакет и перезапускает агент.
@@ -84,3 +84,7 @@
 - Сервер dlp1 обновлён операцией `70788245-33d0-40be-aaba-d701c6df22a7` (started 08:56:35Z, completed 08:59:00Z, backup `dlpsimple-70788245-33d0-40be-aaba-d701c6df22a7.gpg`), `/api/v1/overview`: `version: "0.25.0"`, `commit: "9d1d83be0503e64997f7419cafbd3b1b8a6fdfa8"`, `/healthz` ok, schema 44; импорт пакета клиента `acf6e99a-e7d6-4918-ab51-31a51606ed1d` (09:00:05Z), SHA-256 совпадают с `SHA256SUMS`.
 - W002: автообновление 0.24.1 → 0.25.0 (`installing 0.25.0 from 0.24.1` 09:00:25Z → `task-registered` 09:00:42Z → `updated 0.24.1 -> 0.25.0` 09:00:44Z), `ProductVersion 0.25.0+9d1d83be0503e64997f7419cafbd3b1b8a6fdfa8`, служба Running, агенты в сеансах 0 и 34 (`W002\user1`), SCM 7031 = 0.
 - Живая проверка 0.25.0 на W002: политика группы `cmdline-live` v44 с `commandLineCaptureEnabled=true` применена; агент в сеансе 34 с повышенными правами получил статус `windows-security: ready` и доставил события 4688 `process-started`; включение `ProcessCreationIncludeCmdLine_Enabled=1` и `gpupdate /force` не заставило Windows заполнять `ProcessCommandLine` без перезагрузки/перезапуска EventLog (`Restart-Service EventLog` завершился тайм-аутом; перезагрузка не выполнялась из-за `AutoAdminLogon=0`). Непустая `commandLine` в живом потоке W002 не подтверждена; редактирование и конвертация покрыты тестами, серверный контракт — smoke. После проверки группа снята (политика v42), обычный агент запущен в сеансе 34, реестр/членство Event Log Readers и временные задачи удалены.
+
+### После публикации 0.26.0
+
+- Выпуск `v0.26.0` (run `50468924503`, `test-authenticode`) опубликован 19.12.2026 09:17:21Z: https://github.com/calleograph/DLPsimple/releases/tag/v0.26.0, коммит `45428dd67aa9d0f48d18830993fbfc5c5459b67a`, schema 45 (миграция `045.sql`), образ `ghcr.io/calleograph/dlpsimple-server@sha256:855bbee6887952b02866f7a83e5b957a60d390247cfc981e6a0984824507911e`. Артефакты: EXE `95519105302990043ad972da7c1df751423070eb7a81a36c58bca90bce47d14d` (64 006 512 байт), MSI `71874ab8a38b0c64b2338e952089e84e30d4fe4a5344c230a77d7f57210c4fa7` (87 355 392 байта), утилита `9ae40ce6dc683a89ed78d65231e0c980977d0b13aa2d59faae78cee7ee981a37` (116 195 416 байт).

@@ -192,6 +192,7 @@ IntegrationFlows.Map(api);
 VisualMaterials.Map(api);
 Workstations.Map(api);
 Configuration.Map(api);
+EventShards.Map(api);
 api.MapGet("/server-releases", (ReleaseCatalog releases, HttpContext http, Store store) => releases.List(http, store)).RequireAuthorization("manage");
 app.MapFallback("/api/{**path}", () => Results.Problem("Нет такого метода API.", statusCode: 404));
 app.Run();

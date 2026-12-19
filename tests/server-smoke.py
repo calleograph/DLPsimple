@@ -590,6 +590,48 @@ def verify_command_line(call, item):
          data={"version": "0.25.0", "policyVersion": policy["version"], "queueDepth": 0, "error": "",
                "sourceStatus": {"windows-security": "ready"}})
 
+
+def verify_event_shards(call, item):
+    group = "event-shard-fixture"
+    policy = call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["application"],
+        applications=["*"], group=group, contact="", description="Synthetic event shards"))
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
+    device = call("POST", "/enroll", data={"token": token, "hostname": "event-shards-test",
+                  "os": "Windows test", "version": "0.27.0"})
+    old_event = dict(item, id=str(uuid.uuid4()), occurredAt="2025-01-15T12:00:00Z")
+    accepted = call("POST", "/device/events", key=device["deviceToken"], data={"events": [old_event]})
+    expect(accepted == {"accepted": 1, "discarded": 0, "duplicates": 0},
+           f"historical event accepted for shard fixture: {accepted}")
+    call("POST", "/event-shards", actor="analyst", status=403, data={"month": "2025-01"})
+    call("POST", "/event-shards", actor="admin", status=400, data={"month": "2025-13"})
+    call("POST", "/event-shards", actor="admin", status=400, data={"month": "202501"})
+    listed = call("GET", "/event-shards", actor="admin")
+    january = next(row for row in listed["months"] if row["month"] == "2025-01")
+    expect(january["rawRows"] >= 1 and january["rawBytes"] > 0 and january["shard"] is None,
+           "event shard list reports raw month volume before build")
+    built = call("POST", "/event-shards", actor="admin", data={"month": "2025-01"})
+    expect(built["table"] == "event_shard_202501" and built["rows"] >= 1 and built["sizeBytes"] > 0 and
+           built["rawRows"] >= 1, "monthly aggregate shard table is built with metadata")
+    call("POST", "/event-shards", actor="admin", status=409, data={"month": "2025-01"})
+    listed = call("GET", "/event-shards", actor="admin")
+    january = next(row for row in listed["months"] if row["month"] == "2025-01")
+    expect(january["shard"]["table"] == "event_shard_202501" and january["shard"]["rows"] >= 1,
+           "built shard is listed with rows and size")
+    call("GET", "/event-shards", actor="analyst", status=403)
+    call("DELETE", "/event-shards/2025-02", actor="admin", status=404)
+    call("DELETE", "/event-shards/2025-01", actor="admin", status=204)
+    listed = call("GET", "/event-shards", actor="admin")
+    january = next(row for row in listed["months"] if row["month"] == "2025-01")
+    expect(january["shard"] is None and january["rawRows"] >= 1,
+           "deleting shard drops aggregate table but preserves raw events")
+    rows = call("GET", params("/events", deviceId=device["deviceId"], **{"from": "2025-01-01T00:00:00Z",
+                                                                        "to": "2025-02-01T00:00:00Z"}),
+                actor="analyst")
+    expect(any(row["id"] == old_event["id"] for row in rows),
+           "raw event remains searchable after aggregate shard deletion")
+    audit = call("GET", "/audit?action=build_event_shard&limit=5", actor="owner")
+    expect(any("2025-01" in row["target"] for row in audit), "shard build is audited")
+
 def verify_recordings(call, item):
     group = "recording-fixture"
     base = dict(enabled=True, categories=["video", "camera", "microphone"], applications=["*"],
@@ -2427,6 +2469,7 @@ def smoke(config):
         verify_windows_print(call, item)
         verify_shadow_copies(call, item)
         verify_recordings(call, item)
+        verify_event_shards(call, item)
         verify_command_line(call, item)
         verify_clipboard_media(call, item)
         verify_unix_agent(call, item)

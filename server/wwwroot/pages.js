@@ -1637,6 +1637,41 @@ function configuration(general, refresh, savedAddress) {
     disclosure('Экспорт конфигурации', exportForm), disclosure('Импорт конфигурации', importForm)));
 }
 
+export async function eventShards(main, { refresh }) {
+  const data = await api('/event-shards');
+  const feedback = h('div', { role: 'status' });
+  const buildForm = form([field('Месяц', 'month', { required: true, maxlength: 7, pattern: '[0-9]{4}-(0[1-9]|1[0-2])',
+    value: new Date().toISOString().slice(0, 7),
+    hint: 'Формат ГГГГ-ММ (UTC). Шард — месячная агрегатная таблица для аналитики; исходные события в events не изменяются.' })],
+  'Построить шард', async values => {
+    feedback.replaceChildren();
+    try {
+      await api('/event-shards', { method: 'POST', body: { month: values.get('month').trim() } });
+      await refresh();
+    } catch (error) { feedback.replaceChildren(errorMessage(error)); }
+  });
+  const rows = list(data.months).map(item => [mono(item.month), item.rawRows, bytes(item.rawBytes),
+    item.shard ? mono(item.shard.table) : '—', item.shard ? item.shard.rows : '—',
+    item.shard ? bytes(item.shard.sizeBytes) : '—', item.shard ? date(item.shard.createdAt) : '—',
+    item.shard ? button('Удалить шард', { tone: 'danger-text', onclick: async event => {
+      const control = event.currentTarget;
+      control.disabled = true;
+      try {
+        if (await confirmAction('Удалить шард?', `Таблица ${item.shard.table} будет удалена. Исходные события остаются в events.`, 'Удалить')) {
+          await api(`/event-shards/${id(item.month)}`, { method: 'DELETE' });
+          await refresh();
+        }
+      } catch (error) { feedback.replaceChildren(errorMessage(error)); }
+      finally { control.disabled = false; }
+    } }) : '—']);
+  main.replaceChildren(title('Шарды событий', 'Месячные агрегатные таблицы для гибридной аналитики и их удаление.',
+    button('Обновить', { symbol: 'refresh', onclick: refresh })), feedback,
+    panel('Построить месячный шард', h('div', { class: 'panel-body stack' }, buildForm)),
+    panel('Месяцы и шарды', table('Шарды событий',
+      ['Месяц', 'Исходные события', 'Оценка объёма', 'Шард', 'Строк в шарде', 'Размер шарда', 'Построен', 'Действие'],
+      rows, 'Событий и шардов пока нет. Сначала постройте шард за месяц с событиями.', { stacked: true })));
+}
+
 export async function operations(main) {
   let snapshot = await api('/operations');
   let loading = false;

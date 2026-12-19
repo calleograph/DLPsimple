@@ -1,6 +1,6 @@
 import { summary } from './summary.js';
 import { api, button, errorMessage, field, form, h, icon, mfaKey, roleNames, root } from './ui.js';
-import { overview, events, policies, diagnostics, audits, users, settings, operations, externalMedia } from './pages.js';
+import { overview, events, policies, diagnostics, audits, users, settings, operations, externalMedia, eventShards } from './pages.js';
 import { cases } from './cases.js';
 import { devices, releases, remoteInstalls, software } from './fleet.js';
 import { subjectSearch } from './subject-search.js';
@@ -37,12 +37,13 @@ const routes = [
   ]],
   ['Эксплуатация', [
     ['operations', 'Обслуживание', operations, 'обновления резервные копии откат'],
+    ['event-shards', 'Шарды событий', eventShards, 'шарды аналитика события месяцы таблицы'],
     ['diagnostics', 'Диагностика', diagnostics, 'состояние работоспособность ресурсы'],
     ['audit', 'Аудит действий', audits, 'журнал администраторов'],
   ]],
 ];
 
-const adminOnly = ['devices', 'policies', 'retention', 'api', 'software', 'settings', 'releases', 'remote-install', 'diagnostics', 'operations', 'rules', 'sources', 'integrations'];
+const adminOnly = ['devices', 'policies', 'retention', 'api', 'software', 'settings', 'releases', 'remote-install', 'diagnostics', 'operations', 'event-shards', 'rules', 'sources', 'integrations'];
 const ownerOnly = ['users', 'audit', 'file-stores'];
 const analystOnly = ['events', 'cases', 'incidents', 'reports', 'notifications'];
 const canManage = (role) => role === 'admin' || role === 'owner';
