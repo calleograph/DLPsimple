@@ -168,6 +168,16 @@ app.MapGet("/healthz", async (Store store, CancellationToken ct) =>
         ? Results.Json(new { status = "ok" })
         : Results.StatusCode(503);
 });
+app.MapGet("/readonly/", () => Results.Content("""
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>DLPsimple — только чтение</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/readonly.css"></head>
+<body><h1>DLPsimple — режим только для чтения</h1>
+<p>Сводка без редактирования. Для входа и управления откройте <a href="/">основную консоль</a>.</p>
+<section id="status"><pre id="out">Загрузка…</pre></section>
+<script src="/readonly.js" defer></script></body></html>
+""", "text/html; charset=utf-8"));
 
 var api = app.MapGroup("/api/v1");
 Accounts.Map(api);
@@ -192,6 +202,7 @@ IntegrationFlows.Map(api);
 VisualMaterials.Map(api);
 Workstations.Map(api);
 Configuration.Map(api);
+Catalog.Map(api);
 EventShards.Map(api);
 Skud.Map(api);
 api.MapGet("/server-releases", (ReleaseCatalog releases, HttpContext http, Store store) => releases.List(http, store)).RequireAuthorization("manage");

@@ -1,5 +1,13 @@
 # Изменения
 
+## 0.35.0 — каталог справочников, /readonly/ и CLI
+
+- **Каталог (`GET /api/v1/catalog`)**: доступен любой действующей роли консоли; возвращает версию/schema 51, категории с русскими подписями (`Devices.Categories`, включая `conference`/`watermark`), известные действия, `fileOperations`, `sessionTypes` (`console`/`rdp`), `notificationKinds` (`incident`/`device`/`integration`/`system`), важности, роли, `workCalendar`, `licensing` (self-hosted без per-user лицензий), `usbDeviceClasses`.
+- **Read-only дашборд**: `GET /readonly/` отдаёт HTML-страницу без редактирования; без сессии предлагает вход, с сессией показывает пользователя/роль/организацию и сводку `/api/v1/overview` (версия, устройства, онлайн, события, инциденты). Стили и скрипт вынесены в `/readonly.css` и `/readonly.js`, страница работает под строгой CSP без inline-кода.
+- **CLI**: `scripts/dlpsimple` — `help`, `version`, `health` (по `DLP_ORIGIN`), `status`, `update-info`, `backups`, `backup`, `restore`, `prune`, `logs`; использует существующие скрипты и `release.env`.
+- **Сверка серверного добора**: `docs/27_server_parity.md` — таблица соответствия пунктам слепка (9 конфигураций/163 поля, 308 фильтров, справочники `incident_*`/`feedbacktype`/`fileoperationtype`/`ACL`/`analytics_session*`, рабочий график, `django_settings`, обратные счётчики, лицензии, 29 уведомлений, `/readonly/`, новый/старый UI, CLI, CA/PKI) с решениями и причинами; вендорские таблицы/энумы не копируются.
+- **Проверки**: `tests/server-smoke.py` (`GET /catalog` без входа `401`, набор справочников/категорий/действий для аналитика и владельца; `/readonly/` без inline-кода и статические ассеты), Release-сборки, `node --check`, `bash -n`; живая проверка dlp1 (0.35.0) выполняется после публикации: `/catalog`, `/readonly/`, `scripts/dlpsimple`.
+
 ## 0.34.0 — массовое копирование на USB и отправка кнопкой в веб-мессенджерах
 
 - **Массовое копирование на USB**: миграция `051.sql` (schema 51) добавляет `policies.usb_mass_copy_enabled`, `usb_mass_copy_files` (2–1000, 20) и `usb_mass_copy_window_seconds` (10–3600, 300); `DeviceControlEngine` считает успешные `usb-file-copied` по устройству в окне и при достижении порога формирует `windows-usb-control`/`usb-mass-copy` с контекстом устройства, `fileCount` и `windowSeconds` (повтор не чаще окна на устройство); сервер (`WindowsAssetAudit.ValidateUsbControl`) принимает событие только при включённом флаге и `fileCount >= usbMassCopyFiles`, проверяет окно/инициатора, метка «Массовое копирование файлов на внешний носитель»; поля политики в UI и API.

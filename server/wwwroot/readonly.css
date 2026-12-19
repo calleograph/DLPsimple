@@ -1,0 +1,4 @@
+body { font-family: system-ui, sans-serif; margin: 24px; background: #f6f7f9; color: #18202b; }
+h1 { font-size: 20px; }
+section { background: #fff; border: 1px solid #d9dee6; border-radius: 8px; padding: 16px; margin: 12px 0; max-width: 760px; }
+pre { white-space: pre-wrap; word-break: break-word; }

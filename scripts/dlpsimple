@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# Административная обёртка DLPsimple для хоста: версия, состояние, бэкапы и очистка кэша.
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+state_dir=${DLP_STATE_DIR:-/var/lib/dlpsimple}
+backup_dir=${DLP_BACKUP_DIR:-/secure/dlp-backups}
+origin=${DLP_ORIGIN:-}
+usage() {
+    cat <<'EOF'
+Использование: dlpsimple КОМАНДА [АРГУМЕНТЫ]
+  help                 эта справка
+  version              версия установленного релиза (VERSION / release.env)
+  health               проверить /healthz по DLP_ORIGIN (например https://dlp.example.org)
+  status               состояние dlpsimple-maintenance.service и контейнеров dlpsimple
+  update-info          версия и образ из release.env
+  backups              последние архивы в DLP_BACKUP_DIR (/secure/dlp-backups)
+  backup ...           запустить scripts/backup.sh (каталог экземпляра, архив, файл парольной фразы)
+  restore ...          запустить scripts/restore.sh (каталог экземпляра, архив, файл парольной фразы)
+  prune [opt] [backup] очистить старые /opt/dlpsimple, бэкапы и образы (DLP_KEEP_*)
+  logs [N]             последние N строк журнала обслуживания (по умолчанию 100)
+EOF
+}
+cmd=${1:-help}
+if (( $# > 0 )); then shift; fi
+case "$cmd" in
+    help|-h|--help) usage ;;
+    version)
+        version=$(cat "$repo/../VERSION" 2>/dev/null || true)
+        if [[ -z "$version" ]]; then
+            version=$(sed -n 's/^DLP_APP_VERSION=//p' "$state_dir/release.env" 2>/dev/null || true)
+        fi
+        printf '%s\n' "${version:-unknown}"
+        ;;
+    health)
+        [[ -n "$origin" ]] || { printf '%s\n' 'Задайте DLP_ORIGIN=https://адрес-сервера' >&2; exit 2; }
+        curl --fail --silent --show-error --max-time 10 "$origin/healthz"
+        printf '\n'
+        ;;
+    status)
+        systemctl is-active dlpsimple-maintenance.service 2>/dev/null || true
+        docker ps --format '{{.Names}} {{.Image}} {{.Status}}' 2>/dev/null | grep '^dlpsimple' || true
+        ;;
+    update-info)
+        sed -n 's/^DLP_APP_VERSION=/version=/p; s/^DLP_SERVER_IMAGE=/image=/p' "$state_dir/release.env" 2>/dev/null || true
+        ;;
+    backups)
+        ls -lt -- "$backup_dir"/dlpsimple-*.gpg 2>/dev/null | head -n 20 || true
+        ;;
+    backup) exec "$repo/backup.sh" "$@" ;;
+    restore) exec "$repo/restore.sh" "$@" ;;
+    prune) exec "$repo/prune-host-artifacts.sh" "$@" ;;
+    logs) exec journalctl -u dlpsimple-maintenance.service -n "${1:-100}" --no-pager ;;
+    *) usage >&2; exit 2 ;;
+esac

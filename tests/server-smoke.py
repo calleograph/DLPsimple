@@ -76,7 +76,7 @@ class Api:
             file, linked = upload
             media = mimetypes.guess_type(file)[0] or "application/octet-stream"
             command += ["--form", f"file=@{file};type={media}", "--form", f"eventId={linked}"]
-        target = cfg.origin.rstrip("/") + (path if path == "/healthz" else "/api/v1" + path)
+        target = cfg.origin.rstrip("/") + (path if path == "/healthz" or path.startswith("/readonly") else "/api/v1" + path)
         command.append(target)
         request = json.dumps(data).encode() if data is not None else raw
         raw = subprocess.run(command, input=request, capture_output=True, check=True).stdout
@@ -2462,6 +2462,28 @@ def verify_usb_mass_copy(call, enrollment):
            "USB mass copy event is accepted and labelled")
 
 
+def verify_catalog(call):
+    call("GET", "/catalog", status=401)
+    data = call("GET", "/catalog", actor="analyst")
+    categories = {row["key"] for row in data["categories"]}
+    expect(data["schema"] == 51 and data["version"] and {"conference", "watermark", "usb", "clipboard"} <= categories and
+           {"conference-started", "conference-ended", "usb-mass-copy", "udp-endpoint-observed"} <= set(data["actions"]) and
+           data["notificationKinds"] == ["incident", "device", "integration", "system"] and
+           data["roles"] == ["owner", "admin", "analyst"] and
+           data["licensing"]["perUserLicensing"] is False and
+           data["catalogs"]["usbDeviceClasses"] == ["flash", "external-disk", "cd-dvd", "mtp", "unknown"] and
+           data["workCalendar"]["mode"] == "timezone", f"catalog dictionaries: {data}")
+    owner = call("GET", "/catalog", actor="owner")
+    expect(owner["schema"] == 51 and any(row["label"] == "ВКС-контроль" for row in owner["categories"]),
+           "catalog available to owner with Russian category labels")
+    html = call("GET", "/readonly/", binary=True).decode()
+    expect('src="/readonly.js"' in html and 'href="/readonly.css"' in html and "<script>" not in html and
+           "<style" not in html and " on" not in html, "readonly page uses external CSP-compatible assets")
+    expect(len(call("GET", "/readonly.js", binary=True)) > 100 and
+           b"font-family" in call("GET", "/readonly.css", binary=True),
+           "readonly static assets are served")
+
+
 def smoke(config):
     with tempfile.TemporaryDirectory(prefix="dlpsimple-api-test-") as directory:
         api = Api(config, directory)
@@ -2916,6 +2938,7 @@ def smoke(config):
         verify_stealth_policy(call, enrollment)
         verify_watermark_conference(call, enrollment)
         verify_usb_mass_copy(call, enrollment)
+        verify_catalog(call)
         verify_api_and_webhooks(call, enrollment, api.config.ca)
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 

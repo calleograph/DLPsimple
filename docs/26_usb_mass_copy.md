@@ -40,3 +40,9 @@
 - `node client/browser/test.mjs`: отправка сообщения кнопкой (одно событие при двойном клике) и по Enter, дедупликация; `node --check`.
 - `tests/server-smoke.py` на чистом HTTPS/PostgreSQL 17 (миграция `051.sql`): отказы диапазонов/без категории `usb`, сохранение/выдача политики, приём `usb-mass-copy` при `fileCount >= usbMassCopyFiles`, отказы при малом `fileCount`/неверном окне, метка действия.
 - Release-сборки сервера/клиента/утилизатора; живая проверка W002 (0.34.0): политика с `usbMassCopyEnabled=true` и порогом на виртуальном USB-контроллере (копирование N файлов → `usb-mass-copy`), кнопка отправки в тестовом веб-чате; после проверки политика снята, тестовые события/файлы удалены.
+
+## Живая проверка W002 (0.34.0)
+
+- USB: политика `mass-live` v54 (`usbControlEnabled=true`, `usbControlMode=monitor`, `usbMassCopyEnabled=true`, `usbMassCopyFiles=2`, `usbMassCopyWindowSeconds=60`); запись 3 файлов на `F:` (`SYNTHETIC`, FAT32) пользователем `W002\user1` (сеанс 34) дала событие `usb-mass-copy` с `fileCount=2`, `windowSeconds=60`, `deviceClass=flash`, `initiatorSource=etw`, `initiatorApplication=powershell.exe`; метка действия «Массовое копирование файлов на внешний носитель».
+- Веб-мессенджер: Chromium 136 с расширением 0.5.1 на тестовой странице — двойной клик по кнопке отправки дал одно событие `messenger-message`, отправка другого текста по Enter — второе; оба с `direction=outgoing`.
+- Очистка: группа W002 снята (политика v42), тестовые файлы и USB-подключение удалены, Chrome остановлен, токен и ключи реестра удалены.
