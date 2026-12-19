@@ -213,6 +213,25 @@ internal sealed class EtwFileMonitor : IDisposable
 
     internal bool TryDequeueBlocked(out UsbBlockedAttempt attempt) => blockedAttempts.TryDequeue(out attempt!);
 
+    internal void SeedForTest(string path, string kind, InitiatorInfo? initiator, DateTime? at = null)
+    {
+        lock (sync)
+            recent[Normalize(path) + "\n" + kind] = new Recent(at ?? DateTime.UtcNow, initiator, kind);
+    }
+
+    internal void SetRootsForTest(IEnumerable<string> paths)
+    {
+        lock (gate)
+        {
+            roots = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
+            rawRoots.Clear();
+        }
+    }
+
+    internal bool WatchedForTest(string path) => IsWatched(Normalize(path));
+
+    internal void QueueBlockedForTest(UsbBlockedAttempt attempt) => blockedAttempts.Enqueue(attempt);
+
     private void OnEvent(TraceEvent data)
     {
         try
@@ -573,6 +592,10 @@ internal sealed class EtwFileMonitor : IDisposable
 
     private static string Normalize(string path)
     {
+        if (string.IsNullOrEmpty(path))
+            return "";
+        if (!OperatingSystem.IsWindows())
+            return path.Replace('/', '\\').TrimEnd('\\');
         try { return Path.GetFullPath(path).TrimEnd('\\'); }
         catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { return ""; }
     }

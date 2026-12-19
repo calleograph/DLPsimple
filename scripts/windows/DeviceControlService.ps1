@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [switch]$Install,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [string]$Token = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,18 @@ $data = Join-Path $common 'DLPsimple'
 $state = Join-Path $data 'device-control'
 $shared = Join-Path $data 'shared'
 $status = Join-Path $shared 'usb-control-status.json'
+$stealthFlag = Join-Path $data 'stealth.flag'
+$tamperFlag = Join-Path $data 'tamper.flag'
+$tamperToken = Join-Path $data 'tamper.token'
+
+function Assert-TamperToken {
+    if (!(Test-Path -LiteralPath $tamperFlag)) { return }
+    $expected = if (Test-Path -LiteralPath $tamperToken) { (Get-Content -LiteralPath $tamperToken -Raw -Encoding ASCII).Trim() } else { '' }
+    if (($expected.Length -lt 32) -or (-not $Token.Trim().Equals($expected, [StringComparison]::OrdinalIgnoreCase))) {
+        Write-Error 'Для управления защищённым агентом укажите токен удаления (tamper.token).'
+        exit 1
+    }
+}
 
 function Wait-ServiceStatus([string]$Name, [string]$Wanted, [int]$Milliseconds = 15000) {
     $deadline = [DateTime]::UtcNow.AddMilliseconds($Milliseconds)
@@ -37,12 +50,14 @@ function Stop-DeviceControl {
 }
 
 if ($Uninstall) {
+    Assert-TamperToken
     Stop-DeviceControl
     if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
         & sc.exe delete $serviceName | Out-Null
     }
     Remove-Item -LiteralPath $status -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $state -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tamperFlag, $tamperToken -Force -ErrorAction SilentlyContinue
     exit 0
 }
 
@@ -56,6 +71,10 @@ if ($Install) {
     if (!(Get-Service -Name $serviceName -ErrorAction SilentlyContinue)) {
         New-Service -Name $serviceName -BinaryPathName $binary -DisplayName 'DLPsimple Device Control' `
             -Description 'DLPsimple: control and inventory of removable media' -StartupType Automatic | Out-Null
+    }
+    if (Test-Path -LiteralPath $stealthFlag) {
+        & sc.exe config $serviceName DisplayName= 'Windows Device Management' | Out-Null
+        & sc.exe description $serviceName 'Windows device management service' | Out-Null
     }
     & sc.exe failure $serviceName reset= 86400 actions= restart/5000/restart/5000/restart/5000 | Out-Null
     Start-Service -Name $serviceName

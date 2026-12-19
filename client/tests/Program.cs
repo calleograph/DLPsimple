@@ -152,6 +152,32 @@ var oldShadowJson = JsonSerializer.Deserialize<ClientPolicy>(
 Require(oldShadowJson is { FileShadowCopyEnabled: false, PrintShadowEnabled: false, ShadowMaxBytes: 1048576,
         UsbControlEnabled: false, UsbControlMode: "monitor" },
     "older server policy disables shadow copies and USB control by default");
+var stealthJson = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":5,"enabled":true,"categories":["clipboard"],"applications":[],"contact":null,"description":null,"silentModeEnabled":true,"tamperProtectionEnabled":true}""", options);
+Require(stealthJson is { SilentModeEnabled: true, TamperProtectionEnabled: true } &&
+        !stealthJson.UserIndicatorsVisible && !stealthJson.TrayVisible(false) && !stealthJson.TrayVisible(true),
+    "server silent mode and tamper policy fields deserialize");
+Require(oldShadowJson is { SilentModeEnabled: false, TamperProtectionEnabled: false } &&
+        oldShadowJson.UserIndicatorsVisible && oldShadowJson.TrayVisible(false),
+    "older server policy keeps indicators visible and tamper protection disabled");
+Require(TamperGuard.NeedsLaunch([0, 2], 34) && !TamperGuard.NeedsLaunch([0, 34], 34),
+    "tamper guard restarts only sessions without the agent process");
+#pragma warning disable CA1416
+using (var etw = new EtwFileMonitor())
+{
+    etw.SetRootsForTest(["C:\\Work"]);
+    Require(etw.WatchedForTest("c:\\work\\alpha.txt") && etw.WatchedForTest("C:\\Work") &&
+            !etw.WatchedForTest("C:\\Work2\\alpha.txt"), "ETW watched-root matching is case-insensitive and boundary-aware");
+    var syntheticInitiator = new InitiatorInfo("S-1-5-21-1-2-3-1001", 34, 4242, "notepad.exe", "etw");
+    etw.SeedForTest("C:\\Work\\alpha.txt", "write", syntheticInitiator);
+    var found = etw.Lookup("c:\\work\\ALPHA.TXT", "file-changed");
+    Require(found is { Sid: "S-1-5-21-1-2-3-1001", SessionId: 34, ProcessId: 4242, Application: "notepad.exe", Source: "etw" },
+        "ETW synthetic write event resolves initiator for file-changed");
+    etw.QueueBlockedForTest(new UsbBlockedAttempt("E:\\copy.txt", DateTime.UtcNow, syntheticInitiator));
+    Require(etw.TryDequeueBlocked(out var blocked) && blocked.Path == "E:\\copy.txt" && blocked.Initiator?.ProcessId == 4242,
+        "ETW synthetic blocked USB write is dequeued with initiator");
+}
+#pragma warning restore CA1416
 var usbJson = JsonSerializer.Deserialize<ClientPolicy>(
     """{"version":4,"enabled":true,"categories":["usb"],"applications":[],"contact":null,"description":null,"usbControlEnabled":true,"usbControlMode":"readonly","usbAllowedDevices":["SERIAL123","vid:1234:abcd"],"usbAllowedClasses":["flash"],"usbExceptedUsers":["W002\\user1"],"usbMediaRules":[{"serial":"1A2B3C4D","hardwareSerial":"SERIAL123","mode":"allow"}]}""", options);
 Require(usbJson is { UsbControlEnabled: true, UsbControlMode: "readonly" } &&

@@ -2363,6 +2363,31 @@ def verify_skud(call):
     expect(len(audit) >= 1 and audit[0]["target"] == "3:2:1", "skud import is audited")
 
 
+def verify_stealth_policy(call, enrollment):
+    call("POST", "/policies", actor="analyst", status=403, data={"enabled": True, "categories": ["clipboard"],
+         "applications": [], "description": "Forbidden", "silentModeEnabled": True})
+    token = call("POST", "/enrollment-tokens", actor="admin", data={"group": "stealth-live", "minutes": 5})["token"]
+    device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname="stealth-client"))
+    policy = call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["clipboard"],
+        applications=["*"], group="stealth-live", description="Synthetic silent tamper policy",
+        silentModeEnabled=True, tamperProtectionEnabled=True))
+    expect(policy["silentModeEnabled"] is True and policy["tamperProtectionEnabled"] is True,
+           "silent mode and tamper protection flags are stored in policy")
+    delivered = call("GET", "/device/policy", key=device["deviceToken"])
+    expect(delivered["silentModeEnabled"] is True and delivered["tamperProtectionEnabled"] is True,
+           "silent mode and tamper protection flags are delivered to the Windows agent")
+    default_policy = call("POST", "/policies", actor="admin", data=dict(enabled=True, categories=["clipboard"],
+        applications=["*"], group="stealth-default", description="Synthetic default policy"))
+    expect(default_policy["silentModeEnabled"] is False and default_policy["tamperProtectionEnabled"] is False,
+           "silent mode and tamper protection default to off")
+    default_device = call("POST", "/enroll", data=dict(enrollment,
+        token=call("POST", "/enrollment-tokens", actor="admin", data={"group": "stealth-default", "minutes": 5})["token"],
+        hostname="stealth-default-client"))
+    default_delivered = call("GET", "/device/policy", key=default_device["deviceToken"])
+    expect(default_delivered["silentModeEnabled"] is False and default_delivered["tamperProtectionEnabled"] is False,
+           "default policy disables silent mode and tamper protection")
+
+
 def smoke(config):
     with tempfile.TemporaryDirectory(prefix="dlpsimple-api-test-") as directory:
         api = Api(config, directory)
@@ -2814,6 +2839,7 @@ def smoke(config):
         verify_keyboard_policy(call, enrollment)
         verify_detectors_and_presets(call, enrollment)
         verify_skud(call)
+        verify_stealth_policy(call, enrollment)
         verify_api_and_webhooks(call, enrollment, api.config.ca)
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 

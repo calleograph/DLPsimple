@@ -849,6 +849,11 @@ internal sealed class AgentContext : ApplicationContext
             catch (InvalidOperationException) { }
             return;
         }
+        if (ActivePolicy?.SilentModeEnabled == true || hiddenUi)
+        {
+            HideRecordingIndicator();
+            return;
+        }
         try
         {
             recordingIndicator ??= new RecordingIndicator();
@@ -857,6 +862,18 @@ internal sealed class AgentContext : ApplicationContext
         catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
         {
         }
+    }
+
+    private void HideRecordingIndicator()
+    {
+        if (uiDispatcher.InvokeRequired)
+        {
+            try { uiDispatcher.BeginInvoke(HideRecordingIndicator); }
+            catch (InvalidOperationException) { }
+            return;
+        }
+        try { recordingIndicator?.UpdateChannels([]); }
+        catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }
     }
 
     private void CaptureScreen()
@@ -985,6 +1002,11 @@ internal sealed class AgentContext : ApplicationContext
 
     private void UpdateTray()
     {
+        var trayVisible = ActivePolicy?.TrayVisible(hiddenUi) ?? !hiddenUi;
+        if (icon.Visible != trayVisible)
+            icon.Visible = trayVisible;
+        if (ActivePolicy?.SilentModeEnabled == true || hiddenUi)
+            HideRecordingIndicator();
         display = ActivePolicy?.Enabled == true ? "Мониторинг активен" : "Мониторинг неактивен";
         if (ActivePolicy?.Allows("keyboard") == true && CaptureAllowed)
             display += " (ввод и экран)";
@@ -1015,7 +1037,7 @@ internal sealed class AgentContext : ApplicationContext
 
     private void ShowStatus()
     {
-        if (minimalUi)
+        if (minimalUi || hiddenUi || ActivePolicy?.SilentModeEnabled == true)
             return;
 
         var policy = ActivePolicy;

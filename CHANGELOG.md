@@ -1,5 +1,14 @@
 # Изменения
 
+## 0.31.0 — тихая установка, защита от закрытия и тихий режим
+
+- **Политика**: миграция `049.sql` (schema 49) добавляет `policies.silent_mode_enabled` и `policies.tamper_protection_enabled` (boolean, по умолчанию false); поля в JSON политики, `PolicyInput`, `InsertPolicy`, rollback и редакторе политики; активные модули и флаги всегда видны администратору в консоли/heartbeat/аудите.
+- **Тихий режим (`silentModeEnabled`)**: клиент скрывает значок в трее, окно статуса и индикатор «Идёт запись» при записи видео/камеры/микрофона; категории сбора остаются явными; `ClientPolicy.UserIndicatorsVisible`/`TrayVisible`.
+- **Защита от закрытия (`tamperProtectionEnabled`)**: служба `DLPsimpleDeviceControl` (LocalSystem) раз в 3 с проверяет активные сеансы (`WTSEnumerateSessionsW`) и перезапускает завершённый `DLPsimple.Client.exe` в сеансе пользователя (`WTSQueryUserToken`/`CreateProcessAsUserW`), не дублируя процесс и не вмешиваясь в сеанс 0; SCM failure actions; администратор может выключить политику/остановить службу.
+- **Установщик**: `/STEALTH=1` выставляет `hidden:true` в `client.json`, создаёт `stealth.flag`, скрывает запись в «Установленных приложениях», задаёт службе нейтральное отображаемое имя; `/TAMPER=1` создаёт `tamper.token` (24 случайных байта, ACL SYSTEM/Administrators) и `tamper.flag`; при `tamper.flag` удаление (`unins000.exe /TOKEN=…`, `DeviceControlService.ps1 -Uninstall -Token`) требует токен; `ConfigureAgentProtection.ps1` и `VerifyUninstallToken.ps1`.
+- **Правовые границы**: `docs/02_legal_flags.md` переоткрывает три механики с ограничениями (без драйверов, без обхода AV/EDR/администратора, без скрытия от администратора), `docs/24_stealth_and_selfdefense.md`.
+- **Проверки**: клиентские unit-тесты (`silentModeEnabled`/`tamperProtectionEnabled`, `TamperGuard.NeedsLaunch`, синтетические события `EtwFileMonitor`: корни/инициатор/блокировка USB), `tests/server-smoke.py` (миграция `049.sql`: запись/выдача/значения по умолчанию), Release-сборки, `node --check`, PowerShell parser, Inno/CI; живая проверка W002 (0.31.0) — политика, статусы в heartbeat, перезапуск агента после завершения процесса, тихий режим; после проверки политика снята.
+
 ## 0.30.0 — СКУД: импорт проходов из CSV
 
 - **Схема**: миграция `048.sql` (schema 48): `users.pass_number` (уникальный индекс по `lower(pass_number)` для непустых) и таблица `skud_events` (`id`, `occurred_at`, `turnstile`, `card`, `account_name`, `imported_by`, `created_at`, уникальность `(occurred_at, turnstile, card)`).

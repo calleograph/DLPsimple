@@ -665,6 +665,7 @@ internal sealed class DeviceControlEngine
     private readonly FileOperationMonitor fileMonitor;
     private readonly EtwFileMonitor etw;
     private volatile ClientPolicy? printPolicy;
+    private DateTime lastTamperCheck = DateTime.MinValue;
 
     internal DeviceControlEngine()
     {
@@ -793,6 +794,17 @@ internal sealed class DeviceControlEngine
             return;
         }
         printPolicy = policy;
+        if (policy.TamperProtectionEnabled && now - lastTamperCheck >= TimeSpan.FromSeconds(3))
+        {
+            lastTamperCheck = now;
+            try
+            {
+                var executable = Environment.ProcessPath ?? "";
+                _ = TamperGuard.EnsureAgentsRunning(executable);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or
+                UnauthorizedAccessException or IOException) { }
+        }
         if (!((policy.Allows("file") && policy.FileShadowCopyEnabled) ||
               (policy.Allows("print") && policy.PrintShadowEnabled)))
             store.ClearShadows();

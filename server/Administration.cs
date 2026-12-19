@@ -61,6 +61,8 @@ internal static class Administration
                            'commandLineCaptureEnabled',command_line_capture_enabled,
                            'clipboardFilesEnabled',clipboard_files_enabled,
                            'clipboardImagesEnabled',clipboard_images_enabled,
+                           'silentModeEnabled',silent_mode_enabled,
+                           'tamperProtectionEnabled',tamper_protection_enabled,
                            'aiControl',ai_control))
         """;
 
@@ -508,7 +510,8 @@ internal static class Administration
             recorder.CameraJpegQuality, recorder.CameraMaxSide, recorder.CameraMaxBytes,
             recorder.MicrophoneDurationSeconds, recorder.MicrophoneIntervalSeconds,
             recorder.MicrophoneSampleRate, recorder.MicrophoneMaxBytes,
-            unixPaths, unixLogPaths, unixExcluded, commandLineCapture, clipboardFiles, clipboardImages);
+            unixPaths, unixLogPaths, unixExcluded, commandLineCapture, clipboardFiles, clipboardImages,
+            input.SilentModeEnabled ?? false, input.TamperProtectionEnabled ?? false);
     }
 
     private static string[] NormalizeUnixPaths(string[]? input)
@@ -719,9 +722,9 @@ internal static class Administration
                 camera_frame_interval_ms,camera_jpeg_quality,camera_max_side,camera_max_bytes,
                 microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes,
                 unix_paths,unix_log_paths,unix_excluded_applications,command_line_capture_enabled,
-                clipboard_files_enabled,clipboard_images_enabled)
+                clipboard_files_enabled,clipboard_images_enabled,silent_mode_enabled,tamper_protection_enabled)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21,
-                $22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53)
+                $22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55)
             RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
             input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers,
@@ -742,7 +745,8 @@ internal static class Administration
             input.MicrophoneMaxBytes ?? 8388608,
             input.UnixPaths ?? [], input.UnixLogPaths ?? [], input.UnixExcludedApplications ?? [],
             input.CommandLineCaptureEnabled ?? false, input.ClipboardFilesEnabled ?? false,
-            input.ClipboardImagesEnabled ?? false);
+            input.ClipboardImagesEnabled ?? false, input.SilentModeEnabled ?? false,
+            input.TamperProtectionEnabled ?? false);
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -766,7 +770,7 @@ internal static class Administration
                 camera_frame_interval_ms,camera_jpeg_quality,camera_max_side,camera_max_bytes,
                 microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes,
                 unix_paths,unix_log_paths,unix_excluded_applications,command_line_capture_enabled,
-                clipboard_files_enabled,clipboard_images_enabled)
+                clipboard_files_enabled,clipboard_images_enabled,silent_mode_enabled,tamper_protection_enabled)
             SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers,
                 screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side,ai_control,
                 keyboard_applications,keyboard_excluded_applications,file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
@@ -777,7 +781,7 @@ internal static class Administration
                 camera_frame_interval_ms,camera_jpeg_quality,camera_max_side,camera_max_bytes,
                 microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes,
                 unix_paths,unix_log_paths,unix_excluded_applications,command_line_capture_enabled,
-                clipboard_files_enabled,clipboard_images_enabled
+                clipboard_files_enabled,clipboard_images_enabled,silent_mode_enabled,tamper_protection_enabled
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -977,7 +981,8 @@ internal static class Administration
         int? MicrophoneDurationSeconds = null, int? MicrophoneIntervalSeconds = null,
         int? MicrophoneSampleRate = null, int? MicrophoneMaxBytes = null,
         string[]? UnixPaths = null, string[]? UnixLogPaths = null, string[]? UnixExcludedApplications = null,
-        bool? CommandLineCaptureEnabled = null, bool? ClipboardFilesEnabled = null, bool? ClipboardImagesEnabled = null);
+        bool? CommandLineCaptureEnabled = null, bool? ClipboardFilesEnabled = null, bool? ClipboardImagesEnabled = null,
+        bool? SilentModeEnabled = null, bool? TamperProtectionEnabled = null);
     internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
     internal sealed record PolicyPreset(string Key, string Name, string Description, bool Enabled, string[] Categories,
         string[] Applications, string[] KeyboardApplications, string[] KeyboardExcludedApplications,

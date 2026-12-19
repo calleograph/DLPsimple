@@ -125,6 +125,10 @@
 
 `POST /incidents/{id}/delivery` принимает `{integrationId,kind}` для `smtp` или `syslog`. `POST /cases/{id}/materials/{materialId}/analysis` запускает черновик Ollama по `{integrationId}`. `POST` и `GET /cases/{id}/materials/{materialId}/s3-copy` сохраняют или читают зашифрованную копию. Все действия с материалами проверяют членство. Фактический обмен авторизуется отдельно от проверки подключения. [Руководство по обмену](../wiki/Обмен-с-корпоративными-системами.md)
 
+## Тихий режим и защита от закрытия
+
+Политика группы может включать `silentModeEnabled` (скрыть трей, окно статуса и индикатор записи у пользователя) и `tamperProtectionEnabled` (служба перезапускает завершённый агент в активных сеансах Windows); оба поля по умолчанию `false` и всегда видны администратору в JSON политики, статусах источников и аудите. [Тихая установка и защита](24_stealth_and_selfdefense.md)
+
 ## Интеграции и Syslog/CEF
 
 `POST /integrations` принимает `kind` (`ldaps`, `smtp`, `exchange`, `syslog`, `s3`, `ollama`, `webhook`) и для `ldaps`/`syslog` — необязательный `caPem` (1–8 сертификатов УЦ в PEM, до 64 КиБ; неверный/не-УЦ отклоняется с `400`). Для `syslog` адрес имеет схему `tls://`, порт по умолчанию 6514: проверка `POST /integrations/{id}/test` отправляет CEF `DIAGNOSTIC`, а `POST /incidents/{id}/delivery` с `kind=syslog` — CEF `INCIDENT` в RFC 5424 с `externalId`, `cs1` (ID инцидента), `cs2` (ID события) и `outcome` (статус); действие/приложение/контекст события не передаются. [Интеграции: Syslog/CEF](21_integrations_syslog_cef.md)

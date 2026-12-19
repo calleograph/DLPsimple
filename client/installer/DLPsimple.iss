@@ -5,7 +5,7 @@
   #define InstallerDir "..\artifacts\installer"
 #endif
 #ifndef AppBuildVersion
-  #define AppBuildVersion "0.30.0"
+  #define AppBuildVersion "0.31.0"
 #endif
 
 [Setup]
@@ -37,6 +37,8 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Source: "{#PublishDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\scripts\windows\AutoUpdateClient.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\scripts\windows\DeviceControlService.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\scripts\windows\ConfigureAgentProtection.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\scripts\windows\VerifyUninstallToken.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "client.example.json"; DestDir: "{commonappdata}\DLPsimple"; DestName: "client.json"; Flags: onlyifdoesntexist uninsneveruninstall
 
 [Dirs]
@@ -48,6 +50,11 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 
 [UninstallRun]
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""DLPsimple Auto Update"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutoUpdateTask"
+
+[UninstallDelete]
+Type: files; Name: "{commonappdata}\DLPsimple\stealth.flag"
+Type: files; Name: "{commonappdata}\DLPsimple\tamper.flag"
+Type: files; Name: "{commonappdata}\DLPsimple\tamper.token"
 
 [Registry]
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "DLPsimple"; ValueData: """{app}\DLPsimple.Client.exe"""; Flags: uninsdeletevalue
@@ -141,22 +148,87 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
+  begin
     if not ApplyDeploymentFiles() then
       Log('DLPsimple: файлы комплекта установки применены не полностью.');
+    ApplyProtectionFlags();
+  end;
+end;
+
+procedure DeinitializeSetup();
+begin
+  if StealthRequested() then
+    RegDeleteKeyIncludingSubkeys(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{D45FBA6B-5C4E-4419-A8A6-EDB467B75509}_is1');
+end;
+
+function StealthRequested(): Boolean;
+begin
+  Result := ExpandConstant('{param:STEALTH|0}') = '1';
+end;
+
+function TamperRequested(): Boolean;
+begin
+  Result := ExpandConstant('{param:TAMPER|0}') = '1';
+end;
+
+function UninstallToken(): String;
+begin
+  Result := ExpandConstant('{param:TOKEN|}');
+end;
+
+procedure ApplyProtectionFlags();
+var
+  ResultCode: Integer;
+  Script, Params: String;
+begin
+  if (not StealthRequested()) and (not TamperRequested()) then
+    Exit;
+  Script := ExpandConstant('{app}\ConfigureAgentProtection.ps1');
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + Script + '"';
+  if StealthRequested() then
+    Params := Params + ' -Stealth';
+  if TamperRequested() then
+    Params := Params + ' -Tamper';
+  if (not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
+     '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+    Log('DLPsimple: не удалось применить параметры защиты агента.');
+end;
+
+function InitializeUninstall(): Boolean;
+var
+  ResultCode: Integer;
+  Script, Params: String;
+begin
+  Result := True;
+  Script := ExpandConstant('{app}\VerifyUninstallToken.ps1');
+  if not FileExists(Script) then
+    Exit;
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + Script +
+    '" -Token "' + UninstallToken() + '"';
+  if (not Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
+     '', SW_HIDE, ewWaitUntilTerminated, ResultCode)) or (ResultCode <> 0) then
+  begin
+    MsgBox('Удаление защищённого агента требует токена: запустите unins000.exe /TOKEN=<tamper.token>.',
+      mbError, MB_OK);
+    Result := False;
+  end;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   ResultCode: Integer;
-  Script: String;
+  Script, Params: String;
 begin
   if CurUninstallStep = usUninstall then
   begin
     Script := ExpandConstant('{app}\DeviceControlService.ps1');
     if FileExists(Script) then
-      Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-        '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + Script + '" -Uninstall',
+    begin
+      Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + Script +
+        '" -Uninstall -Token "' + UninstallToken() + '"';
+      Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params,
         '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+    end;
   end;
 end;
 
