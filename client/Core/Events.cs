@@ -176,9 +176,14 @@ public static class WindowsEvents
                         IncludeNumber(context, "parentProcessId", Read("ProcessId"), hex: true);
                     else
                         IncludeNumber(context, "status", Read("Status"), hex: true);
-                    if (starting && policy.CommandLineCaptureEnabled &&
-                        CommandLineRedaction.Redact(Read("ProcessCommandLine") ?? Read("CommandLine")) is { Length: > 0 } commandLine)
-                        context["commandLine"] = commandLine;
+                    if (starting && policy.CommandLineCaptureEnabled)
+                    {
+                        var rawCommandLine = Read("ProcessCommandLine");
+                        if (string.IsNullOrWhiteSpace(rawCommandLine))
+                            rawCommandLine = Read("CommandLine");
+                        if (CommandLineRedaction.Redact(rawCommandLine) is { Length: > 0 } commandLine)
+                            context["commandLine"] = commandLine;
+                    }
                     break;
                 case 4719 when policy.Allows("administration"):
                     if (account is null || session is null || !auditSuccess || auditFailure ||

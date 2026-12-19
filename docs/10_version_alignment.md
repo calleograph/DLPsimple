@@ -4,7 +4,7 @@
 
 ## Как устроено в DLPsimple
 
-- Единый источник версии — файл `VERSION` (сейчас `0.35.1`), синхронизированный с `<Version>` сервера, клиента, установщика-утилиты и `client/installer/DLPsimple.iss`.
+- Единый источник версии — файл `VERSION` (сейчас `0.35.2`), синхронизированный с `<Version>` сервера, клиента, установщика-утилиты и `client/installer/DLPsimple.iss`.
 - Workflow `Signed release` проверяет, что тег имеет вид `vX.Y.Z` и совпадает с `VERSION` в коммите тега; сборка Windows подписывает EXE/MSI/утилиту и публикует их вместе с `server-release.json` (версия, образ, schema).
 - Агент передаёт свою сборку в каждом heartbeat (`version`), сервер сохраняет её в `devices.version`; `GET /api/v1/fleet/devices` и `GET /api/v1/overview` показывают версию сервера и версии станций. Установленный EXE содержит `InformationalVersion` с версией и commit-хэшем сборки.
 - Автообновление `DLPsimple Auto Update` сверяет `FileVersion` установленного EXE с версией из `/api/v1/device/update`, скачивает подписанный пакет и перезапускает агент.
@@ -138,4 +138,8 @@
 ### После публикации 0.35.0
 
 - `v0.35.0` (run `50485561972`, `test-authenticode`) опубликован 19.12.2026 12:18:19Z, коммит `97c6c49668aa8b1b0812154e0c404a5a53f6132f`, schema 51; EXE `fb34d1f8372badfc47d82c95105863647793da25d26c4a22289e87665b8d741f` (64 040 824 байт), MSI `cc3efad59f43008b840089589c5db51c1db1db843c528f6a9834d414aa9b51c1` (87 363 584 байт), утилита `1f518e82782f87d6faeeca5445af302276a2cb14c538e5a3125e4b857009af9e` (116 195 416 байт), образ `ghcr.io/calleograph/dlpsimple-server@sha256:7533bb8a3fbe1a1723f8cbc9d08a0b0ac17329cd3f702eea1f8eb13d6cad2819`. dlp1: операция `42a03653-9484-4d37-abd5-47c2f67b0c34` (12:22:10Z–12:27:11Z, backup `dlpsimple-42a03653-9484-4d37-abd5-47c2f67b0c34.gpg`), импорт пакета `b8df4b2e-96cc-4809-92c5-6edc71ad9dd7` (12:28:57Z); живая проверка dlp1 — `/catalog` schema 51, `/readonly/` под CSP с внешними ассетами, `scripts/dlpsimple version/help/status/update-info/backups/health`; W002 0.34.0 → 0.35.0: автоматическая задача остановилась на установке, установщик 0.35.0 установлен вручную (exit 0), `ProductVersion 0.35.0+97c6c49668aa8b1b0812154e0c404a5a53f6132f`, служба и задача автообновления восстановлены, клиент в сеансе `user1` (после перезагрузки — сеанс 1). Живая проверка 0.35.1 — отдельно ниже.
+
+### После публикации 0.35.1
+
+- `v0.35.1` (run `50488446601`, `test-authenticode`) опубликован 19.12.2026 12:49:05Z, коммит `3be16a5334e21a2a5eb5d47db5e7b0d661713240`, schema 51; EXE `21d2d193deb785f6177e97c999265a6e0acc8b6c1d47c7a220ec99f8ea4a502f` (64 031 464 байт), MSI `52c2690a6ef89db1426339699a3a356a1339af9f81d6c993213e0b5731285f22` (87 359 488 байт), утилита `989f96b7f7eeb4dd47d0659768a4ddbe486bc183d7abb19ef419fb6bf314e849` (116 195 416 байт), образ `ghcr.io/calleograph/dlpsimple-server@sha256:e4d2dcec1e061171f3d30606c5fac258b50aa8cb611fdedeac911bfd2db8159e`.
 

@@ -472,6 +472,7 @@ var namedCommandLineFields = new Dictionary<string, string?>
     ["NewProcessName"] = "C:\\Windows\\Notepad.exe",
     ["NewProcessId"] = "0x491",
     ["ProcessId"] = "104",
+    ["ProcessCommandLine"] = "",
     ["CommandLine"] = "notepad.exe C:\\Synthetic.txt --password Hidden9"
 };
 var namedCommandLine = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4688, 46,

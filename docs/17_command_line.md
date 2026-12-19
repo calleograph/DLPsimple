@@ -14,7 +14,7 @@
 ## Сбор на клиенте
 
 - `EventCollector` читает для Security 4688 оба имени поля — `ProcessCommandLine` и `CommandLine` (`ReadFields`); на разных сборках Windows заполняется одно из них.
-- `WindowsEvents.Convert` добавляет `commandLine` в контекст `process-started` только при `policy.CommandLineCaptureEnabled == true`, используя первое непустое из `ProcessCommandLine`/`CommandLine`; для `process-exited` (4689) и других событий поле не передаётся.
+- `WindowsEvents.Convert` добавляет `commandLine` в контекст `process-started` только при `policy.CommandLineCaptureEnabled == true`, используя `CommandLine`, если `ProcessCommandLine` пуст/отсутствует (0.35.2); для `process-exited` (4689) и других событий поле не передаётся.
 - `CommandLineRedaction.Redact`:
   - удаляет управляющие символы (кроме табуляции), обрезает пробелы и ограничивает значение 1024 символами (усечение с `...`);
   - заменяет значения секретов на `***` для форм `password=…`, `passwd=…`, `pwd=…`, `secret=…`, `token=…`, `api_key=…`, `access_key=…`, `client_secret=…`, `authorization=…`, флагов `--password …`, `-Password …`, `/pwd …`, `--token …`, `--api-key …`, `--client-secret …` и заголовка `Authorization: Bearer …`.
@@ -30,7 +30,7 @@
 
 ## Проверки
 
-- Клиентские переносимые тесты: `CommandLineRedaction` (пароли, флаги, Bearer, управляющие символы, лимит 1024), отсутствие `commandLine` при выключенной политике, наличие редактированной строки при включённой, fallback поля `CommandLine` (0.35.1).
+- Клиентские переносимые тесты: `CommandLineRedaction` (пароли, флаги, Bearer, управляющие символы, лимит 1024), отсутствие `commandLine` при выключенной политике, наличие редактированной строки при включённой, fallback поля `CommandLine` при пустом `ProcessCommandLine` (0.35.2).
 - `tests/server-smoke.py` на чистом HTTPS/PostgreSQL 17 (образ `dlpsimple-server:cmdline`, миграция `044.sql`): отказ политики `commandLineCaptureEnabled=true` без `process`, сохранение и выдача агенту флага, приём `process-started` с `commandLine`, отказ `process-exited` с полем, отказ события при выключенной политике, отбрасывание слишком длинной строки, отображение в API.
 - Живая проверка W002 (0.25.0, частичная): группа `cmdline-live` с категорией `process` и `commandLineCaptureEnabled=true` назначена W002; агент перезапущен в сеансе 34 с повышенными правами (`RunLevel Highest`), статус `windows-security` стал `ready`, события `process-started` (4688) доставлены в API. Однако ОС на W002 не заполняет `ProcessCommandLine` в 4688 даже после установки `ProcessCreationIncludeCmdLine_Enabled=1` и `gpupdate /force`: настройка вступает в силу после перезагрузки/перезапуска EventLog, а `Restart-Service EventLog` завершился тайм-аутом; перезагрузка W002 не выполнялась, так как `AutoAdminLogon=0` и потребовался бы ручной вход. Поэтому непустая `commandLine` и её редактирование в живом потоке W002 не подтверждены; `CommandLineRedaction` и `WindowsEvents.Convert` покрыты переносимыми тестами, серверный приём/отказы — `tests/server-smoke.py`. После проверки политика возвращена к версии 42 (группа снята), обычный агент запущен, значение реестра и членство в Event Log Readers удалены, временные задачи и файлы очищены.
 

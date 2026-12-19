@@ -1,5 +1,10 @@
 # Изменения
 
+## 0.35.2 — использовать `CommandLine` при пустом `ProcessCommandLine`
+
+- **Исправление fallback 4688**: `Convert.ToString(null)` в `EventCollector.ToField` возвращает пустую строку, поэтому `ProcessCommandLine ?? CommandLine` в 0.35.1 не срабатывал при отсутствующем поле. Теперь `WindowsEvents.Convert` выбирает `CommandLine`, если `ProcessCommandLine` пуст или состоит из пробелов (`string.IsNullOrWhiteSpace`); редактирование секретов прежнее. Переносимый тест обновлён под пустое `ProcessCommandLine`.
+- **Проверки**: клиентские unit-тесты (fallback с `ProcessCommandLine=""`), Release-сборки, Release-workflow; живая проверка W002 (0.35.2) — непустой отредактированный `commandLine` в `process-started`.
+
 ## 0.35.1 — чтение командной строки 4688 из поля `CommandLine`
 
 - **Исправление 4688**: `EventCollector` для Security 4688 запрашивает и `ProcessCommandLine`, и `CommandLine`; `WindowsEvents.Convert` берёт первое непустое значение (`ProcessCommandLine ?? CommandLine`) и применяет прежнее редактирование секретов `CommandLineRedaction`. На Windows-сборке W002 после перезагрузки EventLog журнал заполняет поле `CommandLine` (а не `ProcessCommandLine`), поэтому исходный код 0.25.0–0.35.0 не передавал `commandLine` в живом потоке. Добавлен переносимый тест fallback `CommandLine` с редактированием пароля.
