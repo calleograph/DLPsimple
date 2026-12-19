@@ -35,7 +35,7 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" = "0" ] || { echo "Запустите установщик от root (sudo)." >&2; exit 1; }
-[ -n "$SERVER_URL" ] && [ -n "$TOKEN" ] || usage
+if [ -z "$SERVER_URL" ] || [ -z "$TOKEN" ]; then usage; fi
 [ -n "$PYTHON" ] || { echo "Не найден python3." >&2; exit 1; }
 
 if [ -z "$AGENT_SOURCE" ]; then

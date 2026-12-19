@@ -123,11 +123,11 @@ PLIST
         ;;
     backup-server)
         run_agent backup-server "$@"
-        launchctl_loaded && { unload_daemon; load_daemon; } || true
+        if launchctl_loaded; then unload_daemon; load_daemon; fi
         ;;
     server)
         run_agent server "$@"
-        launchctl_loaded && { unload_daemon; load_daemon; } || true
+        if launchctl_loaded; then unload_daemon; load_daemon; fi
         ;;
     uninstall)
         unload_daemon

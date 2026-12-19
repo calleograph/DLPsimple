@@ -1,5 +1,9 @@
 # Изменения
 
+## 0.24.1 — Linux- и macOS-агенты (исправление shellcheck)
+
+- Исправлены замечания ShellCheck SC2015 в `agent/linux/agent-install.sh` и `agent/macos/agent-macos.sh` (проверка наличия аргументов и перезагрузка LaunchDaemon через `if`); функциональность 0.24.0 не менялась. Выпуск 0.24.0 не опубликован: job Shell lint остановил Signed release до подписи и публикации.
+
 ## 0.24.0 — Linux- и macOS-агенты
 
 - **Unix-агент**: `agent/unix/dlpsimple_agent.py` (стандартная библиотека Python 3) регистрирует устройство с `platform=linux|macos`, получает групповую/общую политику, отправляет события батчами и heartbeat со статусами источников; поддерживает `unixPaths`/`unixLogPaths`/`unixExcludedApplications`, резервные серверы (`backupServers`) с переключением только при сетевых ошибках/5xx, очередь JSONL с правами 0600.
