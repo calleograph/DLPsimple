@@ -34,7 +34,7 @@ fi
 if command -v docker >/dev/null 2>&1; then
     current_image=$(docker inspect -f '{{.Image}}' dlpsimple-web-1 2>/dev/null || true)
     kept=0
-    while IFS=$'\t' read -r created tag id; do
+    while IFS=$'\t' read -r _ tag id; do
         [[ -n "$tag" ]] || continue
         if [[ -n "$current_image" && "$id" == "$current_image" ]]; then
             kept=$((kept + 1))
