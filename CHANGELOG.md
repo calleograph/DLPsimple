@@ -3,6 +3,7 @@
 ## 0.24.1 — Linux- и macOS-агенты (исправление shellcheck)
 
 - Исправлены замечания ShellCheck SC2015 в `agent/linux/agent-install.sh` и `agent/macos/agent-macos.sh` (проверка наличия аргументов и перезагрузка LaunchDaemon через `if`); функциональность 0.24.0 не менялась. Выпуск 0.24.0 не опубликован: job Shell lint остановил Signed release до подписи и публикации.
+- **Проверки выпуска**: release run `50463858785` (`test-authenticode`) опубликован https://github.com/calleograph/DLPsimple/releases/tag/v0.24.1; dlp1 обновлён операцией `6db6fb46-9b33-4502-8ab8-101764ac8ce5` (schema 43), импорт клиента `d65baca1-84f6-4329-b925-983fc06c09e6`; W002 автообновление 0.23.1 → 0.24.1 (08:30:31Z → 08:30:49Z), служба Running, агенты в сеансах 0 и 34. Живая проверка Linux-агента в контейнере Ubuntu 24.04 (systemd, Xvfb/openbox/xterm, xclip): установка `agent-install.sh`, регистрация `dlp-linux-test`, политика `linux-live` v43, все 6 источников `ready`, 10 событий в API и веб-консоли (preload created/opened/renamed/deleted, log-changed, foreground-observed `dlpliveapp`, command-observed, text-copied, session-started), очередь 0; тестовый контейнер и устройство удалены. macOS — код и 16 unit-тестов.
 
 ## 0.24.0 — Linux- и macOS-агенты
 
