@@ -177,7 +177,7 @@ public static class WindowsEvents
                     else
                         IncludeNumber(context, "status", Read("Status"), hex: true);
                     if (starting && policy.CommandLineCaptureEnabled &&
-                        CommandLineRedaction.Redact(Read("ProcessCommandLine")) is { Length: > 0 } commandLine)
+                        CommandLineRedaction.Redact(Read("ProcessCommandLine") ?? Read("CommandLine")) is { Length: > 0 } commandLine)
                         context["commandLine"] = commandLine;
                     break;
                 case 4719 when policy.Allows("administration"):

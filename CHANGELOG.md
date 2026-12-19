@@ -1,5 +1,10 @@
 # Изменения
 
+## 0.35.1 — чтение командной строки 4688 из поля `CommandLine`
+
+- **Исправление 4688**: `EventCollector` для Security 4688 запрашивает и `ProcessCommandLine`, и `CommandLine`; `WindowsEvents.Convert` берёт первое непустое значение (`ProcessCommandLine ?? CommandLine`) и применяет прежнее редактирование секретов `CommandLineRedaction`. На Windows-сборке W002 после перезагрузки EventLog журнал заполняет поле `CommandLine` (а не `ProcessCommandLine`), поэтому исходный код 0.25.0–0.35.0 не передавал `commandLine` в живом потоке. Добавлен переносимый тест fallback `CommandLine` с редактированием пароля.
+- **Проверки**: клиентские unit-тесты (включая новый fallback), Release-сборки сервера/клиента/утилизатора, `tests/server-smoke.py` (схема не меняется, schema 51), Release-workflow; живая проверка W002 (0.35.1) выполняется после публикации: после перезагрузки EventLog поле `CommandLine` заполняется ОС, клиент передаёт отредактированный `commandLine` в `process-started`; затем политика снимается, тестовые процессы/файлы и настройка AutoAdminLogon очищаются.
+
 ## 0.35.0 — каталог справочников, /readonly/ и CLI
 
 - **Каталог (`GET /api/v1/catalog`)**: доступен любой действующей роли консоли; возвращает версию/schema 51, категории с русскими подписями (`Devices.Categories`, включая `conference`/`watermark`), известные действия, `fileOperations`, `sessionTypes` (`console`/`rdp`), `notificationKinds` (`incident`/`device`/`integration`/`system`), важности, роли, `workCalendar`, `licensing` (self-hosted без per-user лицензий), `usbDeviceClasses`.

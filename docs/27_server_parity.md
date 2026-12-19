@@ -35,4 +35,4 @@
 - `tests/server-smoke.py`: `GET /api/v1/catalog` под ролью аналитика/владельца — категории `conference`/`watermark`, действия, `fileOperations`, `sessionTypes`, `notificationKinds`, `roles`, `usbDeviceClasses`; `GET /api/v1/catalog` без входа — `401`.
 - `/readonly/` — HTML 200 без входа (страница без данных), с сессией показывает сводку через `/overview`.
 - `scripts/dlpsimple version|help` — проверка синтаксиса/вывода; ShellCheck.
-- Release-сборки, `node --check`, `bash -n`; живая проверка dlp1 после публикации 0.35.0: `/catalog`, `/readonly/`, `scripts/dlpsimple`.
+- Release-сборки, `node --check`, `bash -n`; живая проверка dlp1 (0.35.0): `/catalog`, `/readonly/` (строгая CSP, внешние ассеты), `scripts/dlpsimple` (`version`/`help`/`update-info`/`status`/`backups`/`health`).

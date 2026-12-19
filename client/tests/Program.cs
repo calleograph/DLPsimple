@@ -465,6 +465,20 @@ var withCommandLine = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Win
 Require(withCommandLine?.Context.GetValueOrDefault("commandLine") == "notepad.exe C:\\Synthetic.txt -Password ***" &&
     !JsonSerializer.Serialize(withCommandLine, options).Contains("Hunter2"),
     "explicit policy command line was not redacted");
+var namedCommandLineFields = new Dictionary<string, string?>
+{
+    ["SubjectUserSid"] = "S-1-5-21-1-2-3-1000",
+    ["SubjectLogonId"] = "0x137",
+    ["NewProcessName"] = "C:\\Windows\\Notepad.exe",
+    ["NewProcessId"] = "0x491",
+    ["ProcessId"] = "104",
+    ["CommandLine"] = "notepad.exe C:\\Synthetic.txt --password Hidden9"
+};
+var namedCommandLine = WindowsEvents.Convert(deviceId, "Security", "Microsoft-Windows-Security-Auditing", 4688, 46,
+    timestamp, namedCommandLineFields, commandLinePolicy);
+Require(namedCommandLine?.Context.GetValueOrDefault("commandLine") == "notepad.exe C:\\Synthetic.txt --password ***" &&
+    !JsonSerializer.Serialize(namedCommandLine, options).Contains("Hidden9"),
+    "4688 CommandLine fallback was not captured and redacted");
 var payload = JsonSerializer.Serialize(process, options);
 Require(!payload.Contains(secret) && !payload.Contains("Windows\\\\Notepad") && payload.Contains("2026-12-07T09:00:00Z"),
     "non-allowed field or non-UTC timestamp in the upload");
