@@ -845,7 +845,7 @@ export async function remoteInstalls(main) {
           h('section', { class: 'remote-method' }, h('h3', {}, 'По диапазону IPv4'), ipBody))),
       panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '5'), 'Задания установки'),
         [h('div', { class: 'panel-body stack' }, jobsFeedback, history)], refreshHistory)),
-    h('p', { class: 'subtle' }, 'Установленный клиент получает задачу автообновления «DLPsimple Auto Update» и далее обновляется подписанным пакетом с сервера.'),
+    h('p', { class: 'subtle' }, 'Установленный клиент получает задачу автообновления «DLPsimple Agent Update» и далее обновляется подписанным пакетом с сервера.'),
   ]);
   main.replaceChildren(
     title('Установка агента', 'Скачайте пакет и утилиту — установка на компьютеры без входа в сервер и без ключей.',

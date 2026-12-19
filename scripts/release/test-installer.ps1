@@ -52,9 +52,15 @@ try {
         if ($command -ne ('"' + $executable + '"')) {
             throw 'Неверная запись штатного автозапуска.'
         }
-        & schtasks.exe /Query /TN 'DLPsimple Auto Update' *> $null
+        & schtasks.exe /Query /TN 'DLPsimple Agent Update' *> $null
         if ($LASTEXITCODE -ne 0) {
             throw 'Установщик не зарегистрировал задачу автообновления.'
+        }
+        $autoUpdateTask = Get-ScheduledTask -TaskName 'DLPsimple Agent Update' -ErrorAction Stop
+        $actionArgs = @($autoUpdateTask.Actions | ForEach-Object { [string]$_.Arguments })
+        if ($actionArgs.Count -ne 2 -or
+            $actionArgs[0] -notmatch ' -Download$' -or $actionArgs[1] -notmatch ' -Apply$') {
+            throw 'Задача автообновления должна выполнять загрузку и установку отдельными действиями.'
         }
         $autoUpdatePath = Join-Path $program 'AutoUpdateClient.ps1'
         if (!(Test-Path -LiteralPath $autoUpdatePath -PathType Leaf)) {
@@ -131,9 +137,13 @@ $bytes = [Security.Cryptography.ProtectedData]::Protect(
     if ($null -ne (Get-ItemProperty -LiteralPath $startup -Name DLPsimple -ErrorAction SilentlyContinue)) {
         throw 'После удаления осталась запись автозапуска.'
     }
-    & schtasks.exe /Query /TN 'DLPsimple Auto Update' *> $null
+    & schtasks.exe /Query /TN 'DLPsimple Agent Update' *> $null
     if ($LASTEXITCODE -eq 0) {
         throw 'После удаления осталась задача автообновления.'
+    }
+    & schtasks.exe /Query /TN 'DLPsimple Auto Update' *> $null
+    if ($LASTEXITCODE -eq 0) {
+        throw 'После удаления осталась устаревшая задача автообновления.'
     }
     if (Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue) {
         throw 'После удаления осталась служба управления USB.'

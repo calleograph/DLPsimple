@@ -38,4 +38,4 @@
 - `/readonly/` — HTML 200 без входа (страница без данных), с сессией показывает сводку через `/overview`.
 - `scripts/dlpsimple version|help` — проверка синтаксиса/вывода; ShellCheck.
 - Release-сборки, `node --check`, `bash -n`; живая проверка dlp1 (0.35.0): `/catalog` (schema 51), `/readonly/` (строгая CSP, внешние ассеты), `scripts/dlpsimple` (`version`/`help`/`update-info`/`status`/`backups`/`health`).
-- На 0.35.2 состояние сервера подтверждено теми же проверками (схема не менялась); открытый хвост автообновления W002 (`0x80070015` после перезагрузки) и ручная установка 0.35.1–0.35.2 описаны в `docs/LIMITATIONS.md`.
+- На 0.35.2 состояние сервера подтверждено теми же проверками (схема не менялась); в 0.35.3 исправлено автообновление W002 (`-Download`/`-Apply`, задача `DLPsimple Agent Update`) — `docs/LIMITATIONS.md`, `docs/TESTING.md`.

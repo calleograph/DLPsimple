@@ -15,7 +15,8 @@ $shared = Join-Path $data 'shared'
 $config = Join-Path $data 'client.json'
 $autoUpdate = Join-Path $app 'AutoUpdateClient.ps1'
 $deviceControl = Join-Path $app 'DeviceControlService.ps1'
-$taskName = 'DLPsimple Auto Update'
+$taskName = 'DLPsimple Agent Update'
+$legacyTaskName = 'DLPsimple Auto Update'
 $serviceName = 'DLPsimpleDeviceControl'
 $actionLog = Join-Path $data 'msi-actions.log'
 
@@ -63,9 +64,9 @@ try {
             & sc.exe stop $serviceName | Out-Null
             & sc.exe delete $serviceName | Out-Null
         }
-        try { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop } catch { }
-        if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
-            & schtasks.exe /Delete /TN $taskName /F | Out-Null
+        foreach ($task in @($taskName, $legacyTaskName)) {
+            try { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction Stop } catch { }
+            & schtasks.exe /Delete /TN $task /F 2>$null | Out-Null
         }
         Write-ActionLog 'uninstall-ok'
         exit 0

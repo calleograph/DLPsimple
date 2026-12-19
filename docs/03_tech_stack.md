@@ -6,7 +6,7 @@ DLPsimple — не пустой проект. На 18.12.2026 в нём рабо
 - **Сервер:** C# / .NET 10, ASP.NET Core Minimal API, PostgreSQL 17, Npgsql, Docker Compose + Caddy (TLS), фоновые операции обслуживания через `operations.sh` и отдельный helper.
 - **Агент:** C# / .NET 10 Windows (`client/DLPsimple.Client.csproj`), WinForms-трей, DPAPI-шифрование локальной очереди, сбор событий Windows, PowerShell, печати, клавиатуры, экрана, ИИ-клиентов, инвентаризации, браузерное расширение Chromium.
 - **Веб-консоль:** vanilla JS ES modules (`server/wwwroot/*.js`) без сборщика, CSS с темами, адаптивная вёрстка; сервер раздаёт статику из `wwwroot`.
-- **Установка/обновление:** Inno Setup EXE, MSI, портативная `DLPsimple.InstallerTool` (SMB/SCM), автозадача `DLPsimple Auto Update`, подписанные релизы GitHub Actions.
+- **Установка/обновление:** Inno Setup EXE, MSI, портативная `DLPsimple.InstallerTool` (SMB/SCM), задача обновления `DLPsimple Agent Update` (двухфазная `-Download`/`-Apply`), подписанные релизы GitHub Actions.
 - **Тесты/CI:** Python `tests/server-smoke.py`, отдельные smoke-тесты интеграций/браузера/печати/обновлений, Playwright UI-проверки, Bash/PowerShell release-скрипты, GitHub Actions `ci.yml` и `release.yml`.
 - **Документация:** `README.md`, `ARCHITECTURE.md`, `PRODUCT.md`, `PROJECT.md`, `SECURITY.md`, `docs/`, `wiki/`, `CHANGELOG.md`, `HISTORY.md`, единый `VERSION`.
 

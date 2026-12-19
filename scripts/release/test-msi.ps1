@@ -13,7 +13,7 @@ $configDir = Join-Path $env:ProgramData 'DLPsimple'
 $config = Join-Path $configDir 'client.json'
 $executable = Join-Path $program 'DLPsimple.Client.exe'
 $startup = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
-$taskName = 'DLPsimple Auto Update'
+$taskName = 'DLPsimple Agent Update'
 
 function Assert-Signer([string]$Path) {
     if (!$ExpectedSigner) { return }

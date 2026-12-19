@@ -2,7 +2,9 @@
 [CmdletBinding()]
 param(
     [switch]$Install,
-    [switch]$Uninstall
+    [switch]$Uninstall,
+    [switch]$Download,
+    [switch]$Apply
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,11 +12,16 @@ Set-StrictMode -Version Latest
 Add-Type -AssemblyName System.Net.Http
 Add-Type -AssemblyName System.Security
 
-$taskName = 'DLPsimple Auto Update'
+$taskName = 'DLPsimple Agent Update'
+$legacyTaskName = 'DLPsimple Auto Update'
 $program = [Environment]::GetFolderPath('ProgramFiles')
 $common = [Environment]::GetFolderPath('CommonApplicationData')
 $client = Join-Path $program 'DLPsimple\DLPsimple.Client.exe'
-$log = Join-Path $common 'DLPsimple\auto-update.log'
+$dataDir = Join-Path $common 'DLPsimple'
+$log = Join-Path $dataDir 'auto-update.log'
+$pendingDir = Join-Path $dataDir 'pending-update'
+$pendingPackage = Join-Path $pendingDir 'DLPsimple-Setup-win-x64.exe'
+$pendingManifest = Join-Path $pendingDir 'pending.json'
 
 function Write-AutoUpdateLog([string]$Message) {
     try {
@@ -27,6 +34,16 @@ function Write-AutoUpdateLog([string]$Message) {
         Add-Content -LiteralPath $log -Value ("{0} {1}" -f [DateTime]::UtcNow.ToString('o'), $Message) -Encoding UTF8
     }
     catch { }
+}
+
+function Clear-PendingUpdate {
+    Remove-Item -LiteralPath $pendingManifest, $pendingPackage, ($pendingPackage + '.new'), ($pendingManifest + '.tmp') `
+        -Force -ErrorAction SilentlyContinue
+}
+
+function Remove-UpdateTask([string]$Name) {
+    try { Unregister-ScheduledTask -TaskName $Name -Confirm:$false -ErrorAction Stop | Out-Null; return } catch { }
+    try { & schtasks.exe /Delete /TN $Name /F 2>$null | Out-Null } catch { }
 }
 
 function Restart-Clients {
@@ -56,29 +73,9 @@ function Restart-Clients {
     }
 }
 
-if ($Install) {
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument (
-        '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "' + $PSCommandPath + '"')
-    $trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(5)) -RepetitionInterval (New-TimeSpan -Minutes 30) `
-        -RepetitionDuration (New-TimeSpan -Days 3650)
-    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-    $settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-        -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1)
-    Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal `
-        -Settings $settings -Force | Out-Null
-    Write-AutoUpdateLog 'task-registered'
-    exit 0
-}
-
-if ($Uninstall) {
-    try { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop } catch { }
-    exit 0
-}
-
-function Invoke-AutoUpdateCheck {
-    if (!(Test-Path -LiteralPath $client -PathType Leaf)) { return }
-    $registration = Join-Path $common 'DLPsimple\shared\registration'
-    if (!(Test-Path -LiteralPath $registration -PathType Leaf)) { return }
+function Read-MachineRegistration {
+    $registration = Join-Path $dataDir 'shared\registration'
+    if (!(Test-Path -LiteralPath $registration -PathType Leaf)) { return $null }
     $bytes = [IO.File]::ReadAllBytes($registration)
     $entropy = [Text.Encoding]::UTF8.GetBytes('DLPsimple.Client.MachineRegistration.v1')
     $plain = [Security.Cryptography.ProtectedData]::Unprotect($bytes, $entropy,
@@ -87,10 +84,22 @@ function Invoke-AutoUpdateCheck {
     $origin = [Uri]([string]$state.origin)
     $token = [string]$state.credentials.deviceToken
     if ($origin.Scheme -ne 'https' -or $origin.AbsolutePath -ne '/' -or $origin.UserInfo -or $origin.Query -or
-        $origin.Fragment -or $token -notmatch '^[a-f0-9]{64}$') { return }
+        $origin.Fragment -or $token -notmatch '^[a-f0-9]{64}$') { return $null }
+    return @{ Origin = $origin; Token = $token }
+}
 
+function Get-ClientVersion {
+    if (!(Test-Path -LiteralPath $client -PathType Leaf)) { return $null }
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($client)
-    $current = [Version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart)
+    return [Version]::new($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart)
+}
+
+function Invoke-Download {
+    if (!(Test-Path -LiteralPath $client -PathType Leaf)) { return }
+    $registration = Read-MachineRegistration
+    if ($null -eq $registration) { return }
+
+    $current = Get-ClientVersion
     $currentSignature = Get-AuthenticodeSignature -LiteralPath $client
     if (!$currentSignature.SignerCertificate) {
         Write-AutoUpdateLog 'skipped-unsigned-client'
@@ -103,10 +112,10 @@ function Invoke-AutoUpdateCheck {
     $script:http = [Net.Http.HttpClient]::new($handler)
     $script:http.Timeout = [TimeSpan]::FromSeconds(60)
     $script:http.MaxResponseContentBufferSize = 16384
-    $script:http.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $token)
+    $script:http.DefaultRequestHeaders.Authorization = [Net.Http.Headers.AuthenticationHeaderValue]::new('Bearer', $registration.Token)
     $script:deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromMinutes(15))
 
-    $response = $script:http.GetAsync([Uri]::new($origin, '/api/v1/device/update'), $script:deadline.Token).GetAwaiter().GetResult()
+    $response = $script:http.GetAsync([Uri]::new($registration.Origin, '/api/v1/device/update'), $script:deadline.Token).GetAwaiter().GetResult()
     try {
         if ($response.StatusCode -eq [Net.HttpStatusCode]::NoContent) { return }
         $null = $response.EnsureSuccessStatusCode()
@@ -123,20 +132,25 @@ function Invoke-AutoUpdateCheck {
         throw 'invalid-plan'
     }
     if ($target -le $current) {
+        Clear-PendingUpdate
         Write-AutoUpdateLog "current $current"
         return
     }
 
-    $script:work = Join-Path $common ('DLPsimple\update-' + [Guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $script:work -Force | Out-Null
-    $package = Join-Path $script:work 'DLPsimple-Setup-win-x64.exe'
-    $response = $script:http.GetAsync([Uri]::new($origin, '/api/v1/device/update/package'),
+    if (!(Test-Path -LiteralPath $pendingDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $pendingDir -Force | Out-Null
+    }
+    $staging = $pendingPackage + '.new'
+    $script:staging = $staging
+    Remove-Item -LiteralPath $pendingManifest, $staging -Force -ErrorAction SilentlyContinue
+
+    $response = $script:http.GetAsync([Uri]::new($registration.Origin, '/api/v1/device/update/package'),
         [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $script:deadline.Token).GetAwaiter().GetResult()
     try {
         $null = $response.EnsureSuccessStatusCode()
         if ($response.Content.Headers.ContentLength -ne $plan.size) { throw 'unexpected-size' }
         $incoming = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
-        $file = [IO.File]::Open($package, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        $file = [IO.File]::Open($staging, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
         try {
             $buffer = [byte[]]::new(65536)
             while (($read = $incoming.ReadAsync($buffer, 0, $buffer.Length, $script:deadline.Token).GetAwaiter().GetResult()) -gt 0) {
@@ -149,17 +163,64 @@ function Invoke-AutoUpdateCheck {
     }
     finally { $response.Dispose() }
 
-    $actualHash = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
+    $actualHash = (Get-FileHash -LiteralPath $staging -Algorithm SHA256).Hash
     if ($actualHash -ne ([string]$plan.sha256).ToUpperInvariant()) { throw 'hash-mismatch' }
-    $signature = Get-AuthenticodeSignature -LiteralPath $package
+    $signature = Get-AuthenticodeSignature -LiteralPath $staging
     if (!$signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $signer -or
         $signature.Status -in @('NotSigned', 'HashMismatch', 'NotSupportedFileFormat')) {
         throw 'signature-mismatch'
     }
-    $packageInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($package)
+    $packageInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($staging)
     if (([string]$packageInfo.ProductName).Trim() -cne 'DLPsimple' -or
         ([string]$packageInfo.ProductVersion).Trim() -cne $target.ToString(3)) {
         throw 'package-version-mismatch'
+    }
+
+    Move-Item -LiteralPath $staging -Destination $pendingPackage -Force
+    $script:staging = $null
+    $manifestPath = $pendingManifest + '.tmp'
+    [ordered]@{
+        version = $target.ToString(3)
+        sha256 = $actualHash
+        size = [long]$plan.size
+    } | ConvertTo-Json -Compress | Set-Content -LiteralPath $manifestPath -Encoding UTF8
+    Move-Item -LiteralPath $manifestPath -Destination $pendingManifest -Force
+    Write-AutoUpdateLog "downloaded $target"
+}
+
+function Invoke-Apply {
+    if (!(Test-Path -LiteralPath $pendingManifest -PathType Leaf) -or
+        !(Test-Path -LiteralPath $pendingPackage -PathType Leaf)) { return }
+
+    $manifest = Get-Content -LiteralPath $pendingManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+    $target = $null
+    if ("$($manifest.version)" -notmatch '^[0-9]{1,6}(\.[0-9]{1,6}){2}$' -or
+        ![Version]::TryParse($manifest.version, [ref]$target) -or
+        "$($manifest.sha256)" -notmatch '^[0-9A-Fa-f]{64}$' -or
+        $manifest.size -isnot [ValueType] -or $manifest.size -lt 1 -or $manifest.size -gt 256MB) {
+        throw 'invalid-pending-manifest'
+    }
+    $current = Get-ClientVersion
+    if ($null -eq $current) { return }
+    if ($target -le $current) {
+        Clear-PendingUpdate
+        return
+    }
+    $packageFile = Get-Item -LiteralPath $pendingPackage
+    if ($packageFile.Length -ne [long]$manifest.size) { throw 'pending-size-mismatch' }
+    $actualHash = (Get-FileHash -LiteralPath $pendingPackage -Algorithm SHA256).Hash
+    if ($actualHash -ne ([string]$manifest.sha256).ToUpperInvariant()) { throw 'pending-hash-mismatch' }
+    $currentSignature = Get-AuthenticodeSignature -LiteralPath $client
+    $signature = Get-AuthenticodeSignature -LiteralPath $pendingPackage
+    if (!$currentSignature.SignerCertificate -or !$signature.SignerCertificate -or
+        $signature.SignerCertificate.Thumbprint -ne $currentSignature.SignerCertificate.Thumbprint -or
+        $signature.Status -in @('NotSigned', 'HashMismatch', 'NotSupportedFileFormat')) {
+        throw 'pending-signature-mismatch'
+    }
+    $packageInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($pendingPackage)
+    if (([string]$packageInfo.ProductName).Trim() -cne 'DLPsimple' -or
+        ([string]$packageInfo.ProductVersion).Trim() -cne $target.ToString(3)) {
+        throw 'pending-version-mismatch'
     }
 
     $service = Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue
@@ -180,24 +241,49 @@ function Invoke-AutoUpdateCheck {
         Start-Sleep -Seconds 1
     }
     Write-AutoUpdateLog "installing $target from $current"
-    $result = Start-Process -FilePath $package -ArgumentList @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES',
+    $result = Start-Process -FilePath $pendingPackage -ArgumentList @('/SP-', '/VERYSILENT', '/SUPPRESSMSGBOXES',
         '/NORESTART', '/RESTARTEXITCODE=3010', '/NOFORCECLOSEAPPLICATIONS', '/NORESTARTAPPLICATIONS') -Wait -PassThru
     if ($result.ExitCode -notin @(0, 3010)) { throw "installer-exit-$($result.ExitCode)" }
-    $installedInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($client)
-    $installed = [Version]::new($installedInfo.FileMajorPart, $installedInfo.FileMinorPart, $installedInfo.FileBuildPart)
-    if ($installed -ne $target) { throw 'installed-version-mismatch' }
+    $installed = Get-ClientVersion
+    if ($null -eq $installed -or $installed -ne $target) { throw 'installed-version-mismatch' }
+    Clear-PendingUpdate
     Write-AutoUpdateLog "updated $current -> $installed"
 }
 
+if ($Install) {
+    $scriptPath = '"' + $PSCommandPath + '"'
+    $commonArgs = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File ' + $scriptPath
+    $actions = @(
+        (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($commonArgs + ' -Download')),
+        (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($commonArgs + ' -Apply'))
+    )
+    $trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(5)) -RepetitionInterval (New-TimeSpan -Minutes 30) `
+        -RepetitionDuration (New-TimeSpan -Days 3650)
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    $settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1)
+    Remove-UpdateTask $legacyTaskName
+    Register-ScheduledTask -TaskName $taskName -Action $actions -Trigger $trigger -Principal $principal `
+        -Settings $settings -Force | Out-Null
+    Write-AutoUpdateLog 'task-registered'
+    exit 0
+}
+
+if ($Uninstall) {
+    Remove-UpdateTask $taskName
+    Remove-UpdateTask $legacyTaskName
+    exit 0
+}
+
 $mutex = $null
-$script:work = $null
+$script:staging = $null
 $script:http = $null
 $script:deadline = $null
 $script:stopped = $false
 try {
     $mutex = [Threading.Mutex]::new($false, 'Global\DLPsimpleAutoUpdate')
     if ($mutex.WaitOne(0)) {
-        Invoke-AutoUpdateCheck
+        if ($Apply -and -not $Download) { Invoke-Apply } else { Invoke-Download }
     }
 }
 catch {
@@ -218,9 +304,9 @@ finally {
             }
         } catch { Write-AutoUpdateLog 'service-restart-failed' }
     }
+    if ($script:staging) { Remove-Item -LiteralPath $script:staging -Force -ErrorAction SilentlyContinue }
     if ($script:deadline) { $script:deadline.Dispose() }
     if ($script:http) { $script:http.Dispose() }
-    if ($script:work) { Remove-Item -LiteralPath $script:work -Recurse -Force -ErrorAction SilentlyContinue }
     if ($mutex) {
         try { $mutex.ReleaseMutex() } catch { }
         $mutex.Dispose()

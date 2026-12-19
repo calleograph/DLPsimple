@@ -248,7 +248,10 @@ try {
         Write-Result 'ERROR:not-installed'
         exit 1
     }
-    try { Unregister-ScheduledTask -TaskName 'DLPsimple Auto Update' -Confirm:$false -ErrorAction Stop } catch {}
+    foreach ($task in @('DLPsimple Agent Update', 'DLPsimple Auto Update')) {
+        try { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction Stop } catch {}
+        & schtasks.exe /Delete /TN $task /F 2>$null | Out-Null
+    }
     Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name DLPsimple -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath 'C:\Program Files\DLPsimple\DLPsimple.Client.exe') {
         Write-Result 'ERROR:uninstall-incomplete'

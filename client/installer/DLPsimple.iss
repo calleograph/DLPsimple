@@ -5,7 +5,7 @@
   #define InstallerDir "..\artifacts\installer"
 #endif
 #ifndef AppBuildVersion
-  #define AppBuildVersion "0.35.2"
+  #define AppBuildVersion "0.35.3"
 #endif
 
 [Setup]
@@ -49,6 +49,7 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\DeviceControlService.ps1"" -Install"; StatusMsg: "Регистрация службы управления USB DLPsimple..."; Flags: runhidden waituntilterminated
 
 [UninstallRun]
+Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""DLPsimple Agent Update"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAgentUpdateTask"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""DLPsimple Auto Update"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAutoUpdateTask"
 
 [UninstallDelete]
