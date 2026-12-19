@@ -125,6 +125,10 @@
 
 `POST /incidents/{id}/delivery` принимает `{integrationId,kind}` для `smtp` или `syslog`. `POST /cases/{id}/materials/{materialId}/analysis` запускает черновик Ollama по `{integrationId}`. `POST` и `GET /cases/{id}/materials/{materialId}/s3-copy` сохраняют или читают зашифрованную копию. Все действия с материалами проверяют членство. Фактический обмен авторизуется отдельно от проверки подключения. [Руководство по обмену](../wiki/Обмен-с-корпоративными-системами.md)
 
+## Водяные знаки и ВКС-контроль
+
+Политика группы может включать категории `watermark` и `conference`. Для водяного знака доступны `watermarkOpacity` (0–255), `watermarkFontSize` (10–80), `watermarkAngle` (0–90) и `watermarkRefreshSeconds` (60–1800); оверлей показывается при активном приложении из `applications`. Для ВКС задайте `conferenceApplications` (до 50 имён процессов `*.exe`); клиент отправляет `conference` / `windows-conference` / `conference-started` (`application`) и `conference-ended` (`application`, `durationMs` 1–86 400 000), сервер проверяет приложение по списку политики. [Водяные знаки и ВКС](25_watermarks_conference.md)
+
 ## Тихий режим и защита от закрытия
 
 Политика группы может включать `silentModeEnabled` (скрыть трей, окно статуса и индикатор записи у пользователя) и `tamperProtectionEnabled` (служба перезапускает завершённый агент в активных сеансах Windows); оба поля по умолчанию `false` и всегда видны администратору в JSON политики, статусах источников и аудите. [Тихая установка и защита](24_stealth_and_selfdefense.md)

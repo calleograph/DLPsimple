@@ -63,6 +63,8 @@ internal static class Workstations
                 ('windows','video','video',ARRAY['video']),
                 ('windows','camera','camera',ARRAY['camera']),
                 ('windows','microphone','microphone',ARRAY['microphone']),
+                ('windows','conference','conference',ARRAY['conference']),
+                ('windows','watermark','watermark',ARRAY['watermark']),
                 ('linux','linux-window','linux-window',ARRAY['application']),
                 ('linux','linux-preload','linux-preload',ARRAY['file']),
                 ('linux','linux-file','linux-file',ARRAY['file']),
@@ -121,6 +123,7 @@ internal static class Workstations
                   WHEN source='windows-video' AND category='video' THEN 'video'
                   WHEN source='windows-camera' AND category='camera' THEN 'camera'
                   WHEN source='windows-microphone' AND category='microphone' THEN 'microphone'
+                  WHEN source='windows-conference' AND category='conference' THEN 'conference'
                   WHEN source='windows-security' AND category='session' THEN 'windows-session-audit'
                   WHEN source='windows-security' AND category='administration' THEN 'windows-administration'
                   WHEN source IN ('windows-security','windows-powershell','powershell-7','windows-print',

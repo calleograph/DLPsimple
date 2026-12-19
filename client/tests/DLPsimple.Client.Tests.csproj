@@ -17,6 +17,7 @@
     <Compile Include="../WindowsFilePaths.cs" Link="WindowsFilePaths.cs" />
     <Compile Include="../TamperGuard.cs" Link="TamperGuard.cs" />
     <Compile Include="../EtwFileMonitor.cs" Link="EtwFileMonitor.cs" />
+    <Compile Include="../ConferenceMonitor.cs" Link="ConferenceMonitor.cs" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.1.30" />
     <Compile Include="../ConnectionHealth.cs" Link="ConnectionHealth.cs" />
     <Compile Include="../MachineRegistration.cs" Link="MachineRegistration.cs" />

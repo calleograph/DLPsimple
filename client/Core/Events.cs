@@ -28,7 +28,9 @@ public sealed record ClientPolicy(
     int MicrophoneDurationSeconds = 10, int MicrophoneIntervalSeconds = 300,
     int MicrophoneSampleRate = 16000, int MicrophoneMaxBytes = 8388608,
     bool CommandLineCaptureEnabled = false, bool ClipboardFilesEnabled = false, bool ClipboardImagesEnabled = false,
-    bool SilentModeEnabled = false, bool TamperProtectionEnabled = false)
+    bool SilentModeEnabled = false, bool TamperProtectionEnabled = false,
+    int WatermarkOpacity = 96, int WatermarkFontSize = 24, int WatermarkAngle = 30, int WatermarkRefreshSeconds = 60,
+    string[]? ConferenceApplications = null)
 {
     public int EffectiveShadowMaxBytes => Math.Clamp(ShadowMaxBytes, 1024, 8388608);
     public int EffectiveNetworkMaxEvents => Math.Clamp(NetworkMaxEventsPerMinute, 30, 600);

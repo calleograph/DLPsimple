@@ -63,6 +63,11 @@ internal static class Administration
                            'clipboardImagesEnabled',clipboard_images_enabled,
                            'silentModeEnabled',silent_mode_enabled,
                            'tamperProtectionEnabled',tamper_protection_enabled,
+                           'watermarkOpacity',watermark_opacity,
+                           'watermarkFontSize',watermark_font_size,
+                           'watermarkAngle',watermark_angle,
+                           'watermarkRefreshSeconds',watermark_refresh_seconds,
+                           'conferenceApplications',conference_applications,
                            'aiControl',ai_control))
         """;
 
@@ -390,8 +395,8 @@ internal static class Administration
             .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (input.Enabled && categories.Length == 0)
             throw new RequestError("Добавьте хотя бы один источник аудита.");
-        if (input.Enabled && categories.Any(c => c is "application" or "process") && apps.Length == 0)
-            throw new RequestError("Для аудита приложений и процессов укажите разрешённые приложения.");
+        if (input.Enabled && categories.Any(c => c is "application" or "process" or "watermark") && apps.Length == 0)
+            throw new RequestError("Для аудита приложений, процессов и водяных знаков укажите разрешённые приложения.");
         var group = Store.Require(input.Group, "Группа", 80, 0);
         var contentFields = (input.ContentFields ?? []).Select(x =>
             Store.EnumValue(x, "Разрешённое поле", Devices.OptionalContent)).Distinct().ToArray();
@@ -495,6 +500,21 @@ internal static class Administration
         var clipboardImages = input.ClipboardImagesEnabled ?? false;
         if ((clipboardFiles || clipboardImages) && !categories.Contains("clipboard"))
             throw new RequestError("Для имён файлов и метаданных изображений буфера обмена включите категорию «Буфер обмена».");
+        var watermarkOpacity = input.WatermarkOpacity ?? 96;
+        if (watermarkOpacity is < 0 or > 255)
+            throw new RequestError("Прозрачность водяного знака должна быть от 0 до 255.");
+        var watermarkFontSize = input.WatermarkFontSize ?? 24;
+        if (watermarkFontSize is < 10 or > 80)
+            throw new RequestError("Размер шрифта водяного знака должен быть от 10 до 80.");
+        var watermarkAngle = input.WatermarkAngle ?? 30;
+        if (watermarkAngle is < 0 or > 90)
+            throw new RequestError("Угол водяного знака должен быть от 0 до 90 градусов.");
+        var watermarkRefresh = input.WatermarkRefreshSeconds ?? 60;
+        if (watermarkRefresh is < 60 or > 1800)
+            throw new RequestError("Частота обновления водяного знака должна быть от 60 до 1800 секунд.");
+        var conferenceApplications = NormalizeConferenceApplications(input.ConferenceApplications);
+        if (categories.Contains("conference") && conferenceApplications.Length == 0)
+            throw new RequestError("Для контроля ВКС укажите приложения видеоконференций.");
         var recorder = ValidateRecorderPolicy(input);
         return new PolicyInput(input.Enabled, categories, apps,
             Store.Require(input.Contact, "Связь с администратором", 240, 0),
@@ -511,7 +531,27 @@ internal static class Administration
             recorder.MicrophoneDurationSeconds, recorder.MicrophoneIntervalSeconds,
             recorder.MicrophoneSampleRate, recorder.MicrophoneMaxBytes,
             unixPaths, unixLogPaths, unixExcluded, commandLineCapture, clipboardFiles, clipboardImages,
-            input.SilentModeEnabled ?? false, input.TamperProtectionEnabled ?? false);
+            input.SilentModeEnabled ?? false, input.TamperProtectionEnabled ?? false,
+            watermarkOpacity, watermarkFontSize, watermarkAngle, watermarkRefresh, conferenceApplications);
+    }
+
+    private static readonly string[] DefaultConferenceApplications =
+        ["teams.exe", "ms-teams.exe", "zoom.exe", "webex.exe", "trueconf.exe", "vkteams.exe", "skype.exe"];
+
+    private static string[] NormalizeConferenceApplications(string[]? input)
+    {
+        var source = input ?? DefaultConferenceApplications;
+        if (source.Length > 50)
+            throw new RequestError("Добавьте не более 50 приложений ВКС.");
+        var result = new List<string>();
+        foreach (var raw in source)
+        {
+            var value = Store.Require(raw, "Приложение ВКС", 80).Trim().ToLowerInvariant();
+            if (!Regex.IsMatch(value, @"\A[a-z0-9][a-z0-9 ._-]{0,79}\.exe\z"))
+                throw new RequestError("Укажите имя процесса ВКС в формате teams.exe.");
+            if (!result.Contains(value, StringComparer.Ordinal)) result.Add(value);
+        }
+        return result.ToArray();
     }
 
     private static string[] NormalizeUnixPaths(string[]? input)
@@ -722,9 +762,10 @@ internal static class Administration
                 camera_frame_interval_ms,camera_jpeg_quality,camera_max_side,camera_max_bytes,
                 microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes,
                 unix_paths,unix_log_paths,unix_excluded_applications,command_line_capture_enabled,
-                clipboard_files_enabled,clipboard_images_enabled,silent_mode_enabled,tamper_protection_enabled)
+                clipboard_files_enabled,clipboard_images_enabled,silent_mode_enabled,tamper_protection_enabled,
+                watermark_opacity,watermark_font_size,watermark_angle,watermark_refresh_seconds,conference_applications)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21,
-                $22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55)
+                $22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60)
             RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
             input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers,
@@ -746,7 +787,9 @@ internal static class Administration
             input.UnixPaths ?? [], input.UnixLogPaths ?? [], input.UnixExcludedApplications ?? [],
             input.CommandLineCaptureEnabled ?? false, input.ClipboardFilesEnabled ?? false,
             input.ClipboardImagesEnabled ?? false, input.SilentModeEnabled ?? false,
-            input.TamperProtectionEnabled ?? false);
+            input.TamperProtectionEnabled ?? false, input.WatermarkOpacity ?? 96, input.WatermarkFontSize ?? 24,
+            input.WatermarkAngle ?? 30, input.WatermarkRefreshSeconds ?? 60,
+            input.ConferenceApplications ?? DefaultConferenceApplications);
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -770,7 +813,8 @@ internal static class Administration
                 camera_frame_interval_ms,camera_jpeg_quality,camera_max_side,camera_max_bytes,
                 microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes,
                 unix_paths,unix_log_paths,unix_excluded_applications,command_line_capture_enabled,
-                clipboard_files_enabled,clipboard_images_enabled,silent_mode_enabled,tamper_protection_enabled)
+                clipboard_files_enabled,clipboard_images_enabled,silent_mode_enabled,tamper_protection_enabled,
+                watermark_opacity,watermark_font_size,watermark_angle,watermark_refresh_seconds,conference_applications)
             SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers,
                 screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side,ai_control,
                 keyboard_applications,keyboard_excluded_applications,file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
@@ -781,7 +825,8 @@ internal static class Administration
                 camera_frame_interval_ms,camera_jpeg_quality,camera_max_side,camera_max_bytes,
                 microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes,
                 unix_paths,unix_log_paths,unix_excluded_applications,command_line_capture_enabled,
-                clipboard_files_enabled,clipboard_images_enabled,silent_mode_enabled,tamper_protection_enabled
+                clipboard_files_enabled,clipboard_images_enabled,silent_mode_enabled,tamper_protection_enabled,
+                watermark_opacity,watermark_font_size,watermark_angle,watermark_refresh_seconds,conference_applications
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -982,7 +1027,9 @@ internal static class Administration
         int? MicrophoneSampleRate = null, int? MicrophoneMaxBytes = null,
         string[]? UnixPaths = null, string[]? UnixLogPaths = null, string[]? UnixExcludedApplications = null,
         bool? CommandLineCaptureEnabled = null, bool? ClipboardFilesEnabled = null, bool? ClipboardImagesEnabled = null,
-        bool? SilentModeEnabled = null, bool? TamperProtectionEnabled = null);
+        bool? SilentModeEnabled = null, bool? TamperProtectionEnabled = null,
+        int? WatermarkOpacity = null, int? WatermarkFontSize = null, int? WatermarkAngle = null,
+        int? WatermarkRefreshSeconds = null, string[]? ConferenceApplications = null);
     internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
     internal sealed record PolicyPreset(string Key, string Name, string Description, bool Enabled, string[] Categories,
         string[] Applications, string[] KeyboardApplications, string[] KeyboardExcludedApplications,

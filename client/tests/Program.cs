@@ -163,6 +163,24 @@ Require(oldShadowJson is { SilentModeEnabled: false, TamperProtectionEnabled: fa
 Require(TamperGuard.NeedsLaunch([0, 2], 34) && !TamperGuard.NeedsLaunch([0, 34], 34),
     "tamper guard restarts only sessions without the agent process");
 #pragma warning disable CA1416
+var watermarkPolicy = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":6,"enabled":true,"categories":["watermark","conference"],"applications":["notepad.exe"],"contact":null,"description":null,"watermarkOpacity":120,"watermarkFontSize":32,"watermarkAngle":45,"watermarkRefreshSeconds":120,"conferenceApplications":["teams.exe","zoom.exe"]}""", options);
+Require(watermarkPolicy is { WatermarkOpacity: 120, WatermarkFontSize: 32, WatermarkAngle: 45, WatermarkRefreshSeconds: 120 } &&
+        watermarkPolicy.ConferenceApplications?.SequenceEqual(["teams.exe", "zoom.exe"]) == true, "watermark and conference policy fields deserialize");
+var oldWatermarkPolicy = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":1,"enabled":true,"categories":[],"applications":[],"contact":null,"description":null}""", options);
+Require(oldWatermarkPolicy is { WatermarkOpacity: 96, WatermarkFontSize: 24, WatermarkAngle: 30, WatermarkRefreshSeconds: 60 } &&
+        oldWatermarkPolicy.ConferenceApplications is null, "older policy keeps watermark defaults and no conference apps");
+var conferenceEvents = new List<(string Action, Dictionary<string, string> Fields)>();
+var conferenceTest = new ConferenceMonitor((action, _, fields) => conferenceEvents.Add((action, fields)));
+var conferencePolicy = watermarkPolicy! with { Applications = ["*"] };
+conferenceTest.Observe(conferencePolicy, "teams.exe");
+conferenceTest.Observe(conferencePolicy, "notepad.exe");
+Require(conferenceEvents.Count == 2 && conferenceEvents[0].Action == "conference-started" &&
+        conferenceEvents[0].Fields["application"] == "teams.exe" &&
+        conferenceEvents[1].Action == "conference-ended" && long.Parse(conferenceEvents[1].Fields["durationMs"]) >= 1,
+        "conference monitor emits start and end only for allowed VKS applications");
+conferenceTest.Observe(conferencePolicy, "notepad.exe");
 using (var etw = new EtwFileMonitor())
 {
     etw.SetRootsForTest(["C:\\Work"]);

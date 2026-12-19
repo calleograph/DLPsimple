@@ -15,7 +15,7 @@ internal static partial class Devices
         ["session", "application", "process", "powershell", "administration", "diagnostic", "browser", "directory",
          "corporate", "security", "test-screenshot", "usb", "print", "keyboard", "clipboard", "screen", "screen-events", "screen-continuous",
          "video", "camera", "microphone",
-         "network", "mail", "messenger",
+         "network", "mail", "messenger", "watermark", "conference",
          DocumentGateway.Category, SoftwareInventory.Category, HardwareInventory.Category, AiInventory.Category];
     private static readonly HashSet<string> MetadataKeys = new(StringComparer.Ordinal)
     {
@@ -590,7 +590,7 @@ internal static partial class Devices
                 "windows" => category is "session" or "application" or "process" or "powershell" or
                     "administration" or "diagnostic" or "test-screenshot" or "file" or "usb" or "print"
                     or "keyboard" or "clipboard" or "screen" or "video" or "camera" or "microphone"
-                    or "ai" or "network" or "mail",
+                    or "ai" or "network" or "mail" or "conference",
                 "linux" or "macos" => category is "session" or "application" or "process" or "file" or "clipboard",
                 "wef" => category is "session" or "process" or "powershell" or "administration" or "directory" or "security",
                 "browser" => category is "browser" or "messenger",
@@ -936,6 +936,24 @@ internal static partial class Devices
                 fields.Keys.Any(key => key is not ("application" or "keyboardText")))
                 return false;
             return true;
+        }
+        if (category == "conference" || source == "windows-conference" || action is "conference-started" or "conference-ended")
+        {
+            if (category != "conference" || source != "windows-conference" || result != "observed" ||
+                !ValidSid(account) || session.Length > 96 ||
+                fields.GetValueOrDefault("application") is not { Length: > 0 and <= 100 } application ||
+                !policy.TryGetProperty("conferenceApplications", out var conferenceApps) ||
+                conferenceApps.ValueKind != JsonValueKind.Array ||
+                !conferenceApps.EnumerateArray().Any(item => item.ValueKind == JsonValueKind.String &&
+                    string.Equals(item.GetString(), application, StringComparison.OrdinalIgnoreCase)))
+                return false;
+            if (action == "conference-started")
+                return fields.Keys.All(key => key == "application");
+            if (fields.GetValueOrDefault("durationMs") is not { Length: > 0 and <= 12 } durationText ||
+                !long.TryParse(durationText, NumberStyles.None, CultureInfo.InvariantCulture, out var duration) ||
+                duration is < 1 or > 86_400_000)
+                return false;
+            return fields.Keys.All(key => key is "application" or "durationMs");
         }
         if (category == "clipboard" || action is "text-copied" or "files-copied" or "image-copied")
         {
@@ -1498,6 +1516,8 @@ internal static partial class Devices
             ("windows-network", "connection-opened") => "Установлено сетевое соединение",
             ("windows-network", "udp-endpoint-observed") => WithApplication("UDP-сокет приложения {0}", "Наблюдался UDP-сокет"),
             ("windows-network", "dns-query") => "Выполнен DNS-запрос",
+            ("windows-conference", "conference-started") => WithApplication("Начало участия в ВКС: {0}", "Начало участия в ВКС"),
+            ("windows-conference", "conference-ended") => WithApplication("Завершение участия в ВКС: {0}", "Завершение участия в ВКС"),
             ("windows-mail", "mail-message") => "Письмо в почтовом клиенте",
             (DocumentGateway.Source, "document-submitted") => "Проверка документа перед отправкой",
             (DocumentGateway.Source, "document-transferred") => "Документ принят хранилищем",
@@ -1573,7 +1593,7 @@ internal static partial class Devices
             ("windows-session" or "windows-ai", "observed") => "Наблюдалось",
             ("approved-receipt-winforms", "approved") => "Согласована",
             (NextcloudActivity.Source, "success") => "Зарегистрировано Nextcloud",
-            ("managed-browser" or "windows-network" or "windows-mail", "observed") => "Наблюдалось",
+            ("managed-browser" or "windows-network" or "windows-mail" or "windows-conference", "observed") => "Наблюдалось",
             _ => Result
         };
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

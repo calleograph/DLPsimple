@@ -73,6 +73,7 @@ const sourceLabels = {
   'macos-file': 'Файловый монитор macOS', 'macos-logfile': 'Лог-файлы macOS', 'macos-window': 'Окна macOS',
   'macos-tty': 'Терминал macOS', 'macos-clipboard': 'Буфер обмена macOS', 'macos-session': 'Сеансы macOS',
   'windows-ai': 'Контроль ИИ Windows', 'windows-network': 'Сетевые соединения и DNS Windows',
+  'windows-conference': 'ВКС-контроль Windows', 'windows-watermark': 'Водяные знаки Windows',
   'windows-mail': 'Почта Windows', 'managed-browser': 'Управляемый браузер', etw: 'ETW-атрибуция инициатора',
 };
 const statusLabels = {

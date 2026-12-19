@@ -99,8 +99,13 @@ internal sealed class AgentContext : ApplicationContext
     private readonly InventoryDelivery<AiInventory.Snapshot> aiInventory;
     private readonly AiMonitor aiMonitor;
     private readonly MediaCaptureCoordinator mediaCapture;
+    private readonly ConferenceMonitor conference;
     private readonly Control uiDispatcher = new();
     private RecordingIndicator? recordingIndicator;
+    private WatermarkOverlay? watermark;
+    private string? watermarkText;
+    private DateTime lastWatermarkUpdate = DateTime.MinValue;
+    private string watermarkStatus = "disabled";
     private RegisteredClient? registeredClient;
     private RegisteredClient? pendingRegistration;
     private CachedPolicy? cachedPolicy;
@@ -170,6 +175,7 @@ internal sealed class AgentContext : ApplicationContext
                 CaptureScreen();
         });
         mediaCapture = new MediaCaptureCoordinator(HandleCapturedMedia, UpdateRecordingIndicator);
+        conference = new ConferenceMonitor((action, at, fields) => Record("conference", "windows-conference", action, fields, at));
         _ = uiDispatcher.Handle;
         _ = GetOrigin();
         UpdateTray();
@@ -192,6 +198,9 @@ internal sealed class AgentContext : ApplicationContext
             mailMonitor.Observe(ActivePolicy);
             mediaCapture.Observe(ActivePolicy);
             var foreground = session.ForegroundWindow;
+            var foregroundApp = SessionMonitor.ForegroundApplicationName(foreground);
+            conference.Observe(ActivePolicy, foregroundApp);
+            UpdateWatermark(ActivePolicy, foregroundApp);
             if (foreground != lastWindow)
             {
                 lastWindow = foreground;
@@ -429,6 +438,8 @@ internal sealed class AgentContext : ApplicationContext
                     ? (storage.RecordingCount > 0 && mediaCapture.Status("camera") == "ready" ? "recording-pending" : mediaCapture.Status("camera")) : "disabled";
                 sourceStatus["microphone"] = ActivePolicy?.Allows("microphone") == true
                     ? (storage.RecordingCount > 0 && mediaCapture.Status("microphone") == "ready" ? "recording-pending" : mediaCapture.Status("microphone")) : "disabled";
+                sourceStatus["conference"] = ActivePolicy?.Allows("conference") == true ? conference.Status : "disabled";
+                sourceStatus["watermark"] = ActivePolicy?.Allows("watermark") == true ? watermarkStatus : "disabled";
                 var reportedGap = sourceStatus["session"] == "sampling-gap" || sourceStatus["focus"] == "sampling-gap"
                     ? session.PendingGap : null;
                 await server.HeartbeatAsync(registered.Credentials, Program.Version, cachedPolicy?.Policy.Version ?? 0,
@@ -841,6 +852,43 @@ internal sealed class AgentContext : ApplicationContext
         UpdateTray();
     }
 
+    private void UpdateWatermark(ClientPolicy? policy, string? foregroundApplication)
+    {
+        try
+        {
+            if (policy?.Allows("watermark") != true)
+            {
+                watermark?.SetActive(false);
+                watermarkStatus = "disabled";
+                return;
+            }
+            if (foregroundApplication is null || !policy.AllowsApplication(foregroundApplication))
+            {
+                watermark?.SetActive(false);
+                watermarkStatus = "outside-application-policy";
+                return;
+            }
+            watermark ??= new WatermarkOverlay();
+            var now = DateTime.Now;
+            var text = $"{Environment.MachineName} · {account} · {now:dd.MM.yyyy HH:mm}";
+            if (text != watermarkText || DateTime.UtcNow - lastWatermarkUpdate >=
+                TimeSpan.FromSeconds(Math.Clamp(policy.WatermarkRefreshSeconds, 60, 1800)))
+            {
+                watermark.Configure(text, policy.WatermarkOpacity, policy.WatermarkFontSize, policy.WatermarkAngle);
+                watermarkText = text;
+                lastWatermarkUpdate = DateTime.UtcNow;
+            }
+            watermark.SetActive(true);
+            watermarkStatus = "ready";
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException or
+            ArgumentException or System.ComponentModel.Win32Exception)
+        {
+            watermarkStatus = "watermark-unavailable";
+            watermark?.SetActive(false);
+        }
+    }
+
     private void UpdateRecordingIndicator(string[] channels)
     {
         if (uiDispatcher.InvokeRequired)
@@ -1148,6 +1196,8 @@ internal sealed class AgentContext : ApplicationContext
             printSpool.Dispose();
             mediaCapture.Dispose();
             recordingIndicator?.Dispose();
+            watermark?.Dispose();
+            conference.Reset();
             uiDispatcher.Dispose();
             icon.ContextMenuStrip?.Dispose();
             icon.Dispose();

@@ -185,6 +185,24 @@ internal sealed class SessionMonitor : NativeWindow, IDisposable
         base.WndProc(ref message);
     }
 
+    internal static string? ForegroundApplicationName(IntPtr window)
+    {
+        if (window == IntPtr.Zero)
+            return null;
+        _ = GetWindowThreadProcessId(window, out var processId);
+        if (processId == 0)
+            return null;
+        try
+        {
+            using var process = Process.GetProcessById((int)processId);
+            return WindowsEvents.ApplicationName(process.ProcessName + ".exe");
+        }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
+
     private static (ActivityObservation.Window? Window, bool Available) ForegroundApplication(ClientPolicy policy)
     {
         var foregroundWindow = GetForegroundWindow();

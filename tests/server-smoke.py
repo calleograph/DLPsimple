@@ -2388,6 +2388,45 @@ def verify_stealth_policy(call, enrollment):
            "default policy disables silent mode and tamper protection")
 
 
+def verify_watermark_conference(call, enrollment):
+    token = call("POST", "/enrollment-tokens", actor="admin", data={"group": "media-overlay", "minutes": 5})["token"]
+    device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname="overlay-client"))
+    base = dict(enabled=True, categories=["watermark", "conference"], applications=["teams.exe", "notepad.exe"],
+                group="media-overlay", description="Synthetic watermark and VKS policy")
+    for field, value in (("watermarkOpacity", 300), ("watermarkFontSize", 5), ("watermarkAngle", 91),
+                         ("watermarkRefreshSeconds", 30), ("conferenceApplications", [".exe"]),
+                         ("conferenceApplications", [])):
+        call("POST", "/policies", actor="admin", status=400, data=dict(base, **{field: value}))
+    policy = call("POST", "/policies", actor="admin", data=dict(base, watermarkOpacity=120, watermarkFontSize=32,
+        watermarkAngle=45, watermarkRefreshSeconds=120, conferenceApplications=["teams.exe"]))
+    expect(policy["watermarkOpacity"] == 120 and policy["watermarkFontSize"] == 32 and
+           policy["watermarkAngle"] == 45 and policy["watermarkRefreshSeconds"] == 120 and
+           policy["conferenceApplications"] == ["teams.exe"], "watermark and conference settings stored in policy")
+    delivered = call("GET", "/device/policy", key=device["deviceToken"])
+    expect(delivered["watermarkOpacity"] == 120 and delivered["conferenceApplications"] == ["teams.exe"],
+           "watermark and conference settings delivered to Windows agent")
+    now = dt.datetime.now(dt.timezone.utc)
+    common = dict(occurredAt=now.isoformat(), category="conference", source="windows-conference",
+                  account="S-1-5-21-1-2-3-1000", session="2", result="observed")
+    started = dict(common, id=str(uuid.uuid4()), action="conference-started", context={"application": "teams.exe"})
+    wrong = dict(common, id=str(uuid.uuid4()), action="conference-started", context={"application": "zoom.exe"})
+    ended = dict(common, id=str(uuid.uuid4()), action="conference-ended",
+                 context={"application": "teams.exe", "durationMs": "5000"})
+    bad_duration = dict(common, id=str(uuid.uuid4()), action="conference-ended",
+                        context={"application": "teams.exe", "durationMs": "0"})
+    extra = dict(common, id=str(uuid.uuid4()), action="conference-started",
+                 context={"application": "teams.exe", "extra": "drop"})
+    result = call("POST", "/device/events", key=device["deviceToken"],
+                  data={"events": [started, wrong, ended, bad_duration, extra]})
+    expect(result == {"accepted": 3, "discarded": 2, "duplicates": 0},
+           f"conference events validated by policy applications: {result}")
+    events = call("GET", params("/events", deviceId=device["deviceId"]), actor="owner")
+    by_id = {row["id"]: row for row in events}
+    expect(by_id[started["id"]]["actionLabel"].startswith("Начало участия в ВКС") and
+           by_id[ended["id"]]["actionLabel"].startswith("Завершение участия в ВКС"),
+           "conference action labels are rendered")
+
+
 def smoke(config):
     with tempfile.TemporaryDirectory(prefix="dlpsimple-api-test-") as directory:
         api = Api(config, directory)
@@ -2840,6 +2879,7 @@ def smoke(config):
         verify_detectors_and_presets(call, enrollment)
         verify_skud(call)
         verify_stealth_policy(call, enrollment)
+        verify_watermark_conference(call, enrollment)
         verify_api_and_webhooks(call, enrollment, api.config.ca)
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 
