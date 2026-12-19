@@ -322,6 +322,7 @@ internal sealed class AgentContext : ApplicationContext
 
             if (received)
             {
+                var pendingRecordings = ActivePolicy is not null ? storage.PeekRecordings(10) : [];
                 try
                 {
                     var batch = storage.Peek(50);
@@ -351,16 +352,24 @@ internal sealed class AgentContext : ApplicationContext
                     }
                 }
 
-                if (ActivePolicy is { } mediaPolicy)
+                if (ActivePolicy is { } mediaPolicy && storage.Count == 0 && pendingRecordings.Count != 0)
                 {
                     try
                     {
-                        var recordings = storage.PeekRecordings(10);
-                        var allowed = recordings.Where(item => mediaPolicy.Allows(item.Recording.Category)).ToList();
+                        var allowed = pendingRecordings.Where(item => mediaPolicy.Allows(item.Recording.Category)).ToList();
                         foreach (var item in allowed)
-                            await server.SendRecordingAsync(registered.Credentials, item.Recording, stop.Token);
-                        if (allowed.Count != 0)
-                            storage.AcknowledgeRecordings(allowed);
+                        {
+                            try
+                            {
+                                await server.SendRecordingAsync(registered.Credentials, item.Recording, stop.Token);
+                                storage.AcknowledgeRecordings([item]);
+                            }
+                            catch (RecordingRejectedException)
+                            {
+                                // The event was discarded or its metadata is permanently invalid; drop the orphan artifact.
+                                storage.AcknowledgeRecordings([item]);
+                            }
+                        }
                     }
                     catch (Exception exception) when (NetworkFailure(exception) && !Rejected(exception) && !stop.IsCancellationRequested)
                     {

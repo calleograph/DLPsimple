@@ -1,15 +1,11 @@
-using System.Diagnostics;
-using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using NAudio.Wave;
 
 namespace DLPsimple.Client;
 
 [SupportedOSPlatform("windows")]
 internal static class MicrophoneRecorder
 {
-    private const uint WaveMapper = uint.MaxValue;
-    private const uint WhdrDone = 0x1;
-
     internal sealed record Result(byte[] Pcm, int DurationMs, int SampleRate);
 
     public static Result? Record(int durationMs, int sampleRate, int maxBytes, CancellationToken token)
@@ -18,124 +14,82 @@ internal static class MicrophoneRecorder
         sampleRate = Math.Clamp(sampleRate, 8000, 48000);
         maxBytes = Math.Clamp(maxBytes, 65_536, MediaContainer.MaxBytes);
         var available = Math.Max(2, (maxBytes - 44) & ~1);
-        var wanted = (int)Math.Min((long)durationMs * sampleRate * 2, available);
+        var wanted = ((int)Math.Min((long)durationMs * sampleRate * 2 / 1000, available)) & ~1;
         if (wanted < 2)
             return null;
         var actualMs = Math.Max(1, (int)Math.Round(wanted / (sampleRate * 2.0) * 1000));
         if (Environment.GetEnvironmentVariable("DLPSIMPLE_MIC_TEST_TONE") == "1")
             return new Result(MediaContainer.TonePcm(actualMs, sampleRate), actualMs, sampleRate);
-
-        var data = IntPtr.Zero;
-        var headerPointer = IntPtr.Zero;
-        var handle = IntPtr.Zero;
-        var prepared = false;
+        WaveInEvent? waveIn = null;
         try
         {
-            var format = new WaveFormatEx
+            if (WaveIn.DeviceCount <= 0)
+                return null;
+            using var buffer = new MemoryStream(wanted);
+            using var completed = new ManualResetEventSlim(false);
+            var stopError = false;
+            waveIn = new WaveInEvent
             {
-                FormatTag = 1,
-                Channels = 1,
-                SamplesPerSec = (uint)sampleRate,
-                AvgBytesPerSec = (uint)(sampleRate * 2),
-                BlockAlign = 2,
-                BitsPerSample = 16,
-                Size = 0
+                DeviceNumber = 0,
+                WaveFormat = new WaveFormat(sampleRate, 16, 1),
+                BufferMilliseconds = 100,
+                NumberOfBuffers = 3
             };
-            if (waveInOpen(out handle, WaveMapper, ref format, IntPtr.Zero, IntPtr.Zero, 0) != 0 || handle == IntPtr.Zero)
-                return null;
-            data = Marshal.AllocHGlobal(wanted);
-            headerPointer = Marshal.AllocHGlobal(Marshal.SizeOf<WaveHdr>());
-            var header = new WaveHdr { lpData = data, dwBufferLength = (uint)wanted };
-            Marshal.StructureToPtr(header, headerPointer, false);
-            if (waveInPrepareHeader(handle, headerPointer, (uint)Marshal.SizeOf<WaveHdr>()) != 0)
-                return null;
-            prepared = true;
-            if (waveInAddBuffer(handle, headerPointer, (uint)Marshal.SizeOf<WaveHdr>()) != 0 ||
-                waveInStart(handle) != 0)
-                return null;
-            var timer = Stopwatch.StartNew();
-            while (timer.ElapsedMilliseconds < actualMs + 250 && !token.IsCancellationRequested)
+            waveIn.DataAvailable += (_, args) =>
             {
-                Thread.Sleep(40);
-                var current = Marshal.PtrToStructure<WaveHdr>(headerPointer);
-                if ((current.dwFlags & WhdrDone) != 0 || current.dwBytesRecorded >= wanted)
-                    break;
+                try
+                {
+                    lock (buffer)
+                    {
+                        var remaining = wanted - (int)buffer.Length;
+                        if (remaining > 0)
+                            buffer.Write(args.Buffer, 0, Math.Min(remaining, args.BytesRecorded));
+                        if (buffer.Length >= wanted)
+                            completed.Set();
+                    }
+                }
+                catch (Exception exception) when (exception is IOException or ObjectDisposedException or ArgumentException)
+                {
+                    stopError = true;
+                    completed.Set();
+                }
+            };
+            waveIn.RecordingStopped += (_, args) =>
+            {
+                if (args.Exception is not null)
+                    stopError = true;
+                completed.Set();
+            };
+            waveIn.StartRecording();
+            var deadline = Environment.TickCount64 + actualMs + 2000;
+            while (!completed.IsSet && !token.IsCancellationRequested && Environment.TickCount64 < deadline)
+                completed.Wait(50);
+            if (!token.IsCancellationRequested)
+            {
+                try { waveIn.StopRecording(); }
+                catch (Exception exception) when (exception is not OutOfMemoryException) { }
+                completed.Wait(TimeSpan.FromMilliseconds(1000));
             }
-            waveInStop(handle);
-            waveInReset(handle);
-            var completed = Marshal.PtrToStructure<WaveHdr>(headerPointer);
-            var recorded = (int)Math.Min(completed.dwBytesRecorded, (uint)wanted) & ~1;
-            if (recorded < 2 || token.IsCancellationRequested)
+            if (stopError || token.IsCancellationRequested)
                 return null;
-            var pcm = new byte[recorded];
-            Marshal.Copy(data, pcm, 0, recorded);
-            return new Result(pcm, Math.Max(1, (int)Math.Round(recorded / (sampleRate * 2.0) * 1000)), sampleRate);
+            byte[] pcm;
+            lock (buffer)
+                pcm = buffer.ToArray();
+            var usable = pcm.Length & ~1;
+            if (usable < 2)
+                return null;
+            if (usable != pcm.Length)
+                Array.Resize(ref pcm, usable);
+            return new Result(pcm, Math.Max(1, (int)Math.Round(usable / (sampleRate * 2.0) * 1000)), sampleRate);
         }
-        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException or
-            BadImageFormatException or InvalidOperationException or ArgumentException)
+        catch (Exception exception) when (exception is not OutOfMemoryException and not OperationCanceledException)
         {
             return null;
         }
         finally
         {
-            if (handle != IntPtr.Zero)
-            {
-                if (prepared)
-                    waveInUnprepareHeader(handle, headerPointer, (uint)Marshal.SizeOf<WaveHdr>());
-                waveInClose(handle);
-            }
-            if (headerPointer != IntPtr.Zero) Marshal.FreeHGlobal(headerPointer);
-            if (data != IntPtr.Zero) Marshal.FreeHGlobal(data);
+            try { waveIn?.Dispose(); }
+            catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException) { }
         }
     }
-
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
-    private struct WaveFormatEx
-    {
-        public ushort FormatTag;
-        public ushort Channels;
-        public uint SamplesPerSec;
-        public uint AvgBytesPerSec;
-        public ushort BlockAlign;
-        public ushort BitsPerSample;
-        public ushort Size;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WaveHdr
-    {
-        public IntPtr lpData;
-        public uint dwBufferLength;
-        public uint dwBytesRecorded;
-        public IntPtr dwUser;
-        public uint dwFlags;
-        public uint dwLoops;
-        public IntPtr lpNext;
-        public IntPtr reserved;
-    }
-
-    [DllImport("winmm.dll")]
-    private static extern int waveInOpen(out IntPtr handle, uint device, ref WaveFormatEx format,
-        IntPtr callback, IntPtr instance, uint flags);
-
-    [DllImport("winmm.dll")]
-    private static extern int waveInClose(IntPtr handle);
-
-    [DllImport("winmm.dll")]
-    private static extern int waveInPrepareHeader(IntPtr handle, IntPtr header, uint size);
-
-    [DllImport("winmm.dll")]
-    private static extern int waveInUnprepareHeader(IntPtr handle, IntPtr header, uint size);
-
-    [DllImport("winmm.dll")]
-    private static extern int waveInAddBuffer(IntPtr handle, IntPtr header, uint size);
-
-    [DllImport("winmm.dll")]
-    private static extern int waveInStart(IntPtr handle);
-
-    [DllImport("winmm.dll")]
-    private static extern int waveInStop(IntPtr handle);
-
-    [DllImport("winmm.dll")]
-    private static extern int waveInReset(IntPtr handle);
 }

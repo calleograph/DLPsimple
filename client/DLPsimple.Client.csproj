@@ -6,11 +6,12 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.23.0</Version>
+    <Version>0.23.1</Version>
     <AssemblyName>DLPsimple.Client</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="Core/**/*.cs;tests/**/*.cs;installer-tool/**/*.cs" />
+    <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="OpenCvSharp4" Version="4.10.0.20241108" />
     <PackageReference Include="OpenCvSharp4.runtime.win" Version="4.10.0.20241108" />
     <ProjectReference Include="Core/DLPsimple.Client.Core.csproj" />

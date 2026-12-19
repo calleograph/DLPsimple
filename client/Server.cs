@@ -4,6 +4,10 @@ using System.Net.Http.Json;
 
 namespace DLPsimple.Client;
 
+internal sealed class RecordingRejectedException : Exception
+{
+}
+
 internal sealed class Server(Uri baseAddress) : IDisposable
 {
     private static readonly SocketsHttpHandler Transport = new()
@@ -90,6 +94,9 @@ internal sealed class Server(Uri baseAddress) : IDisposable
         using var response = await http.SendAsync(message, cancellationToken);
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
             throw new HttpRequestException("Registration was rejected", null, response.StatusCode);
+        if (response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Conflict or
+            HttpStatusCode.UnprocessableEntity or HttpStatusCode.RequestEntityTooLarge)
+            throw new RecordingRejectedException();
         response.EnsureSuccessStatusCode();
     }
 
