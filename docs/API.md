@@ -129,6 +129,10 @@
 
 `POST /integrations` принимает `kind` (`ldaps`, `smtp`, `exchange`, `syslog`, `s3`, `ollama`, `webhook`) и для `ldaps`/`syslog` — необязательный `caPem` (1–8 сертификатов УЦ в PEM, до 64 КиБ; неверный/не-УЦ отклоняется с `400`). Для `syslog` адрес имеет схему `tls://`, порт по умолчанию 6514: проверка `POST /integrations/{id}/test` отправляет CEF `DIAGNOSTIC`, а `POST /incidents/{id}/delivery` с `kind=syslog` — CEF `INCIDENT` в RFC 5424 с `externalId`, `cs1` (ID инцидента), `cs2` (ID события) и `outcome` (статус); действие/приложение/контекст события не передаются. [Интеграции: Syslog/CEF](21_integrations_syslog_cef.md)
 
+## СКУД
+
+`POST /skud/import` (право `manage`) принимает `{content}` с CSV UTF-8 (`timestamp,turnstile,card`, заголовок необязателен, RFC 4180-кавычки, до 1000 строк/256 КиБ) и возвращает `{rows, imported, duplicates, matched}`; дубликаты `(occurred_at, turnstile, card)` игнорируются, карта сопоставляется с `users.passNumber`, ошибки — `400` без частичного импорта. `GET /skud/events?q=&limit=` отдаёт `{total, matched, items}`. `POST /users` и `PATCH /users/{id}` принимают `passNumber` (1–64 символа `._-`, приводится к верхнему регистру, дубликат — `409`). [СКУД: импорт проходов](23_skud_import.md)
+
 ## Проверка адреса сервера
 
 Владелец и администратор вызывают `POST /api/v1/settings/origin-check` с JSON `{"publicOrigin":"https://proxy.example.org:8443"}`. Пустой объект выбирает адрес из настроек. Проверка не сохраняет изменения. В разделе **Настройки системы** можно проверить введённый адрес до сохранения. Повторная проверка выполняется раз в минуту при видимой вкладке. Изменение адреса отключает повторение.

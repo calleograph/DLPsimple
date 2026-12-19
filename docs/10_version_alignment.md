@@ -4,7 +4,7 @@
 
 ## Как устроено в DLPsimple
 
-- Единый источник версии — файл `VERSION` (сейчас `0.29.0`), синхронизированный с `<Version>` сервера, клиента, установщика-утилиты и `client/installer/DLPsimple.iss`.
+- Единый источник версии — файл `VERSION` (сейчас `0.30.0`), синхронизированный с `<Version>` сервера, клиента, установщика-утилиты и `client/installer/DLPsimple.iss`.
 - Workflow `Signed release` проверяет, что тег имеет вид `vX.Y.Z` и совпадает с `VERSION` в коммите тега; сборка Windows подписывает EXE/MSI/утилиту и публикует их вместе с `server-release.json` (версия, образ, schema).
 - Агент передаёт свою сборку в каждом heartbeat (`version`), сервер сохраняет её в `devices.version`; `GET /api/v1/fleet/devices` и `GET /api/v1/overview` показывают версию сервера и версии станций. Установленный EXE содержит `InformationalVersion` с версией и commit-хэшем сборки.
 - Автообновление `DLPsimple Auto Update` сверяет `FileVersion` установленного EXE с версией из `/api/v1/device/update`, скачивает подписанный пакет и перезапускает агент.
@@ -95,3 +95,6 @@
 ### После публикации 0.27.0
 
 - Выпуск `v0.27.0` (run `50470230141`, `test-authenticode`) опубликован 19.12.2026 09:32:07Z: https://github.com/calleograph/DLPsimple/releases/tag/v0.27.0, коммит `8916bf412103efadafff185a75738d7871f891f1`, schema 46 (миграция `046.sql`), образ `ghcr.io/calleograph/dlpsimple-server@sha256:ca15161828b8fdf3085f6c5035c56e3a1297634a17df86ab54f7b3466b50b54c`. Артефакты: EXE `60343e6ee0fc98376e5ec8b80992d3ae765512a73e01ecb30744d6ca9d41b214` (64 032 328 байт), MSI `0c1f1e8b5d11b214dfec57c2a7a65dd93478a693591246364813d36ff7ba75b7` (87 355 392 байта), утилита `4aafe621188d70f156df9e126b136cf4956d123d7275cbd713f2d46aecda261b` (116 195 416 байт).
+- Сервер dlp1 обновлён операцией `58822a9d-093f-44c3-b4ff-6a9eeb855a49` (started 09:35:52Z, backup 09:36:20Z, restoring 09:37:15Z, completed 09:38:38Z, backup `dlpsimple-58822a9d-093f-44c3-b4ff-6a9eeb855a49.gpg`), `/api/v1/overview`: `version: "0.27.0"`, `commit: "8916bf412103efadafff185a75738d7871f891f1"`, schema 46; импорт пакета клиента операцией `72efa1cb-c9fd-4985-a436-c8cfaacb5413` (09:39:06Z–09:40:01Z).
+- W002: автообновление 0.26.0 → 0.27.0 (`installing 0.27.0 from 0.26.0` 09:40:16Z → `task-registered` 09:40:33Z → `updated 0.26.0 -> 0.27.0` 09:40:35Z), `ProductVersion 0.27.0+8916bf412103efadafff185a75738d7871f891f1`, `FileVersion 0.27.0.0`, служба Running, агенты в сеансах 0 и 34 (`W002\\user1`), SCM 7031 = 0.
+- Живая проверка шардов 0.27.0 на dlp1: `GET /event-shards` — `2026-12` (3417 сырых событий, 1 087 838 байт); `POST /event-shards` создал `event_shard_202612` (77 строк, 16 384 байта, дни 16–19.12.2026); в веб-консоли раздел «Шарды событий» показал шард, удаление с подтверждением убрало таблицу и метаданные, сырые 3417 событий в `events` сохранились; ошибок JS нет.

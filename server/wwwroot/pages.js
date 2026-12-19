@@ -1391,6 +1391,11 @@ export async function users(main, { refresh }) {
   });
   const accountControls = (item) => {
     if (item.role === 'owner') return 'Защищённая запись';
+    const passForm = form([field('Пропуск СКУД', 'passNumber', { value: item.passNumber || '', maxlength: 64,
+      placeholder: 'CARD-1001', hint: 'Номер карты/пропуска для импорта проходов СКУД.' })],
+      'Сохранить пропуск', async (values) => {
+        await update(item, { passNumber: values.get('passNumber').trim() });
+      }, { compact: true });
     const changeRole = !item.directory && form([field('Роль', 'role', { choices: { analyst: roleNames.analyst, admin: roleNames.admin }, value: item.role })],
       'Сохранить роль', async (values, message) => {
         const role = values.get('role');
@@ -1399,7 +1404,7 @@ export async function users(main, { refresh }) {
         await update(item, { role });
       }, { compact: true });
     const action = item.active ? 'Отключить доступ' : 'Включить доступ';
-    return disclosure('Управление', [changeRole, button(action, { tone: item.active ? 'danger-text' : undefined, onclick: async () => {
+    return disclosure('Управление', [passForm, changeRole, button(action, { tone: item.active ? 'danger-text' : undefined, onclick: async () => {
       const description = item.active ? `${item.username} потеряет доступ к консоли. Действующие сеансы будут завершены.`
         : `${item.username} сможет начать новый сеанс со своим паролем и кодом аутентификатора.`;
       if (!await confirmAction(`${action}?`, description, action)) return;
@@ -1427,7 +1432,8 @@ export async function users(main, { refresh }) {
         ['Читать хронологию и создавать расследования', 'Да', '—', 'Да'],
         ['Открывать материалы дела', 'По членству в деле', '—', 'По членству в деле'],
       ])]), panel('Пользователи консоли', table('Учётные записи', ['Имя пользователя', 'Вход', 'Роль', 'Доступ', 'Управление'], items.map((item) => [
-      h('strong', {}, item.username), item.directory ? 'Каталог и TOTP' : 'Локальный пароль и TOTP',
+      h('div', {}, h('strong', {}, item.username), item.passNumber ? h('small', {}, `Пропуск: ${item.passNumber}`) : null),
+      item.directory ? 'Каталог и TOTP' : 'Локальный пароль и TOTP',
       item.directory ? 'По группе каталога' : roleNames[item.role] || val(item.role),
       pill(item.active ? 'Активна' : 'Отключена', item.active ? 'good' : 'warn'), accountControls(item),
     ]), 'На сервере нет учётных записей.', { report: 'users', columns: [0,1,2,3] })));
@@ -1670,6 +1676,63 @@ export async function eventShards(main, { refresh }) {
     panel('Месяцы и шарды', table('Шарды событий',
       ['Месяц', 'Исходные события', 'Оценка объёма', 'Шард', 'Строк в шарде', 'Размер шарда', 'Построен', 'Действие'],
       rows, 'Событий и шардов пока нет. Сначала постройте шард за месяц с событиями.', { stacked: true })));
+}
+
+export async function skud(main, { refresh }) {
+  const data = await api('/skud/events');
+  const feedback = h('div', { role: 'status' });
+  const summary = h('p', { class: 'subtle' });
+  const output = h('div');
+  const contentField = field('CSV-текст', 'content', { type: 'textarea', rows: 6, maxlength: 262144, required: true,
+    placeholder: 'timestamp,turnstile,card\n2026-12-19T08:00:00Z,КПП-1,CARD-1001',
+    hint: 'UTF-8, колонки timestamp (ISO 8601), turnstile, card; заголовок необязателен, до 1000 строк и 256 КиБ.' });
+  const area = contentField.querySelector('textarea');
+  const fileInput = h('input', { type: 'file', id: 'skud-file', accept: '.csv,text/csv' });
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    if (file.size > 300 * 1024) {
+      feedback.replaceChildren(h('p', { class: 'notice error' }, 'Файл больше 256 КиБ — разделите CSV на части.'));
+      fileInput.value = '';
+      return;
+    }
+    area.value = await file.text();
+  });
+  const importForm = form([
+    h('div', { class: 'field' }, h('label', { for: 'skud-file' }, 'Файл CSV (UTF-8)'), fileInput,
+      h('small', {}, 'При выборе файла текст подставится в поле ниже.')),
+    contentField,
+  ], 'Импортировать проходы', async values => {
+    try {
+      const result = await api('/skud/import', { method: 'POST', body: { content: values.get('content') } });
+      feedback.replaceChildren(h('p', { class: 'notice success' },
+        `Обработано строк: ${result.rows}; импортировано ${result.imported}, дубликатов ${result.duplicates}, сопоставлено ${result.matched}.`));
+      area.value = '';
+      fileInput.value = '';
+      render(await api('/skud/events'));
+    } catch (error) { feedback.replaceChildren(errorMessage(error)); }
+  });
+  const searchForm = form([field('Поиск', 'q', { type: 'search', maxlength: 120,
+    placeholder: 'Турникет, карта или пользователь' })], 'Найти', async values => {
+    try {
+      const q = values.get('q').trim();
+      render(await api(`/skud/events${q ? `?q=${encodeURIComponent(q)}` : ''}`));
+    } catch (error) { feedback.replaceChildren(errorMessage(error)); }
+  }, { compact: true });
+  function render(result) {
+    const items = list(result.items);
+    summary.textContent = `Всего проходов: ${result.total}, сопоставлено с пользователями: ${result.matched}.`;
+    output.replaceChildren(table('Проходы СКУД',
+      ['Время', 'Турникет', 'Карта', 'Пользователь', 'Импортировал'], items.map(item => [
+        date(item.occurredAt), mono(item.turnstile), mono(item.card),
+        item.accountName ? h('strong', {}, item.accountName) : pill('Не сопоставлено', 'warn'),
+        h('span', {}, item.importedBy, h('small', {}, ` · ${date(item.createdAt)}`)),
+      ]), 'Проходов пока нет. Импортируйте CSV с колонками timestamp,turnstile,card.', { stacked: true }));
+  }
+  render(data);
+  main.replaceChildren(title('СКУД', 'Импорт проходов из CSV и сопоставление карт с пропусками пользователей.'), feedback,
+    panel('Импорт проходов', h('div', { class: 'panel-body stack' }, importForm)),
+    panel('Журнал проходов', h('div', { class: 'panel-body stack' }, summary, searchForm, output)));
 }
 
 export async function operations(main) {

@@ -2314,6 +2314,55 @@ def verify_api_and_webhooks(call, enrollment, ca_path):
     expect(call("GET", "/settings", actor="admin")["apiEnabled"] is False, "public API disabled again")
 
 
+def verify_skud(call):
+    password = "Synthetic smoke password 2026"
+    call("POST", "/skud/import", actor="analyst", status=403,
+         data={"content": "2026-12-19T08:00:00Z,КПП-1,CARD-1001\n"})
+    call("POST", "/users", actor="owner", data=dict(username="skud-user", password=password, role="analyst",
+                                                   passNumber="card-1001"))
+    users = call("GET", "/users", actor="owner")
+    user = next(row for row in users if row["username"] == "skud-user")
+    expect(user["passNumber"] == "CARD-1001", "user pass number is stored uppercased")
+    call("POST", "/users", actor="owner", data=dict(username="skud-other", password=password, role="analyst",
+                                                   passNumber="CARD-1001"), status=409)
+    other = call("POST", "/users", actor="owner",
+                 data=dict(username="skud-second", password=password, role="analyst"))
+    users = call("GET", "/users", actor="owner")
+    second = next(row for row in users if row["username"] == "skud-second")
+    call("PATCH", f"/users/{second['id']}", actor="owner", data={"passNumber": "card-1001"}, status=409)
+    call("PATCH", f"/users/{second['id']}", actor="owner", data={"passNumber": "CARD 1002"}, status=400)
+    call("PATCH", f"/users/{second['id']}", actor="owner", status=204, data={"passNumber": "card-2002"})
+    users = call("GET", "/users", actor="owner")
+    expect(next(row for row in users if row["id"] == second["id"])["passNumber"] == "CARD-2002",
+           "user pass number can be updated")
+    for bad in ("timestamp,turnstile,card\n", "not-a-date,КПП-1,CARD-1001\n", "2026-12-19T08:00:00Z,КПП-1\n",
+                "2026-12-19T08:00:00Z,\"КПП-1,CARD-1001\n"):
+        call("POST", "/skud/import", actor="admin", status=400, data={"content": bad})
+    content = ("timestamp,turnstile,card\n"
+               "2026-12-19T08:00:00Z,\"КПП-1, вход\",CARD-1001\n"
+               "2026-12-19T08:05:00+03:00,КПП-2,UNKNOWN-9\n"
+               "2026-12-19T08:00:00Z,\"КПП-1, вход\",CARD-1001\n")
+    imported = call("POST", "/skud/import", actor="admin", data={"content": content})
+    expect(imported == {"rows": 3, "imported": 2, "duplicates": 1, "matched": 1},
+           f"skud CSV imported with duplicate and match: {imported}")
+    listed = call("GET", "/skud/events", actor="analyst")
+    expect(listed["total"] == 2 and listed["matched"] == 1 and len(listed["items"]) == 2,
+           "skud events list shows totals")
+    matched = next(item for item in listed["items"] if item["card"] == "CARD-1001")
+    expect(matched["accountName"] == "skud-user" and matched["turnstile"] == "КПП-1, вход" and
+           matched["occurredAt"].startswith("2026-12-19T08:00:00"), "skud CSV quoted field and user mapping")
+    unknown = next(item for item in listed["items"] if item["card"] == "UNKNOWN-9")
+    expect(unknown["accountName"] == "" and unknown["occurredAt"].startswith("2026-12-19T05:05:00"),
+           "skud unknown card kept and timestamp converted to UTC")
+    search = call("GET", "/skud/events?q=" + urllib.parse.quote("КПП-2"), actor="analyst")
+    expect(search["total"] == 1 and search["items"][0]["card"] == "UNKNOWN-9", "skud search by turnstile")
+    by_user = call("GET", "/skud/events?q=skud-user", actor="analyst")
+    expect(by_user["total"] == 1 and by_user["items"][0]["card"] == "CARD-1001", "skud search by account")
+    call("GET", "/skud/events?limit=0", actor="analyst", status=400)
+    audit = call("GET", "/audit?action=import_skud_csv&limit=2", actor="owner")
+    expect(len(audit) >= 1 and audit[0]["target"] == "3:2:1", "skud import is audited")
+
+
 def smoke(config):
     with tempfile.TemporaryDirectory(prefix="dlpsimple-api-test-") as directory:
         api = Api(config, directory)
@@ -2764,6 +2813,7 @@ def smoke(config):
         verify_multiuser(call, analyst["username"])
         verify_keyboard_policy(call, enrollment)
         verify_detectors_and_presets(call, enrollment)
+        verify_skud(call)
         verify_api_and_webhooks(call, enrollment, api.config.ca)
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 

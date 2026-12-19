@@ -1,6 +1,6 @@
 import { summary } from './summary.js';
 import { api, button, errorMessage, field, form, h, icon, mfaKey, roleNames, root } from './ui.js';
-import { overview, events, policies, diagnostics, audits, users, settings, operations, externalMedia, eventShards } from './pages.js';
+import { overview, events, policies, diagnostics, audits, users, settings, operations, externalMedia, eventShards, skud } from './pages.js';
 import { cases } from './cases.js';
 import { devices, releases, remoteInstalls, software } from './fleet.js';
 import { subjectSearch } from './subject-search.js';
@@ -28,6 +28,7 @@ const routes = [
     ['software', 'Приложения Windows', software, 'инвентаризация установленное ПО версии'],
     ['rules', 'Правила анализа', rules, 'события шаблоны контент условия'],
     ['sources', 'Источники аудита', sources, 'интеграции события корпоративные системы'],
+    ['skud', 'СКУД', skud, 'скуд проходная турникет пропуск карта csv'],
     ['integrations', 'Интеграции', integrations, 'ldaps почта smtp exchange syslog siem s3 ollama'],
     ['file-stores', 'Файловые хранилища', fileStores, 'smb unc nas материалы перенос'],
     ['users', 'Учётные записи', users, 'пользователи роли администраторы'],
@@ -43,7 +44,7 @@ const routes = [
   ]],
 ];
 
-const adminOnly = ['devices', 'policies', 'retention', 'api', 'software', 'settings', 'releases', 'remote-install', 'diagnostics', 'operations', 'event-shards', 'rules', 'sources', 'integrations'];
+const adminOnly = ['devices', 'policies', 'retention', 'api', 'software', 'settings', 'releases', 'remote-install', 'diagnostics', 'operations', 'event-shards', 'skud', 'rules', 'sources', 'integrations'];
 const ownerOnly = ['users', 'audit', 'file-stores'];
 const analystOnly = ['events', 'cases', 'incidents', 'reports', 'notifications'];
 const canManage = (role) => role === 'admin' || role === 'owner';

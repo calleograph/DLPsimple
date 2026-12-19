@@ -189,7 +189,7 @@ internal static class Accounts
         return Results.Ok(await Store.Json(db, """
             SELECT coalesce(jsonb_agg(x ORDER BY x->>'username'),'[]')::text
             FROM (SELECT jsonb_build_object('id',u.id,'username',u.username,'role',u.role,'active',u.active,
-                  'createdAt',u.created_at,'directory',l.user_id IS NOT NULL) x
+                  'passNumber',u.pass_number,'createdAt',u.created_at,'directory',l.user_id IS NOT NULL) x
               FROM users u LEFT JOIN directory_user_links l ON l.user_id=u.id) u
             """));
     }
@@ -199,9 +199,13 @@ internal static class Accounts
     {
         var name = Store.Username(input.Username);
         var role = Store.EnumValue(input.Role, "Роль", "admin", "analyst");
+        var passNumber = NormalizePassNumber(input.PassNumber);
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
-        var result = await InsertUser(db, secrets, hashes, name, Password(input.Password), role);
+        if (passNumber.Length > 0 && await Store.Scalar<bool>(db,
+            "SELECT EXISTS(SELECT 1 FROM users WHERE lower(pass_number)=lower($1))", passNumber))
+            throw new RequestError("Пропуск СКУД уже назначен другому пользователю.", 409);
+        var result = await InsertUser(db, secrets, hashes, name, Password(input.Password), role, passNumber);
         await Store.Audit(db, Actor(http), "create_user", name);
         await tx.CommitAsync();
         return Results.Ok(result);
@@ -240,21 +244,29 @@ internal static class Accounts
 
     private static async Task<IResult> UpdateUser(Guid id, UserUpdateInput input, HttpContext http, Store store)
     {
-        if (input.Role is null && input.Active is null)
-            throw new RequestError("Укажите роль или состояние доступа.");
+        if (input.Role is null && input.Active is null && input.PassNumber is null)
+            throw new RequestError("Укажите роль, состояние доступа или пропуск СКУД.");
         var role = input.Role is null ? null : Store.EnumValue(input.Role, "Роль", "admin", "analyst");
+        var passNumber = input.PassNumber is null ? null : NormalizePassNumber(input.PassNumber);
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         if (role is not null && await Store.Scalar<bool>(db,
             "SELECT EXISTS(SELECT 1 FROM directory_user_links WHERE user_id=$1)", id))
             throw new RequestError("Роль пользователя каталога определяется действующими группами.");
+        if (passNumber is { Length: > 0 } && await Store.Scalar<bool>(db,
+            "SELECT EXISTS(SELECT 1 FROM users WHERE id<>$1 AND lower(pass_number)=lower($2))", id, passNumber))
+            throw new RequestError("Пропуск СКУД уже назначен другому пользователю.", 409);
         var name = await Store.Scalar<string>(db, """
             UPDATE users
-            SET role=coalesce($2::text,role),active=coalesce($3::boolean,active),auth_version=auth_version+1
+            SET role=coalesce($2::text,role),active=coalesce($3::boolean,active),
+                pass_number=coalesce($4::text,pass_number),
+                auth_version=auth_version+CASE WHEN role IS DISTINCT FROM coalesce($2::text,role)
+                  OR active IS DISTINCT FROM coalesce($3::boolean,active) THEN 1 ELSE 0 END
             WHERE id=$1 AND role<>'owner'
-              AND (role IS DISTINCT FROM coalesce($2::text,role) OR active IS DISTINCT FROM coalesce($3::boolean,active))
+              AND (role IS DISTINCT FROM coalesce($2::text,role) OR active IS DISTINCT FROM coalesce($3::boolean,active)
+                OR pass_number IS DISTINCT FROM coalesce($4::text,pass_number))
             RETURNING username
-            """, id, role, input.Active);
+            """, id, role, input.Active, passNumber);
         if (name is null)
         {
             if (!await Store.Scalar<bool>(db, "SELECT EXISTS(SELECT 1 FROM users WHERE id=$1 AND role<>'owner')", id))
@@ -269,22 +281,23 @@ internal static class Accounts
     }
 
     private static async Task<object> InsertUser(NpgsqlConnection db, Secrets secrets, PasswordHasher<string> hashes,
-        string username, string password, string role)
+        string username, string password, string role, string passNumber = "")
     {
         var id = Guid.NewGuid();
         var seed = RandomNumberGenerator.GetBytes(20);
         try
         {
             var inserted = await Store.Execute(db, """
-                INSERT INTO users (id,username,password_hash,role,totp) VALUES ($1,$2,$3,$4,$5)
+                INSERT INTO users (id,username,password_hash,role,totp,pass_number) VALUES ($1,$2,$3,$4,$5,$6)
                 ON CONFLICT (username) DO NOTHING
-                """, id, username, hashes.HashPassword(username, password), role, secrets.Protect(seed, $"totp:{id}"));
+                """, id, username, hashes.HashPassword(username, password), role, secrets.Protect(seed, $"totp:{id}"),
+                passNumber);
             if (inserted != 1)
                 throw new RequestError("Такое имя пользователя уже существует.", 409);
             var value = Base32Encoding.ToString(seed);
             return new
             {
-                username, role,
+                username, role, passNumber,
                 totpSecret = value,
                 otpauthUri = $"otpauth://totp/DLPsimple:{Uri.EscapeDataString(username)}?secret={value}&issuer=DLPsimple"
             };
@@ -302,11 +315,19 @@ internal static class Accounts
         => raw is { Length: >= 12 and <= 256 } && !raw.All(char.IsWhiteSpace)
             ? raw : throw new RequestError("Пароль должен содержать от 12 до 256 символов.");
     private static RequestError InvalidLogin() => new("Неверные учётные данные или код уже использован.", 401);
+    private static string NormalizePassNumber(string? raw)
+    {
+        var value = (raw ?? "").Trim().ToUpperInvariant();
+        if (value.Length == 0) return "";
+        if (value.Length > 64 || !value.All(ch => char.IsLetterOrDigit(ch) || ch is '.' or '_' or '-'))
+            throw new RequestError("Пропуск СКУД: от 1 до 64 букв, цифр или символов ._-");
+        return value;
+    }
 
     internal sealed record SetupInput(string? Token, string? Organization, string? Username, string? Password);
     internal sealed record LoginInput(string? Username, string? Password, string? Code);
-    internal sealed record UserInput(string? Username, string? Password, string? Role);
-    internal sealed record UserUpdateInput(string? Role, bool? Active);
+    internal sealed record UserInput(string? Username, string? Password, string? Role, string? PassNumber = null);
+    internal sealed record UserUpdateInput(string? Role, bool? Active, string? PassNumber = null);
     internal sealed record DirectoryUserInput(string? Username, Guid ProfileId, Guid ExternalId);
     private sealed record LoginCandidate(Guid Id, string Role, string Hash, byte[] Totp, long Version, long LastStep,
         Guid? ProfileId, Guid? ExternalId);

@@ -26,7 +26,7 @@
 
 ## СКУД (CSV)
 
-- Импорт проходов СКУД из CSV UTF-8 (`timestamp,turnstile,card`) с сопоставлением карты с пользователем реализован отдельным под-срезом 7B: см. [СКУД: импорт проходов](23_skud_import.md), API `POST /api/v1/skud/import`, журнал `GET /api/v1/skud/events`, UI-раздел «СКУД» и привязка `passNumber` в пользователях.
+- Импорт проходов СКУД из CSV UTF-8 (`timestamp,turnstile,card`) с сопоставлением карты с пользователем реализован отдельным под-срезом 7C в 0.30.0: см. [СКУД: импорт проходов](23_skud_import.md), API `POST /api/v1/skud/import`, журнал `GET /api/v1/skud/events`, UI-раздел «СКУД» и привязка `passNumber` в пользователях.
 
 ## ICAP, ML-сервер и краулеры SMB/NFS
 
@@ -38,4 +38,4 @@
 
 - `tests/server-smoke.py` на чистом HTTPS/PostgreSQL 17: отказ неверного `caPem` для Syslog, отказ `caPem` для Webhook, сохранение Syslog-интеграции с частным УЦ, удаление.
 - `tests/integration-flows-smoke.py` (TLS-стенд SMTP/Syslog/Ollama/S3): проверка CEF-заголовка `CEF:0|DLPsimple|DLPsimple|…` и полей `cs1`/`cs2` в Syslog-сообщении инцидента, отсутствие действия/приложения события.
-- Живая проверка на dlp1 (0.28.0): интеграция Syslog с частным УЦ и локальным TLS-приёмником, тестовое CEF-сообщение и доставка инцидента, затем удаление интеграции; результат фиксируется в отчёте выпуска.
+- Живая проверка на dlp1 (0.28.0): создана интеграция `syslog` на `tls://192.168.1.131:6514` с частным УЦ (`caPem`) и локальным TLS-приёмником на .131. Без `caPem` проверка вернула `status=error` (сертификат частного УЦ не доверен), с `caPem` — `status=ok`; приёмник получил RFC 5424-сообщение `DLPsimple - DIAGNOSTIC - CEF:0|DLPsimple|DLPsimple|0.28.0|DIAGNOSTIC|Integration check|1 msg=Synthetic integration check`. Доставка инцидента через `POST /incidents/{id}/delivery` на стенде остановлена штатным предохранителем `DLP_INTEGRATION_HOSTS` (список корпоративных узлов на dlp1 не задан); формат CEF `INCIDENT` и отсутствие утечки действия/приложения проверяются `tests/integration-flows-smoke.py`. Интеграции удалены после проверки.
