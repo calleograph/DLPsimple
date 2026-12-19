@@ -20,11 +20,12 @@ internal sealed record UsbBlockedAttempt(string Path, DateTime At, InitiatorInfo
 internal sealed class EtwFileMonitor : IDisposable
 {
     private static readonly Guid KernelFileProvider = new("edd08927-9cc4-4e65-b970-c2560fb5c289");
-    private const ulong KernelFileKeywords = 0x1FF0; // filename, fileio, op_end, create, read, write, delete/rename paths, create_new
+    private const ulong KernelFileKeywords = 0x1EF0; // filename, fileio, op_end, create, write, delete/rename paths, create_new (no read)
     private const string SessionName = "DLPsimple-KernelFile-Etw";
     private const uint StatusMediaWriteProtected = 0xC00000A2;
     private readonly object gate = new();
     private readonly Dictionary<string, string> deviceToDrive = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> rawRoots = new();
     private HashSet<string> roots = new(StringComparer.OrdinalIgnoreCase);
     private TraceEventSession? session;
     private Task? pump;
@@ -68,11 +69,21 @@ internal sealed class EtwFileMonitor : IDisposable
             }
         var active = policy is not null && ((policy.Allows("file") == true && next.Count > 0) || policy.Allows("usb") == true);
         bool start = false;
+        bool rootsChanged;
+        lock (gate)
+        {
+            if (disposed)
+                return;
+            rootsChanged = !next.SetEquals(roots);
+        }
+        if (rootsChanged && active)
+            RefreshDosMap();
         lock (gate)
         {
             if (disposed)
                 return;
             roots = next;
+            RebuildRawRootsLocked();
             if (!active)
             {
                 StopLocked("disabled");
@@ -183,7 +194,7 @@ internal sealed class EtwFileMonitor : IDisposable
             "usb-file-copied" => new[] { "create", "write", "rename" },
             _ => new[] { "create", "write", "rename", "delete" }
         };
-        var deadline = DateTime.UtcNow.AddMilliseconds(800);
+        var deadline = DateTime.UtcNow.AddMilliseconds(2500);
         while (true)
         {
             lock (sync)
@@ -215,13 +226,24 @@ internal sealed class EtwFileMonitor : IDisposable
                 case 12: // Create: map FileObject/IRP to path
                 case 30: // CreateNewFile
                 {
-                    var path = Dos(Text(data, "FileName"));
-                    if (path.Length == 0 || !IsWatched(path))
-                        return;
-                    var pid = data.ProcessID;
-                    var opened = new OpenPath(path, pid, DateTime.UtcNow);
                     var fileObject = UInt64(data, "FileObject");
                     var irp = UInt64(data, "Irp");
+                    var raw = Text(data, "FileName");
+                    if (!RawWatched(raw))
+                    {
+                        // Handle values are reused by the kernel: a Create for an unwatched file must clear the old mapping.
+                        lock (sync)
+                        {
+                            if (fileObject != 0) byFileObject.Remove(fileObject);
+                            if (irp != 0) byIrp.Remove(irp);
+                        }
+                        break;
+                    }
+                    var path = Dos(raw);
+                    if (path.Length == 0)
+                        break;
+                    var pid = data.ProcessID;
+                    var opened = new OpenPath(path, pid, DateTime.UtcNow);
                     lock (sync)
                     {
                         if (fileObject != 0) byFileObject[fileObject] = opened;
@@ -234,12 +256,24 @@ internal sealed class EtwFileMonitor : IDisposable
                 case 10: // NameCreate
                 case 11: // NameDelete
                 {
-                    var path = Dos(Text(data, "FileName"));
-                    if (path.Length == 0 || !IsWatched(path))
-                        return;
+                    var raw = Text(data, "FileName");
                     var key = UInt64(data, "FileKey");
+                    if (!RawWatched(raw))
+                    {
+                        if (key != 0)
+                            lock (sync) byFileKey.Remove(key);
+                        break;
+                    }
+                    var path = Dos(raw);
+                    var watched = path.Length > 0 && IsWatched(path);
                     if (key != 0)
-                        lock (sync) byFileKey[key] = new OpenPath(path, data.ProcessID, DateTime.UtcNow);
+                        lock (sync)
+                        {
+                            if (watched) byFileKey[key] = new OpenPath(path, data.ProcessID, DateTime.UtcNow);
+                            else byFileKey.Remove(key);
+                        }
+                    if (!watched)
+                        break;
                     Remember(path, data.ProcessID, (int)data.ID == 10 ? "create" : "delete");
                     break;
                 }
@@ -250,10 +284,11 @@ internal sealed class EtwFileMonitor : IDisposable
                     OpenPath? opened = null;
                     lock (sync)
                     {
-                        if (fileObject != 0 && byFileObject.TryGetValue(fileObject, out var byObject))
-                            opened = byObject;
-                        else if (fileKey != 0 && byFileKey.TryGetValue(fileKey, out var byName))
+                        if (fileKey != 0 && byFileKey.TryGetValue(fileKey, out var byName))
                             opened = byName;
+                        else if (fileObject != 0 && byFileObject.TryGetValue(fileObject, out var byObject) &&
+                                 byObject.Pid == data.ProcessID)
+                            opened = byObject;
                         if (opened is not null && fileKey != 0)
                             byFileKey[fileKey] = opened;
                     }
@@ -264,9 +299,12 @@ internal sealed class EtwFileMonitor : IDisposable
                 case 27: // RenamePath (new path)
                 case 26: // DeletePath
                 {
-                    var path = Dos(Text(data, "FilePath"));
+                    var raw = Text(data, "FilePath");
+                    if (!RawWatched(raw))
+                        break;
+                    var path = Dos(raw);
                     if (path.Length == 0 || !IsWatched(path))
-                        return;
+                        break;
                     var key = UInt64(data, "FileKey");
                     if (key != 0 && (int)data.ID == 27)
                         lock (sync) byFileKey[key] = new OpenPath(path, data.ProcessID, DateTime.UtcNow);
@@ -465,6 +503,43 @@ internal sealed class EtwFileMonitor : IDisposable
                 if (first is { Length: > 0 } && first.StartsWith("\\Device\\", StringComparison.OrdinalIgnoreCase))
                     deviceToDrive[first] = $"{letter}:";
             }
+            RebuildRawRootsLocked();
+        }
+    }
+
+    private void RebuildRawRootsLocked()
+    {
+        rawRoots.Clear();
+        foreach (var root in roots)
+        {
+            if (root.Length < 2 || !char.IsAsciiLetter(root[0]) || root[1] != ':')
+                continue;
+            var drive = root[..2];
+            foreach (var pair in deviceToDrive)
+            {
+                if (!pair.Value.Equals(drive, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                rawRoots.Add(root.Length == 2 ? pair.Key : pair.Key + root[2..]);
+                break;
+            }
+        }
+    }
+
+    private bool RawWatched(string raw)
+    {
+        if (raw.Length == 0)
+            return false;
+        var value = raw.StartsWith("\\??\\", StringComparison.Ordinal) ? raw[4..] : raw;
+        if (value.Length >= 2 && char.IsAsciiLetter(value[0]) && value[1] == ':')
+            return IsWatched(value);
+        lock (gate)
+        {
+            foreach (var prefix in rawRoots)
+                if (value.Length >= prefix.Length &&
+                    value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+                    (value.Length == prefix.Length || value[prefix.Length] == '\\'))
+                    return true;
+            return false;
         }
     }
 
@@ -477,17 +552,23 @@ internal sealed class EtwFileMonitor : IDisposable
             value = value[4..];
         if (value.Length >= 2 && char.IsAsciiLetter(value[0]) && value[1] == ':')
             return Normalize(value);
-        Dictionary<string, string> map;
         lock (gate)
-            map = new Dictionary<string, string>(deviceToDrive, StringComparer.OrdinalIgnoreCase);
-        foreach (var pair in map.OrderByDescending(pair => pair.Key.Length))
         {
-            if (value.Equals(pair.Key, StringComparison.OrdinalIgnoreCase))
-                return pair.Value;
-            if (value.StartsWith(pair.Key + "\\", StringComparison.OrdinalIgnoreCase))
-                return Normalize(pair.Value + value[pair.Key.Length..]);
+            string? bestKey = null;
+            var bestDrive = "";
+            foreach (var pair in deviceToDrive)
+            {
+                if (!value.Equals(pair.Key, StringComparison.OrdinalIgnoreCase) &&
+                    !value.StartsWith(pair.Key + "\\", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (bestKey is null || pair.Key.Length > bestKey.Length)
+                {
+                    bestKey = pair.Key;
+                    bestDrive = pair.Value;
+                }
+            }
+            return bestKey is null ? "" : Normalize(bestDrive + value[bestKey.Length..]);
         }
-        return "";
     }
 
     private static string Normalize(string path)
