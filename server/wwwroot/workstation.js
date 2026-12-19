@@ -1,6 +1,6 @@
 import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, icon,
   id, link, list, listDetails, metadata, mono, pill, table, title, val, accountDisplay, applicationLabel,
-  openScreenshotDialog, personLabel } from './ui.js';
+  openScreenshotDialog, openRecordingDialog, personLabel } from './ui.js';
 import { categoryName } from './pages.js';
 import { timelineHref } from './subject-search.js';
 import { openAddToCaseDialog } from './case-link.js';
@@ -31,18 +31,22 @@ const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 const todayKey = dayKey(new Date());
 
 const categoryLabels = {
-  keyboard: 'Ввод с клавиатуры', clipboard: 'Буфер обмена', screen: 'Снимки экрана', browser: 'Браузер', application: 'Приложения',
+  keyboard: 'Ввод с клавиатуры', clipboard: 'Буфер обмена', screen: 'Снимки экрана',
+  video: 'Видео рабочего стола', camera: 'Веб-камера', microphone: 'Микрофон',
+  browser: 'Браузер', application: 'Приложения',
   session: 'Сеансы', file: 'Файлы и передача', print: 'Печать', usb: 'USB-накопители', security: 'Безопасность',
   powershell: 'PowerShell', administration: 'Администрирование', diagnostic: 'Диагностика',
   'test-screenshot': 'Тестовый снимок', directory: 'Каталог', corporate: 'Корпоративный источник', ai: 'Контроль ИИ',
   network: 'Сеть', mail: 'Почта', messenger: 'Мессенджеры',
 };
-const categoryOrder = ['ai', 'network', 'mail', 'messenger', 'keyboard', 'clipboard', 'screen', 'browser', 'application', 'session',
+const categoryOrder = ['ai', 'network', 'mail', 'messenger', 'keyboard', 'clipboard', 'screen', 'video', 'camera', 'microphone',
+  'browser', 'application', 'session',
   'file', 'print', 'usb',
   'security', 'powershell', 'administration', 'diagnostic', 'test-screenshot', 'directory', 'corporate'];
 const categoryIcons = {
   network: 'browser', mail: 'document', messenger: 'operations',
-  keyboard: 'keyboard', clipboard: 'document', screen: 'image', browser: 'browser', application: 'monitor', session: 'history',
+  keyboard: 'keyboard', clipboard: 'document', screen: 'image', video: 'monitor', camera: 'image', microphone: 'history',
+  browser: 'browser', application: 'monitor', session: 'history',
   file: 'document', print: 'operations', usb: 'chip', security: 'lock', powershell: 'rules',
   administration: 'settings', diagnostic: 'diagnostics', ai: 'lock',
 };
@@ -61,7 +65,8 @@ const sourceLabels = {
   'windows-clipboard': 'Буфер обмена Windows', 'windows-file-ops': 'Файловые операции Windows',
   'windows-usb-device': 'Съёмные носители Windows', 'windows-usb-control': 'Управление USB и ВНИ',
   'print-spool': 'Спулер печати Windows',
-  'windows-screen': 'Снимки экрана Windows',
+  'windows-screen': 'Снимки экрана Windows', 'windows-video': 'Видео рабочего стола Windows',
+  'windows-camera': 'Веб-камера Windows', 'windows-microphone': 'Микрофон Windows',
   'windows-ai': 'Контроль ИИ Windows', 'windows-network': 'Сетевые соединения и DNS Windows',
   'windows-mail': 'Почта Windows', 'managed-browser': 'Управляемый браузер', etw: 'ETW-атрибуция инициатора',
 };
@@ -89,10 +94,14 @@ const statusLabels = {
   'waiting-for-policy': 'Ожидание политики', 'service-unavailable': 'Служба недоступна', stopped: 'Остановлена',
   'session-state-unavailable': 'Состояние сеанса недоступно', ready_text: 'Готов',
   'etw-unavailable': 'ETW-сессия недоступна',
+  recording: 'Идёт запись', 'recording-pending': 'Запись ожидает отправки',
+  'capture-unavailable': 'Запись экрана недоступна', 'camera-unavailable': 'Камера недоступна',
+  'microphone-unavailable': 'Микрофон недоступен', 'capture-write-failed': 'Ошибка сохранения записи',
 };
 const statusTone = (status) => {
   if (['ready', 'matching-events-observed', 'bookmark-recovered', 'no-matching-events', 'monitor', 'blocking', 'readonly'].includes(status)) return 'good';
-  if (['disabled', 'waiting-for-sample', 'capture-pending', 'outside-application-policy'].includes(status)) return 'neutral';
+  if (status === 'recording') return 'warn';
+  if (['disabled', 'waiting-for-sample', 'capture-pending', 'recording-pending', 'outside-application-policy'].includes(status)) return 'neutral';
   if (['access-denied', 'unavailable', 'source-unavailable', 'event-upload-failed', 'queue-full', 'not-registered', 'registration-rejected', 'service-unavailable'].includes(status)) return 'bad';
   return 'warn';
 };
@@ -152,8 +161,8 @@ function accountsFromCoverage(coverage) {
 
 function eventContextRows(event, limit = 7) {
   const context = event.context || {};
-  const hidden = new Set(['keyboardText', 'clipboardText', 'scriptText', 'screenshotId', 'sha256', 'shadowId',
-    'shadowTruncated', 'width', 'height', 'eventId', 'recordId',
+  const hidden = new Set(['keyboardText', 'clipboardText', 'scriptText', 'screenshotId', 'recordingId', 'sha256', 'shadowId',
+    'shadowTruncated', 'width', 'height', 'frames', 'eventId', 'recordId',
     'targetSid', 'groupSid', 'memberSid', 'runspaceId', 'scriptBlockId']);
   const labels = {
     application: 'Приложение', activityState: 'Активность', durationMs: 'Длительность', windowTitle: 'Заголовок окна',
@@ -173,6 +182,7 @@ function eventContextRows(event, limit = 7) {
     attachmentNames: 'Имена вложений', formAction: 'Адрес отправки формы', formMethod: 'Метод формы',
     formFieldCount: 'Полей формы', formFields: 'Типы полей формы', messageText: 'Текст сообщения',
     initiatorPid: 'PID инициатора', initiatorApplication: 'Приложение-инициатор', initiatorSource: 'Источник атрибуции',
+    format: 'Формат записи', target: 'Область записи',
   };
   return Object.entries(context).filter(([key, value]) => !hidden.has(key) && value !== '' && value !== null
     && value !== undefined).slice(0, limit).map(([key, value]) => {
@@ -181,6 +191,7 @@ function eventContextRows(event, limit = 7) {
     if (key === 'durationMs') return [label, durationText(value)];
     if (key === 'detector') return [label, detectorLabels[value] || val(value)];
     if (key === 'application' || key === 'processName') return [label, applicationLabel(value)];
+    if (key === 'target') return [label, value === 'window' ? 'Активное окно' : 'Рабочий стол'];
     return [label, val(value)];
   });
 }
@@ -260,6 +271,15 @@ function openEventDialog(item, device, canViewScreenshots, canInvestigate = fals
     } else {
       parts.push(h('p', { class: 'ws-empty-note ws-shot-locked' }, icon('lock', 18), 'Просмотр снимков экрана доступен роли владельца.'));
     }
+  }
+  if (context.recordingId) {
+    parts.push(h('div', { class: 'actions' },
+      button('Открыть запись', { symbol: 'monitor', onclick: () => openRecordingDialog({
+        recordingId: context.recordingId, title: item.actionLabel || item.action,
+        deviceName: item.eventHostname || device.hostname || '', userName: eventPerson(item),
+        occurredAt: item.occurredAt, fileName: context.fileName || '', format: context.format || '',
+        mediaType: context.mediaType || '', category: item.category,
+      }) })));
   }
   if (context.shadowId) {
     parts.push(h('div', { class: 'actions' },
@@ -344,6 +364,22 @@ function eventCard(item, device, canViewScreenshots) {
       commonHead('Снимок экрана', 'image'),
       viewer,
       h('div', { class: 'ws-shot-meta' }, h('span', {}, dimensions), (item.account || item.accountName) ? h('span', {}, eventPerson(item)) : null));
+  }
+
+  if ((kind === 'video' || kind === 'camera' || kind === 'microphone') && context.recordingId) {
+    const meta = [context.format === 'wav' ? 'WAV' : 'DLPmedia', context.durationMs && durationText(context.durationMs),
+      context.width && context.height && `${number(context.width)}×${number(context.height)}`,
+      context.frames && `кадров: ${number(context.frames)}`].filter(Boolean).join(' · ');
+    return h('article', { class: 'ws-card ws-card-media', 'data-category': kind },
+      commonHead(item.actionLabel || labelForCategory(kind), categoryIcons[kind] || 'monitor'),
+      h('p', { class: 'ws-line' }, meta),
+      h('div', { class: 'actions' }, button('Воспроизвести запись', { symbol: 'monitor', onclick: () => openRecordingDialog({
+        recordingId: context.recordingId, title: item.actionLabel || item.action,
+        deviceName: device.hostname || '', userName: eventPerson(item), occurredAt: item.occurredAt,
+        fileName: context.fileName || '', format: context.format || '', mediaType: context.mediaType || '',
+        category: kind,
+      }) })),
+      cardMeta(item));
   }
 
   if (kind === 'browser' && item.action === 'page-opened' && context.pageUrl) {
@@ -515,6 +551,100 @@ export async function openScreenshotsDialog({ device, canViewScreenshots = false
     if (allCheckbox) allCheckbox.checked = false;
   }
 
+  await load(1);
+}
+
+export async function openRecordingsDialog({ device, canPlay = false }) {
+  const dialog = h('dialog', { class: 'dialog ws-modal ws-shots-dialog', 'aria-labelledby': 'ws-recordings-title' });
+  const feedback = h('div', { role: 'status', class: 'stack' });
+  const content = h('div', { class: 'stack' });
+  const close = button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() });
+  let page = 1;
+  let data = null;
+  const selected = new Set();
+  dialog.append(h('div', { class: 'ws-dialog-shell' },
+    h('header', { class: 'ws-dialog-head' }, h('div', {},
+      h('h2', { id: 'ws-recordings-title' }, 'Видео, камера и микрофон'),
+      h('p', { class: 'ws-dialog-sub' }, `${device.hostname} · записи и очистка`)), close),
+    h('div', { class: 'ws-dialog-body stack' },
+      h('p', { class: 'ws-dialog-lead' }, 'Записи привязаны к пользователю, сеансу и приложению. Связанные с расследованиями и открытыми инцидентами записи не удаляются.'),
+      feedback, content)));
+  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+
+  async function load(targetPage = page, notice = null) {
+    page = targetPage;
+    selected.clear();
+    if (!data) content.replaceChildren(h('div', { class: 'loading', role: 'status' }, 'Загрузка записей…'));
+    try {
+      data = await api(`/fleet/devices/${id(device.id)}/recordings?${new URLSearchParams({ page: String(page), size: '50' })}`);
+      if (data.items?.length === 0 && data.page > 1 && data.total > 0) return load(data.page - 1, notice);
+    } catch (error) {
+      feedback.replaceChildren();
+      content.replaceChildren(errorMessage(error), button('Повторить', { tone: 'quiet', onclick: () => void load() }));
+      return;
+    }
+    render();
+    if (notice) feedback.replaceChildren(notice);
+  }
+
+  async function runDelete(body, question) {
+    if (!await confirmAction(question, 'Будут удалены только записи, не связанные с расследованиями и открытыми инцидентами.', 'Удалить')) return;
+    feedback.replaceChildren(h('p', { class: 'subtle' }, 'Удаляем записи…'));
+    try {
+      const result = await api(`/fleet/devices/${id(device.id)}/recordings/delete`, { method: 'POST', body });
+      const kept = result.kept ? ` Сохранено связанных записей: ${number(result.kept)}.` : '';
+      await load(1, h('p', { class: 'notice success', role: 'status' },
+        `Удалено записей: ${number(result.deleted)} · ${bytesText(result.bytes)}.${kept}`));
+    } catch (error) { feedback.replaceChildren(errorMessage(error)); }
+  }
+
+  function render() {
+    const selectable = list(data.items).filter(item => !item.inCase);
+    const selectAll = h('input', { type: 'checkbox', 'aria-label': 'Выбрать доступные для удаления записи на странице',
+      disabled: !selectable.length, onchange: event => {
+        selected.clear();
+        if (event.currentTarget.checked) for (const item of selectable) selected.add(item.id);
+        for (const input of content.querySelectorAll('input[data-recording]')) input.checked = event.currentTarget.checked;
+        deleteSelected.disabled = selected.size === 0;
+      } });
+    const deleteSelected = button('Удалить выбранные', { tone: 'danger-text', disabled: true, onclick: () => {
+      if (selected.size) void runDelete({ ids: [...selected] }, `Удалить выбранные записи? Записей: ${number(selected.size)}.`);
+    } });
+    const deleteAll = button('Удалить все записи', { tone: 'danger-text', disabled: !data.total, onclick: () => {
+      void runDelete({ all: true }, `Удалить все записи компьютера ${device.hostname}? Всего: ${number(data.total)} · ${bytesText(data.totalBytes)}.`);
+    } });
+    const rows = list(data.items).map(item => {
+      const checkbox = h('input', { type: 'checkbox', 'data-recording': item.id, disabled: item.inCase,
+        'aria-label': `Выбрать запись от ${date(item.occurredAt)}`, onchange: event => {
+          if (event.currentTarget.checked) selected.add(item.id);
+          else selected.delete(item.id);
+          deleteSelected.disabled = selected.size === 0;
+        } });
+      const play = canPlay ? button('Воспроизвести', { tone: 'quiet', symbol: 'monitor', onclick: () => openRecordingDialog({
+        recordingId: item.id, title: categoryLabels[item.category] || item.category,
+        deviceName: device.hostname || '', userName: item.accountName || item.account || '',
+        occurredAt: item.occurredAt, fileName: item.fileName || '', format: item.format || '',
+        mediaType: item.mediaType || '', category: item.category,
+      }) }) : '—';
+      const kind = { video: 'Видео экрана', camera: 'Камера', microphone: 'Микрофон' }[item.category] || item.category;
+      return [checkbox, date(item.occurredAt), kind, durationText(item.durationMs),
+        item.width && item.height ? `${number(item.width)}×${number(item.height)}` : (item.frames ? `кадров: ${number(item.frames)}` : '—'),
+        bytesText(item.size), item.accountName || item.account || '—', item.inCase ? pill('Связана', 'info') : pill('Можно удалить', 'neutral'), play];
+    });
+    const pageCount = Math.max(1, Math.ceil(data.total / data.size));
+    const pager = h('div', { class: 'fleet-pages' },
+      button('Назад', { symbol: 'back', disabled: data.page <= 1, onclick: () => void load(data.page - 1) }),
+      h('span', {}, `Страница ${number(data.page)} из ${number(pageCount)}`),
+      button('Далее', { symbol: 'arrow', disabled: data.page >= pageCount, onclick: () => void load(data.page + 1) }));
+    content.replaceChildren(
+      h('p', { class: 'ws-dialog-lead' }, `Записей: ${number(data.total)} · ${bytesText(data.totalBytes)} · в расследованиях: ${number(data.inCases)} · срок хранения: ${number(data.retentionDays)} дн.`),
+      h('div', { class: 'actions' }, deleteSelected, deleteAll),
+      table('Записи компьютера', [selectAll, 'Создана', 'Канал', 'Длительность', 'Кадр', 'Размер', 'Пользователь', 'Доступность', 'Просмотр'],
+        rows, 'Записей видео, камеры и микрофона у этого компьютера нет.', { sortable: false }),
+      pageCount > 1 && pager);
+  }
   await load(1);
 }
 
@@ -1244,6 +1374,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
     button('Группа', { symbol: 'settings', tone: 'quiet', onclick: () => groupDialog() }),
     link('Хронология', timelineHref({ subjectDeviceId: device.id }), { tone: 'quiet', symbol: 'history' }),
     canManage && button('Снимки и очистка', { tone: 'quiet', symbol: 'image', onclick: () => void openScreenshotsDialog({ device, canViewScreenshots }) }),
+    canManage && button('Видео и звук', { tone: 'quiet', symbol: 'monitor', onclick: () => void openRecordingsDialog({ device, canPlay: canInvestigate }) }),
     canManage && button('Удалить компьютер', { tone: 'danger-text', onclick: async () => {
       if (await deleteDevice(device, feedback)) location.hash = '#devices';
     } }),
@@ -1255,6 +1386,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
     ['Политика', `v${device.policyVersion ?? 0}`, device.group ? 'Группа: ' + device.group : 'Общая политика'],
     ['Очередь', number(device.queueDepth || 0), 'Событий к отправке'],
     ['Снимки экрана', number(device.screenshotCount || 0), `${bytesText(device.screenshotBytes)}${device.caseScreenshotCount ? ` · в делах: ${number(device.caseScreenshotCount)}` : ''}`],
+    ['Видео, камера и звук', number(device.recordingCount || 0), `${bytesText(device.recordingBytes)}${device.caseRecordingCount ? ` · в делах: ${number(device.caseRecordingCount)}` : ''}`],
     ['Зарегистрирован', date(device.registeredAt), device.revoked ? 'Регистрация отозвана' : 'Действующая регистрация'],
   ];
   const hero = h('section', { class: 'ws-hero', 'aria-labelledby': 'ws-hostname' },

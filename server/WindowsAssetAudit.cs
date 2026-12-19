@@ -139,6 +139,9 @@ internal static class WindowsAssetAudit
     internal static bool Validate(string? kind, string category, string source, string action, string result,
         string account, string session, JsonElement policy, HashSet<string?> apps, Dictionary<string, string> fields)
     {
+        if (category is "video" or "camera" or "microphone" ||
+            source is "windows-video" or "windows-camera" or "windows-microphone")
+            return Recordings.ValidateEvent(kind, category, source, action, result, account, session, policy, fields);
         if (source == UsbControlSource)
             return true;
         if (source == FileOpsSource)

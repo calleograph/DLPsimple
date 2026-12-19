@@ -141,6 +141,7 @@ export async function devices(main, options) {
       disclosure('Сведения', [listDetails([['Идентификатор', mono(item.id)], ['Зарегистрировано', date(item.registeredAt)],
         ['Событий', number(item.eventCount ?? 0)],
         ['Снимки экрана', `${number(item.screenshotCount ?? 0)} · ${(Number(item.screenshotBytes || 0) / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ${item.caseScreenshotCount ? ` · в делах: ${number(item.caseScreenshotCount)}` : ''}`],
+        ['Видео, камера и звук', `${number(item.recordingCount ?? 0)} · ${(Number(item.recordingBytes || 0) / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ${item.caseRecordingCount ? ` · в делах: ${number(item.caseRecordingCount)}` : ''}`],
         ['Источник', item.sourceStatus && metadata(item.sourceStatus)], ['Ошибка', item.error]]),
       !item.revoked && hardwareDetails(item.id),
       !item.revoked && deviceGroupForm(item, refresh), !item.revoked && item.group && deploymentKey(item), revoke,

@@ -215,6 +215,77 @@ Require(mail.Direction == "incoming" && mail.Protocol == "imap" && mail.Sender =
 var sent = MailMbox.Parse("From sender@example.test Mon Jan 1 00:00:00 2026\nFrom: sender@example.test\nTo: boss@example.test\nSubject: Draft\nContent-Type: text/html\n\n<html><body>Draft <b>body</b></body></html>", "C:\\Temp\\Thunderbird\\Profiles\\test\\Mail\\Local Folders\\Drafts");
 Require(sent.Direction == "draft" && sent.Protocol == "local-store" && sent.Body.Contains("Draft body") &&
         sent.AttachmentCount == 0, "draft mail strips HTML tags and uses local-store protocol");
+var mediaPolicy = new ClientPolicy(10, true, ["video", "camera", "microphone"], ["*"], null, null);
+Require(mediaPolicy.VideoDurationSeconds == 10 && mediaPolicy.VideoIntervalSeconds == 300 &&
+        mediaPolicy.VideoFrameIntervalMs == 500 && mediaPolicy.VideoJpegQuality == 55 &&
+        mediaPolicy.VideoMaxSide == 1280 && mediaPolicy.VideoMaxBytes == 4194304 &&
+        mediaPolicy.VideoTarget == "screen" && mediaPolicy.CameraDurationSeconds == 10 &&
+        mediaPolicy.CameraMaxBytes == 4194304 && mediaPolicy.MicrophoneSampleRate == 16000 &&
+        mediaPolicy.MicrophoneMaxBytes == 8388608,
+    "recording policy defaults are safe");
+var mediaJson = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":11,"enabled":true,"categories":["video","camera","microphone"],"applications":["*"],"contact":null,"description":null,"videoDurationSeconds":5,"videoIntervalSeconds":120,"videoFrameIntervalMs":250,"videoJpegQuality":60,"videoMaxSide":1024,"videoMaxBytes":2097152,"videoTarget":"window","cameraDurationSeconds":4,"cameraIntervalSeconds":60,"cameraFrameIntervalMs":333,"cameraJpegQuality":50,"cameraMaxSide":960,"cameraMaxBytes":1048576,"microphoneDurationSeconds":7,"microphoneIntervalSeconds":90,"microphoneSampleRate":22050,"microphoneMaxBytes":4194304}""", options);
+Require(mediaJson is { VideoDurationSeconds: 5, VideoIntervalSeconds: 120, VideoFrameIntervalMs: 250,
+        VideoJpegQuality: 60, VideoMaxSide: 1024, VideoMaxBytes: 2097152, VideoTarget: "window",
+        CameraDurationSeconds: 4, CameraIntervalSeconds: 60, CameraFrameIntervalMs: 333,
+        CameraJpegQuality: 50, CameraMaxSide: 960, CameraMaxBytes: 1048576,
+        MicrophoneDurationSeconds: 7, MicrophoneIntervalSeconds: 90, MicrophoneSampleRate: 22050,
+        MicrophoneMaxBytes: 4194304 },
+    "server recording policy fields deserialize");
+var oldMediaPolicy = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":1,"enabled":true,"categories":["video"],"applications":["*"],"contact":null,"description":null}""", options);
+Require(oldMediaPolicy is { VideoDurationSeconds: 10, VideoTarget: "screen", CameraMaxBytes: 4194304,
+        MicrophoneSampleRate: 16000 }, "older server policy uses safe recording defaults");
+var frame1 = new byte[] { 0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9 };
+var frame2 = new byte[] { 0xFF, 0xD8, 4, 5, 6, 0xFF, 0xD9 };
+var videoPackage = MediaContainer.BuildVideo(640, 480, 1000,
+    [new MediaFrame(0, frame1), new MediaFrame(500, frame2)]);
+Require(videoPackage.Length > 8 + 16 && videoPackage[0] == 'D' && videoPackage[1] == 'L' &&
+        videoPackage[2] == 'P' && videoPackage[3] == '1' && videoPackage[4] == 1 && videoPackage[5] == 1,
+    "video recording package starts with DLP1 container header");
+var headerBytes = videoPackage[6] | videoPackage[7] << 8;
+var headerJson = System.Text.Encoding.UTF8.GetString(videoPackage, 8, headerBytes);
+Require(headerJson.Contains("\"width\":640") && headerJson.Contains("\"height\":480") &&
+        headerJson.Contains("\"frameCount\":2") &&
+        videoPackage.Length == 8 + headerBytes + 8 + frame1.Length + 8 + frame2.Length &&
+        videoPackage[8 + headerBytes + 8 + frame1.Length] == 0xF4 &&
+        videoPackage[8 + headerBytes + 8 + frame1.Length + 1] == 0x01 &&
+        videoPackage[8 + headerBytes + 8 + frame1.Length + 8] == 0xFF,
+    "video package header and frames align");
+var rejectedVideo = false;
+try { _ = MediaContainer.BuildVideo(0, 480, 1000, [new MediaFrame(0, frame1)]); }
+catch (ArgumentException) { rejectedVideo = true; }
+Require(rejectedVideo, "invalid video recording dimensions are rejected");
+var wav = MediaContainer.BuildWav(MediaContainer.TonePcm(250, 16000), 16000);
+Require(wav.Length == 44 + 8000 * 2 / 2 && wav[0] == 'R' && wav[1] == 'I' && wav[2] == 'F' && wav[3] == 'F' &&
+        wav[8] == 'W' && wav[9] == 'A' && wav[10] == 'V' && wav[11] == 'E' && (wav[64] != 0 || wav[65] != 0),
+    "microphone WAV package contains RIFF header and PCM samples");
+var rejectedWav = false;
+try { _ = MediaContainer.BuildWav([1], 16000); }
+catch (ArgumentException) { rejectedWav = true; }
+Require(rejectedWav, "malformed PCM length is rejected");
+if (OperatingSystem.IsWindows())
+{
+#pragma warning disable CA1416
+var mediaStorageRoot = Path.Combine(Path.GetTempPath(), $"dlp-media-storage-{Guid.NewGuid():N}");
+try
+{
+    var recorderStorage = new Storage(mediaStorageRoot);
+    var recording = new MediaRecording(Guid.NewGuid(), Guid.NewGuid(), "video", "video-test.dlpmedia",
+        MediaContainer.VideoMediaType, MediaContainer.VideoFormat, 1000, 640, 480, 2, videoPackage, timestamp);
+    Require(recorderStorage.Add(recording) && recorderStorage.RecordingCount == 1, "recording enters offline queue");
+    var recordings = recorderStorage.PeekRecordings(10);
+    Require(recordings.Count == 1 && recordings[0].Recording.Category == "video" &&
+            recordings[0].Recording.Data.SequenceEqual(videoPackage) &&
+            recordings[0].Recording.DurationMs == 1000 && recordings[0].Recording.Frames == 2,
+        "recording queue round-trips encrypted artifact metadata");
+    recorderStorage.AcknowledgeRecordings(recordings);
+    Require(recorderStorage.RecordingCount == 0, "acknowledged recording is removed from queue");
+}
+finally { if (Directory.Exists(mediaStorageRoot)) Directory.Delete(mediaStorageRoot, recursive: true); }
+#pragma warning restore CA1416
+}
+
 var screenDefaults = new ClientPolicy(1, true, ["screen"], [], null, null);
 Require(screenDefaults.ScreenIntervalSeconds == 300 && screenDefaults.ScreenEventDelaySeconds == 60 &&
         screenDefaults.ScreenJpegQuality == 55 && screenDefaults.ScreenMaxSide == 1280,

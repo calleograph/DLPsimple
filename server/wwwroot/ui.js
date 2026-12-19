@@ -386,3 +386,106 @@ export function openScreenshotDialog({ src, deviceName = '', userName = '', occu
   document.body.append(dialog);
   dialog.showModal();
 }
+
+function parseDlpMedia(buffer) {
+  const view = new DataView(buffer);
+  if (view.byteLength < 8 || view.getUint32(0, true) !== 0x31504C44) return null;
+  const version = view.getUint8(4);
+  const headerLength = view.getUint16(6, true);
+  if (version !== 1 || headerLength <= 0 || 8 + headerLength > view.byteLength) return null;
+  let header;
+  try { header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 8, headerLength))); }
+  catch { return null; }
+  if (!header || !Number.isFinite(header.width) || !Number.isFinite(header.height)) return null;
+  const frames = [];
+  let offset = 8 + headerLength;
+  while (offset + 8 <= view.byteLength) {
+    const timestampMs = view.getUint32(offset, true);
+    const length = view.getUint32(offset + 4, true);
+    offset += 8;
+    if (length <= 0 || offset + length > view.byteLength) break;
+    const url = URL.createObjectURL(new Blob([new Uint8Array(buffer, offset, length)], { type: 'image/jpeg' }));
+    frames.push({ timestampMs, url });
+    offset += length;
+  }
+  return { width: header.width, height: header.height, durationMs: header.durationMs || 0, frames };
+}
+
+export async function openRecordingDialog({ recordingId, title = 'Запись', deviceName = '', userName = '', occurredAt, fileName = '', format = '', mediaType = '', category = '' }) {
+  const dialog = h('dialog', { class: 'dialog ws-modal ws-lightbox ws-recording-dialog', 'aria-label': title });
+  const body = h('div', { class: 'ws-lightbox-body stack' });
+  const status = h('div', { class: 'ws-lightbox-status', role: 'status' }, h('p', { class: 'loading' }, 'Загрузка записи…'));
+  const subtitle = [deviceName, userName, occurredAt ? date(occurredAt) : null].filter(Boolean).join(' · ');
+  const close = button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() });
+  dialog.append(h('div', { class: 'ws-dialog-shell' },
+    h('header', { class: 'ws-dialog-head' }, h('div', {}, h('h2', {}, title), h('p', { class: 'ws-dialog-sub' }, subtitle)), close),
+    body));
+  const cleanup = [];
+  dialog.addEventListener('close', () => {
+    for (const action of cleanup.splice(0)) {
+      try { action(); } catch { /* ignore */ }
+    }
+    dialog.remove();
+  }, { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+  close.focus();
+  try {
+    const blob = await api(`/recordings/${id(recordingId)}`, { binary: true });
+    const url = URL.createObjectURL(blob);
+    cleanup.push(() => URL.revokeObjectURL(url));
+    const actions = h('div', { class: 'actions' },
+      h('a', { href: url, download: fileName || `recording-${recordingId}`, class: 'button quiet' }, icon('document', 17), 'Скачать файл'));
+    status.replaceChildren();
+    if (format === 'wav' || mediaType.startsWith('audio/')) {
+      const audio = h('audio', { controls: true, preload: 'metadata', src: url, class: 'ws-recording-audio' });
+      body.replaceChildren(audio, actions);
+      return;
+    }
+    const parsed = parseDlpMedia(await blob.arrayBuffer());
+    if (!parsed || parsed.frames.length === 0) throw new Error('Формат видеозаписи не распознан.');
+    cleanup.push(() => parsed.frames.forEach(frame => URL.revokeObjectURL(frame.url)));
+    const canvas = h('canvas', { class: 'ws-recording-canvas', width: parsed.width, height: parsed.height,
+      'aria-label': title });
+    const context = canvas.getContext('2d');
+    const slider = h('input', { type: 'range', min: '0', max: String(parsed.frames.length - 1), value: '0',
+      'aria-label': 'Кадр записи' });
+    const play = button('Воспроизвести', { symbol: 'history' });
+    const clock = h('span', { class: 'ws-recording-time' });
+    const image = new Image();
+    let current = 0;
+    let timer = null;
+    const draw = index => {
+      current = Math.max(0, Math.min(parsed.frames.length - 1, index));
+      const frame = parsed.frames[current];
+      image.onload = () => context.drawImage(image, 0, 0, canvas.width, canvas.height);
+      image.src = frame.url;
+      slider.value = String(current);
+      clock.textContent = `${(frame.timestampMs / 1000).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} с · кадр ${current + 1} из ${parsed.frames.length}`;
+    };
+    const stop = () => { if (timer) clearTimeout(timer); timer = null; play.replaceChildren(icon('history', 17), 'Воспроизвести'); };
+    const step = () => {
+      if (current >= parsed.frames.length - 1) { stop(); return; }
+      const delay = Math.max(20, parsed.frames[current + 1].timestampMs - parsed.frames[current].timestampMs);
+      timer = setTimeout(() => { current++; draw(current); step(); }, delay);
+    };
+    play.addEventListener('click', () => {
+      if (timer) { stop(); return; }
+      if (current >= parsed.frames.length - 1) current = 0;
+      draw(current);
+      play.replaceChildren(icon('history', 17), 'Пауза');
+      step();
+    });
+    slider.addEventListener('input', () => { stop(); draw(Number(slider.value)); });
+    const duration = parsed.durationMs ? `${(parsed.durationMs / 1000).toLocaleString('ru-RU', { maximumFractionDigits: 1 })} с` : '';
+    body.replaceChildren(
+      h('div', { class: 'ws-recording-stage' }, canvas),
+      h('div', { class: 'ws-recording-controls' }, play, slider, clock),
+      h('p', { class: 'ws-muted' }, [`${parsed.width}×${parsed.height}`, `${parsed.frames.length} кадр.`, duration,
+        format === 'dlpmedia' ? 'MJPEG-контейнер DLPsimple' : format].filter(Boolean).join(' · ')),
+      actions);
+    draw(0);
+  } catch (error) {
+    status.replaceChildren(h('p', { class: 'notice error' }, error?.message || 'Не удалось загрузить запись.'));
+  }
+}

@@ -540,8 +540,9 @@ internal static class SavedReports
         "browser" => "Браузер", "directory" => "Каталог", "corporate" => "Корпоративные источники",
         "security" => "Безопасность", "test-screenshot" => "Тестовый снимок", "file" => "Файлы и передача",
         "print" => "Печать", "usb" => "USB-накопители", "keyboard" => "Ввод с клавиатуры",
-        "clipboard" => "Буфер обмена", "screen" => "Снимки экрана", "ai" => "Контроль ИИ",
-        "network" => "Сеть", "mail" => "Почта", "messenger" => "Мессенджеры",
+        "clipboard" => "Буфер обмена", "screen" => "Снимки экрана",
+        "video" => "Видео рабочего стола", "camera" => "Веб-камера", "microphone" => "Микрофон",
+        "ai" => "Контроль ИИ", "network" => "Сеть", "mail" => "Почта", "messenger" => "Мессенджеры",
         _ => value
     };
 

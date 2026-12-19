@@ -20,6 +20,23 @@ internal static class Administration
                            'screenIntervalSeconds',screen_interval_seconds,
                            'screenEventDelaySeconds',screen_event_delay_seconds,
                            'screenJpegQuality',screen_jpeg_quality,'screenMaxSide',screen_max_side,
+                           'videoDurationSeconds',video_duration_seconds,
+                           'videoIntervalSeconds',video_interval_seconds,
+                           'videoFrameIntervalMs',video_frame_interval_ms,
+                           'videoJpegQuality',video_jpeg_quality,
+                           'videoMaxSide',video_max_side,
+                           'videoMaxBytes',video_max_bytes,
+                           'videoTarget',video_target,
+                           'cameraDurationSeconds',camera_duration_seconds,
+                           'cameraIntervalSeconds',camera_interval_seconds,
+                           'cameraFrameIntervalMs',camera_frame_interval_ms,
+                           'cameraJpegQuality',camera_jpeg_quality,
+                           'cameraMaxSide',camera_max_side,
+                           'cameraMaxBytes',camera_max_bytes,
+                           'microphoneDurationSeconds',microphone_duration_seconds,
+                           'microphoneIntervalSeconds',microphone_interval_seconds,
+                           'microphoneSampleRate',microphone_sample_rate,
+                           'microphoneMaxBytes',microphone_max_bytes,
                            'keyboardApplications',keyboard_applications,
                            'keyboardExcludedApplications',keyboard_excluded_applications,
                            'fileShadowCopyEnabled',file_shadow_copy_enabled,
@@ -211,8 +228,8 @@ internal static class Administration
     internal static Task<JsonElement> GetSettings(NpgsqlConnection db) => Store.Json(db, """
         SELECT jsonb_build_object('organization',organization,'timezone',timezone,
                                   'retentionDays',retention_days,'screenshotRetentionDays',screenshot_retention_days,
-                                  'aiRetentionDays',ai_retention_days,'publicOrigin',public_origin,
-                                  'apiEnabled',api_enabled)::text
+                                  'aiRetentionDays',ai_retention_days,'recordingRetentionDays',recording_retention_days,
+                                  'publicOrigin',public_origin,'apiEnabled',api_enabled)::text
         FROM settings WHERE singleton
         """);
 
@@ -232,12 +249,17 @@ internal static class Administration
         var aiRetention = input.AiRetentionDays ?? input.RetentionDays;
         if (aiRetention is < 1 or > 3650)
             throw new RequestError("Срок хранения данных контроля ИИ должен быть от 1 до 3650 дней.");
+        var recordingRetention = input.RecordingRetentionDays ?? 7;
+        if (recordingRetention is < 1 or > 3650)
+            throw new RequestError("Срок хранения видеозаписей, камеры и микрофона должен быть от 1 до 3650 дней.");
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         await Store.Execute(db, """
             UPDATE settings SET organization=$1,timezone=$2,retention_days=$3,public_origin=$4,
-                screenshot_retention_days=$5,ai_retention_days=$6,api_enabled=COALESCE($7,api_enabled) WHERE singleton
-            """, organization, timezone, input.RetentionDays, origin, screenshotRetention, aiRetention, input.ApiEnabled);
+                screenshot_retention_days=$5,ai_retention_days=$6,api_enabled=COALESCE($7,api_enabled),
+                recording_retention_days=$8 WHERE singleton
+            """, organization, timezone, input.RetentionDays, origin, screenshotRetention, aiRetention, input.ApiEnabled,
+            recordingRetention);
         await Store.Audit(db, Accounts.Actor(http), "update_settings", "settings");
         await tx.CommitAsync();
         return Results.Ok(await GetSettings(db));
@@ -454,6 +476,7 @@ internal static class Administration
         var networkMaxEventsPerMinute = input.NetworkMaxEventsPerMinute ?? 300;
         if (networkMaxEventsPerMinute is < 30 or > 600)
             throw new RequestError("Лимит событий сети в минуту должен быть от 30 до 600.");
+        var recorder = ValidateRecorderPolicy(input);
         return new PolicyInput(input.Enabled, categories, apps,
             Store.Require(input.Contact, "Связь с администратором", 240, 0),
             Store.Require(input.Description, "Описание", 360), group, contentFields, windowTitles,
@@ -461,7 +484,51 @@ internal static class Administration
             screenInterval, screenEventDelay, screenQuality, screenMaxSide, aiControl,
             keyboardApplications, keyboardExcluded, fileShadow, printShadow, shadowMax,
             usbEnabled, usbMode, usbAllowedDevices, usbAllowedClasses, usbExceptedUsers,
-            networkExcludedApplications, networkExcludedDomains, networkMaxEventsPerMinute, webCommunicationHosts);
+            networkExcludedApplications, networkExcludedDomains, networkMaxEventsPerMinute, webCommunicationHosts,
+            recorder.VideoDurationSeconds, recorder.VideoIntervalSeconds, recorder.VideoFrameIntervalMs,
+            recorder.VideoJpegQuality, recorder.VideoMaxSide, recorder.VideoMaxBytes, recorder.VideoTarget,
+            recorder.CameraDurationSeconds, recorder.CameraIntervalSeconds, recorder.CameraFrameIntervalMs,
+            recorder.CameraJpegQuality, recorder.CameraMaxSide, recorder.CameraMaxBytes,
+            recorder.MicrophoneDurationSeconds, recorder.MicrophoneIntervalSeconds,
+            recorder.MicrophoneSampleRate, recorder.MicrophoneMaxBytes);
+    }
+
+    private static PolicyInput ValidateRecorderPolicy(PolicyInput input)
+    {
+        int Range(int? value, int fallback, int min, int max, string label)
+        {
+            var resolved = value ?? fallback;
+            return resolved >= min && resolved <= max ? resolved
+                : throw new RequestError($"Параметр «{label}» должен быть от {min} до {max}.");
+        }
+        var videoDuration = Range(input.VideoDurationSeconds, 10, 3, 60, "Длительность записи экрана, сек");
+        var videoInterval = Range(input.VideoIntervalSeconds, 300, 30, 3600, "Интервал записи экрана, сек");
+        var videoFrame = Range(input.VideoFrameIntervalMs, 500, 200, 5000, "Частота кадров записи экрана, мс");
+        var videoQuality = Range(input.VideoJpegQuality, 55, 40, 85, "Качество JPEG записи экрана");
+        var videoSide = Range(input.VideoMaxSide, 1280, 800, 2560, "Длинная сторона записи экрана");
+        var videoBytes = Range(input.VideoMaxBytes, 4194304, 65536, 8388608, "Размер записи экрана, байт");
+        var videoTarget = Store.EnumValue(input.VideoTarget ?? "screen", "Режим записи экрана", "screen", "window");
+        var cameraDuration = Range(input.CameraDurationSeconds, 10, 3, 60, "Длительность записи камеры, сек");
+        var cameraInterval = Range(input.CameraIntervalSeconds, 300, 30, 3600, "Интервал записи камеры, сек");
+        var cameraFrame = Range(input.CameraFrameIntervalMs, 500, 200, 5000, "Частота кадров камеры, мс");
+        var cameraQuality = Range(input.CameraJpegQuality, 55, 40, 85, "Качество JPEG камеры");
+        var cameraSide = Range(input.CameraMaxSide, 1280, 800, 2560, "Длинная сторона кадра камеры");
+        var cameraBytes = Range(input.CameraMaxBytes, 4194304, 65536, 8388608, "Размер записи камеры, байт");
+        var microphoneDuration = Range(input.MicrophoneDurationSeconds, 10, 3, 60, "Длительность записи микрофона, сек");
+        var microphoneInterval = Range(input.MicrophoneIntervalSeconds, 300, 30, 3600, "Интервал записи микрофона, сек");
+        var microphoneRate = Range(input.MicrophoneSampleRate, 16000, 8000, 48000, "Частота дискретизации микрофона, Гц");
+        var microphoneBytes = Range(input.MicrophoneMaxBytes, 8388608, 65536, 8388608, "Размер записи микрофона, байт");
+        return input with
+        {
+            VideoDurationSeconds = videoDuration, VideoIntervalSeconds = videoInterval,
+            VideoFrameIntervalMs = videoFrame, VideoJpegQuality = videoQuality, VideoMaxSide = videoSide,
+            VideoMaxBytes = videoBytes, VideoTarget = videoTarget,
+            CameraDurationSeconds = cameraDuration, CameraIntervalSeconds = cameraInterval,
+            CameraFrameIntervalMs = cameraFrame, CameraJpegQuality = cameraQuality, CameraMaxSide = cameraSide,
+            CameraMaxBytes = cameraBytes, MicrophoneDurationSeconds = microphoneDuration,
+            MicrophoneIntervalSeconds = microphoneInterval, MicrophoneSampleRate = microphoneRate,
+            MicrophoneMaxBytes = microphoneBytes
+        };
     }
 
     private static string[] NormalizeNetworkApplications(string[]? input)
@@ -574,9 +641,14 @@ internal static class Administration
                 screen_jpeg_quality,screen_max_side,ai_control,keyboard_applications,keyboard_excluded_applications,
                 file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
                 usb_control_enabled,usb_control_mode,usb_allowed_devices,usb_allowed_classes,usb_excepted_users,
-                network_excluded_applications,network_excluded_domains,network_max_events_per_minute,web_communication_hosts)
+                network_excluded_applications,network_excluded_domains,network_max_events_per_minute,web_communication_hosts,
+                video_duration_seconds,video_interval_seconds,video_frame_interval_ms,video_jpeg_quality,
+                video_max_side,video_max_bytes,video_target,camera_duration_seconds,camera_interval_seconds,
+                camera_frame_interval_ms,camera_jpeg_quality,camera_max_side,camera_max_bytes,
+                microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21,
-                $22,$23,$24,$25,$26,$27,$28,$29,$30) RETURNING version
+                $22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47)
+            RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
             input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers,
             input.ScreenIntervalSeconds ?? 300, input.ScreenEventDelaySeconds ?? 60,
@@ -586,7 +658,14 @@ internal static class Administration
             input.UsbControlEnabled ?? false, input.UsbControlMode ?? "monitor",
             input.UsbAllowedDevices ?? [], input.UsbAllowedClasses ?? [], input.UsbExceptedUsers ?? [],
             input.NetworkExcludedApplications ?? [], input.NetworkExcludedDomains ?? [],
-            input.NetworkMaxEventsPerMinute ?? 300, input.WebCommunicationHosts ?? []);
+            input.NetworkMaxEventsPerMinute ?? 300, input.WebCommunicationHosts ?? [],
+            input.VideoDurationSeconds ?? 10, input.VideoIntervalSeconds ?? 300, input.VideoFrameIntervalMs ?? 500,
+            input.VideoJpegQuality ?? 55, input.VideoMaxSide ?? 1280, input.VideoMaxBytes ?? 4194304,
+            input.VideoTarget ?? "screen", input.CameraDurationSeconds ?? 10, input.CameraIntervalSeconds ?? 300,
+            input.CameraFrameIntervalMs ?? 500, input.CameraJpegQuality ?? 55, input.CameraMaxSide ?? 1280,
+            input.CameraMaxBytes ?? 4194304, input.MicrophoneDurationSeconds ?? 10,
+            input.MicrophoneIntervalSeconds ?? 300, input.MicrophoneSampleRate ?? 16000,
+            input.MicrophoneMaxBytes ?? 8388608);
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -604,12 +683,20 @@ internal static class Administration
                 screen_jpeg_quality,screen_max_side,ai_control,keyboard_applications,keyboard_excluded_applications,
                 file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
                 usb_control_enabled,usb_control_mode,usb_allowed_devices,usb_allowed_classes,usb_excepted_users,
-                network_excluded_applications,network_excluded_domains,network_max_events_per_minute,web_communication_hosts)
+                network_excluded_applications,network_excluded_domains,network_max_events_per_minute,web_communication_hosts,
+                video_duration_seconds,video_interval_seconds,video_frame_interval_ms,video_jpeg_quality,
+                video_max_side,video_max_bytes,video_target,camera_duration_seconds,camera_interval_seconds,
+                camera_frame_interval_ms,camera_jpeg_quality,camera_max_side,camera_max_bytes,
+                microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes)
             SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers,
                 screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side,ai_control,
                 keyboard_applications,keyboard_excluded_applications,file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
                 usb_control_enabled,usb_control_mode,usb_allowed_devices,usb_allowed_classes,usb_excepted_users,
-                network_excluded_applications,network_excluded_domains,network_max_events_per_minute,web_communication_hosts
+                network_excluded_applications,network_excluded_domains,network_max_events_per_minute,web_communication_hosts,
+                video_duration_seconds,video_interval_seconds,video_frame_interval_ms,video_jpeg_quality,
+                video_max_side,video_max_bytes,video_target,camera_duration_seconds,camera_interval_seconds,
+                camera_frame_interval_ms,camera_jpeg_quality,camera_max_side,camera_max_bytes,
+                microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -788,7 +875,8 @@ internal static class Administration
     }
 
     internal sealed record SettingInput(string? Organization, string? Timezone, int RetentionDays, string? PublicOrigin,
-        int? ScreenshotRetentionDays = null, int? AiRetentionDays = null, bool? ApiEnabled = null);
+        int? ScreenshotRetentionDays = null, int? AiRetentionDays = null, bool? ApiEnabled = null,
+        int? RecordingRetentionDays = null);
     internal sealed record OriginCheckInput(string? PublicOrigin);
     internal sealed record PolicyInput(bool Enabled, string[]? Categories, string[]? Applications, string? Contact,
         string? Description, string? Group, string[]? ContentFields, string[]? WindowTitles = null,
@@ -800,7 +888,13 @@ internal static class Administration
         string? UsbControlMode = null, string[]? UsbAllowedDevices = null, string[]? UsbAllowedClasses = null,
         string[]? UsbExceptedUsers = null, string[]? NetworkExcludedApplications = null,
         string[]? NetworkExcludedDomains = null, int? NetworkMaxEventsPerMinute = null,
-        string[]? WebCommunicationHosts = null);
+        string[]? WebCommunicationHosts = null,
+        int? VideoDurationSeconds = null, int? VideoIntervalSeconds = null, int? VideoFrameIntervalMs = null,
+        int? VideoJpegQuality = null, int? VideoMaxSide = null, int? VideoMaxBytes = null, string? VideoTarget = null,
+        int? CameraDurationSeconds = null, int? CameraIntervalSeconds = null, int? CameraFrameIntervalMs = null,
+        int? CameraJpegQuality = null, int? CameraMaxSide = null, int? CameraMaxBytes = null,
+        int? MicrophoneDurationSeconds = null, int? MicrophoneIntervalSeconds = null,
+        int? MicrophoneSampleRate = null, int? MicrophoneMaxBytes = null);
     internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
     internal sealed record PolicyPreset(string Key, string Name, string Description, bool Enabled, string[] Categories,
         string[] Applications, string[] KeyboardApplications, string[] KeyboardExcludedApplications,

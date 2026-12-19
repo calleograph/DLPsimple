@@ -19,7 +19,14 @@ public sealed record ClientPolicy(
     string UsbControlMode = "monitor", string[]? UsbAllowedDevices = null, string[]? UsbAllowedClasses = null,
     string[]? UsbExceptedUsers = null, UsbMediaRule[]? UsbMediaRules = null,
     string[]? NetworkExcludedApplications = null, string[]? NetworkExcludedDomains = null,
-    int NetworkMaxEventsPerMinute = 300, string[]? WebCommunicationHosts = null)
+    int NetworkMaxEventsPerMinute = 300, string[]? WebCommunicationHosts = null,
+    int VideoDurationSeconds = 10, int VideoIntervalSeconds = 300, int VideoFrameIntervalMs = 500,
+    int VideoJpegQuality = 55, int VideoMaxSide = 1280, int VideoMaxBytes = 4194304,
+    string VideoTarget = "screen",
+    int CameraDurationSeconds = 10, int CameraIntervalSeconds = 300, int CameraFrameIntervalMs = 500,
+    int CameraJpegQuality = 55, int CameraMaxSide = 1280, int CameraMaxBytes = 4194304,
+    int MicrophoneDurationSeconds = 10, int MicrophoneIntervalSeconds = 300,
+    int MicrophoneSampleRate = 16000, int MicrophoneMaxBytes = 8388608)
 {
     public int EffectiveShadowMaxBytes => Math.Clamp(ShadowMaxBytes, 1024, 8388608);
     public int EffectiveNetworkMaxEvents => Math.Clamp(NetworkMaxEventsPerMinute, 30, 600);

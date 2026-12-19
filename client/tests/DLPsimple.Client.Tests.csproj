@@ -12,6 +12,7 @@
     <Compile Include="../EnrollmentFile.cs" Link="EnrollmentFile.cs" />
     <Compile Include="../ClientConfiguration.cs" Link="ClientConfiguration.cs" />
     <Compile Include="../ActivityObservation.cs" Link="ActivityObservation.cs" />
+    <Compile Include="../MediaContainer.cs" Link="MediaContainer.cs" />
     <Compile Include="../EventCollector.cs" Link="EventCollector.cs" />
     <Compile Include="../WindowsFilePaths.cs" Link="WindowsFilePaths.cs" />
     <Compile Include="../ConnectionHealth.cs" Link="ConnectionHealth.cs" />

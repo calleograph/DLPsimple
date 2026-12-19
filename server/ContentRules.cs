@@ -130,7 +130,16 @@ internal static class ContentRules
             "messageText", "dictionary", "конфиденциально\nсекретно\nкоммерческая тайна", []),
         new("network-vpn", "Соединение с VPN или P2P",
             "Создаёт инцидент при сетевом соединении приложения с сервисом VPN или P2P-сети.", "network", "high", "all",
-            "networkService", "regex", @"^(vpn|p2p)$", [])
+            "networkService", "regex", @"^(vpn|p2p)$", []),
+        new("video-recorded", "Видеозапись рабочего стола",
+            "Реагирует на каждую видеозапись экрана или активного окна.", "video", "medium", "all",
+            "action", "equals", "video-recorded", []),
+        new("camera-recorded", "Запись веб-камеры",
+            "Реагирует на каждую запись с веб-камеры.", "camera", "medium", "all",
+            "action", "equals", "camera-recorded", []),
+        new("microphone-recorded", "Запись микрофона",
+            "Реагирует на каждую запись с микрофона.", "microphone", "medium", "all",
+            "action", "equals", "microphone-recorded", [])
     ];
 
     private static IResult PresetsRoute() => Results.Ok(Presets);

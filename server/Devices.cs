@@ -14,6 +14,7 @@ internal static partial class Devices
     internal static readonly string[] Categories =
         ["session", "application", "process", "powershell", "administration", "diagnostic", "browser", "directory",
          "corporate", "security", "test-screenshot", "usb", "print", "keyboard", "clipboard", "screen", "screen-events", "screen-continuous",
+         "video", "camera", "microphone",
          "network", "mail", "messenger",
          DocumentGateway.Category, SoftwareInventory.Category, HardwareInventory.Category, AiInventory.Category];
     private static readonly HashSet<string> MetadataKeys = new(StringComparer.Ordinal)
@@ -32,7 +33,8 @@ internal static partial class Devices
         "remoteAddress", "remotePort", "localPort", "networkService", "queryType",
         "direction", "service", "sender", "recipients", "subject", "attachmentCount", "attachmentNames",
         "formAction", "formMethod", "formFieldCount", "formFields",
-        "initiatorPid", "initiatorApplication", "initiatorSource"
+        "initiatorPid", "initiatorApplication", "initiatorSource",
+        "recordingId", "format", "frames", "target"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -46,6 +48,7 @@ internal static partial class Devices
         api.MapPost("/device/events", Ingest);
         DocumentGateway.Map(api);
         ScreenCapture.Map(api);
+        Recordings.Map(api);
         HardwareInventory.Map(api);
         AiInventory.Map(api);
         FleetGroups.Map(api);
@@ -124,13 +127,20 @@ internal static partial class Devices
                     'hostDomain',l.host_domain,'ipAddresses',l.ip_addresses,'activeAccount',l.active_account,
                     'updateKeyIssued',EXISTS(SELECT 1 FROM windows_deployment_keys k WHERE k.device_id=l.id),
                     'screenshotCount',coalesce(st.cnt,0),'screenshotBytes',coalesce(st.bytes,0),
-                    'caseScreenshotCount',coalesce(st.in_cases,0),'eventCount',coalesce(ev.cnt,0)) entry
+                    'caseScreenshotCount',coalesce(st.in_cases,0),
+                    'recordingCount',coalesce(rec.cnt,0),'recordingBytes',coalesce(rec.bytes,0),
+                    'caseRecordingCount',coalesce(rec.in_cases,0),'eventCount',coalesce(ev.cnt,0)) entry
                 FROM limited l
                 LEFT JOIN LATERAL (
                     SELECT count(*) cnt, coalesce(sum(s.size),0) bytes,
                         count(*) FILTER (WHERE EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=s.id)) in_cases
                     FROM screenshots s JOIN events e ON e.id=s.id WHERE e.device_id=l.id
                 ) st ON true
+                LEFT JOIN LATERAL (
+                    SELECT count(*) cnt, coalesce(sum(r.size),0) bytes,
+                        count(*) FILTER (WHERE EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=r.event_id)) in_cases
+                    FROM recordings r JOIN events e ON e.id=r.event_id WHERE e.device_id=l.id
+                ) rec ON true
                 LEFT JOIN LATERAL (SELECT count(*) cnt FROM events e WHERE e.device_id=l.id) ev ON true
             )
             SELECT jsonb_build_object('total',(SELECT count(*) FROM filtered), 'page',$8,'size',$7,
@@ -158,6 +168,10 @@ internal static partial class Devices
                 'screenshotBytes',(SELECT coalesce(sum(s.size),0) FROM screenshots s JOIN events se ON se.id=s.id WHERE se.device_id=devices.id),
                 'caseScreenshotCount',(SELECT count(*) FROM screenshots s JOIN events se ON se.id=s.id
                     WHERE se.device_id=devices.id AND EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=s.id)),
+                'recordingCount',(SELECT count(*) FROM recordings r JOIN events re ON re.id=r.event_id WHERE re.device_id=devices.id),
+                'recordingBytes',(SELECT coalesce(sum(r.size),0) FROM recordings r JOIN events re ON re.id=r.event_id WHERE re.device_id=devices.id),
+                'caseRecordingCount',(SELECT count(*) FROM recordings r JOIN events re ON re.id=r.event_id
+                    WHERE re.device_id=devices.id AND EXISTS(SELECT 1 FROM case_events c WHERE c.event_id=r.event_id)),
                 'eventCount',(SELECT count(*) FROM events e WHERE e.device_id=devices.id))::text
             FROM (SELECT *, CASE WHEN revoked THEN 'revoked' WHEN last_seen IS NULL THEN 'pending'
                 WHEN last_seen >= now() - interval '3 minutes' THEN 'online' ELSE 'offline' END state
@@ -569,7 +583,8 @@ internal static partial class Devices
             {
                 "windows" => category is "session" or "application" or "process" or "powershell" or
                     "administration" or "diagnostic" or "test-screenshot" or "file" or "usb" or "print"
-                    or "keyboard" or "clipboard" or "screen" or "ai" or "network" or "mail",
+                    or "keyboard" or "clipboard" or "screen" or "video" or "camera" or "microphone"
+                    or "ai" or "network" or "mail",
                 "wef" => category is "session" or "process" or "powershell" or "administration" or "directory" or "security",
                 "browser" => category is "browser" or "messenger",
                 "exchange" or "keycloak" => category == "corporate",
@@ -881,6 +896,9 @@ internal static partial class Devices
     private static bool ValidateWindowsOperation(string category, string source, string action, string result, string account,
         string session, Dictionary<string, string> fields)
     {
+        if (category is "video" or "camera" or "microphone" ||
+            source is "windows-video" or "windows-camera" or "windows-microphone")
+            return true;
         if (category == "ai" || source == "windows-ai" || action is "client-focused" or "secret-detected")
         {
             if ((category, source, result) != ("ai", "windows-ai", "observed") || !ValidSid(account) ||
@@ -1403,6 +1421,9 @@ internal static partial class Devices
             ("windows-keyboard", "keys-recorded") => WithApplication("Введён текст в приложении {0}", "Ввод с клавиатуры"),
             ("windows-clipboard", "text-copied") => WithApplication("Скопирован текст в приложении {0}", "Скопирован текст в буфер обмена"),
             ("windows-screen", "screen-captured") => "Сделан снимок экрана",
+            ("windows-video", "video-recorded") => "Запись видео рабочего стола",
+            ("windows-camera", "camera-recorded") => "Запись веб-камеры",
+            ("windows-microphone", "microphone-recorded") => "Запись микрофона",
             (_, "usb-disk-recognized") => "Обнаружен USB-накопитель",
             ("windows-file-audit", "file-read") => "Прочитан файл",
             ("windows-file-audit", "file-written") => "Записан файл",
@@ -1441,6 +1462,7 @@ internal static partial class Devices
             ("windows-keyboard", "observed") => "Ввод записан",
             ("windows-clipboard", "observed") => "Текст скопирован",
             ("windows-screen", "observed") => "Снимок получен",
+            ("windows-video" or "windows-camera" or "windows-microphone", "observed") => "Запись получена",
             ("windows-security" or "windows-event-forwarding" or "keycloak-admin", "success") => "Успех по аудиту",
             ("windows-security" or "keycloak-admin", "failure") => "Отказ по аудиту",
             ("windows-security", "observed") => "Наблюдалось",

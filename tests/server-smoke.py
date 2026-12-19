@@ -541,6 +541,159 @@ def verify_shadow_copies(call, item):
            "new Windows channels have coverage counts and agent diagnostics")
 
 
+def verify_recordings(call, item):
+    group = "recording-fixture"
+    base = dict(enabled=True, categories=["video", "camera", "microphone"], applications=["*"],
+                description="Synthetic recordings", group=group, contact="")
+    for name, value in (("videoDurationSeconds", 2), ("videoIntervalSeconds", 5),
+                        ("videoFrameIntervalMs", 100), ("videoJpegQuality", 39),
+                        ("videoMaxSide", 4000), ("videoMaxBytes", 1024), ("videoTarget", "monitor"),
+                        ("cameraDurationSeconds", 61), ("cameraIntervalSeconds", 4000),
+                        ("cameraFrameIntervalMs", 6000), ("cameraJpegQuality", 90),
+                        ("cameraMaxSide", 799), ("cameraMaxBytes", 8388609),
+                        ("microphoneDurationSeconds", 2), ("microphoneIntervalSeconds", 29),
+                        ("microphoneSampleRate", 7999), ("microphoneMaxBytes", 65535)):
+        call("POST", "/policies", actor="owner", status=400, data=dict(base, **{name: value}))
+    policy = call("POST", "/policies", actor="owner", data=dict(base, videoTarget="window",
+        videoDurationSeconds=5, videoIntervalSeconds=120, videoFrameIntervalMs=250, videoJpegQuality=60,
+        videoMaxSide=1024, videoMaxBytes=2097152, cameraDurationSeconds=4, cameraIntervalSeconds=90,
+        cameraFrameIntervalMs=300, cameraJpegQuality=50, cameraMaxSide=960, cameraMaxBytes=1048576,
+        microphoneDurationSeconds=6, microphoneIntervalSeconds=60, microphoneSampleRate=22050,
+        microphoneMaxBytes=1048576))
+    expect(policy["videoTarget"] == "window" and policy["videoDurationSeconds"] == 5 and
+           policy["videoMaxBytes"] == 2097152 and policy["cameraJpegQuality"] == 50 and
+           policy["microphoneSampleRate"] == 22050 and policy["microphoneMaxBytes"] == 1048576,
+           "recording policy fields saved")
+    presets = call("GET", "/rules/presets", actor="owner")
+    expect({row["key"] for row in presets} >= {"video-recorded", "camera-recorded", "microphone-recorded"} and
+           all(row["category"] in ("video", "camera", "microphone")
+               for row in presets if row["key"] in ("video-recorded", "camera-recorded", "microphone-recorded")),
+           "recording rule presets available")
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
+    device = call("POST", "/enroll", data={"token": token, "hostname": "recording-test",
+                  "os": "Windows test", "version": "0.22.0"})
+    key = device["deviceToken"]
+    sid = "S-1-5-21-1-2-3-4010"
+
+    def video_package():
+        frames = [bytes([0xFF, 0xD8, 1, 2, 0xFF, 0xD9]), bytes([0xFF, 0xD8, 3, 4, 0xFF, 0xD9])]
+        header = json.dumps({"width": 640, "height": 480, "durationMs": 1000, "frameCount": len(frames)},
+                            separators=(",", ":")).encode()
+        body = b"DLP1" + bytes([1, 1]) + struct.pack("<H", len(header)) + header
+        body += b"".join(struct.pack("<II", index * 500, len(frame)) + frame for index, frame in enumerate(frames))
+        return body
+
+    video_data = video_package()
+    wav_data = b"RIFF" + struct.pack("<I", 36 + 3200) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16) \
+               + b"data" + struct.pack("<I", 3200) + bytes([0x10, 0x20] * 1600)
+    video_id, camera_id, audio_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    video_fields = {"recordingId": video_id, "sha256": hashlib.sha256(video_data).hexdigest(),
+                    "fileName": "video-test.dlpmedia", "fileSize": str(len(video_data)),
+                    "mediaType": "application/vnd.dlpsimple.media", "format": "dlpmedia", "durationMs": "1000",
+                    "width": "640", "height": "480", "frames": "2", "target": "window", "application": "explorer.exe"}
+    camera_fields = dict(video_fields, recordingId=camera_id, fileName="camera-test.dlpmedia",
+                         fileSize=str(len(video_data)), sha256=hashlib.sha256(video_data).hexdigest())
+    camera_fields.pop("target")
+    audio_fields = {"recordingId": audio_id, "sha256": hashlib.sha256(wav_data).hexdigest(),
+                    "fileName": "microphone-test.wav", "fileSize": str(len(wav_data)),
+                    "mediaType": "audio/wav", "format": "wav", "durationMs": "1000"}
+    video_event = dict(item, id=str(uuid.uuid4()), category="video", source="windows-video", account=sid,
+                       session="3", action="video-recorded", result="observed", context=video_fields)
+    camera_event = dict(item, id=str(uuid.uuid4()), category="camera", source="windows-camera", account=sid,
+                        session="3", action="camera-recorded", result="observed", context=camera_fields)
+    audio_event = dict(item, id=str(uuid.uuid4()), category="microphone", source="windows-microphone", account=sid,
+                       session="3", action="microphone-recorded", result="observed", context=audio_fields)
+    invalid = [
+        dict(video_event, id=str(uuid.uuid4()), category="camera"),
+        dict(video_event, id=str(uuid.uuid4()), source="windows-camera"),
+        dict(video_event, id=str(uuid.uuid4()), action="file-created"),
+        dict(video_event, id=str(uuid.uuid4()), account="not-a-sid"),
+        dict(video_event, id=str(uuid.uuid4()), context={k: v for k, v in video_fields.items() if k != "recordingId"}),
+        dict(video_event, id=str(uuid.uuid4()), context=dict(video_fields, recordingId="bad")),
+        dict(video_event, id=str(uuid.uuid4()), context=dict(video_fields, sha256="z" * 64)),
+        dict(video_event, id=str(uuid.uuid4()), context=dict(video_fields, fileName="../escape.dlpmedia")),
+        dict(video_event, id=str(uuid.uuid4()), context=dict(video_fields, fileName="video-test.wav")),
+        dict(video_event, id=str(uuid.uuid4()), context=dict(video_fields, fileSize=str(2097152 + 1))),
+        dict(video_event, id=str(uuid.uuid4()), context=dict(video_fields, durationMs="6001")),
+        dict(video_event, id=str(uuid.uuid4()), context=dict(video_fields, width="0")),
+        dict(video_event, id=str(uuid.uuid4()), context=dict(video_fields, target="all")),
+        dict(video_event, id=str(uuid.uuid4()), context=dict(video_fields, application="C:/bad.exe")),
+        dict(camera_event, id=str(uuid.uuid4()), context={k: v for k, v in camera_fields.items() if k != "frames"}),
+        dict(audio_event, id=str(uuid.uuid4()), context=dict(audio_fields, format="dlpmedia")),
+        dict(audio_event, id=str(uuid.uuid4()), context=dict(audio_fields, mediaType="application/vnd.dlpsimple.media")),
+        dict(audio_event, id=str(uuid.uuid4()), context=dict(audio_fields, durationMs="7001")),
+        dict(audio_event, id=str(uuid.uuid4()), context=dict(audio_fields, fileName="microphone-test.dlpmedia")),
+    ]
+    response = call("POST", "/device/events", key=key,
+                    data={"events": [video_event, camera_event, audio_event] + invalid})
+    expect(response == {"accepted": 3, "discarded": len(invalid), "duplicates": 0},
+           f"recording event contract: {response}")
+    stored = {row["id"]: row for row in call("GET", params("/events", deviceId=device["deviceId"]), actor="analyst")}
+    expect(stored[video_event["id"]]["actionLabel"] == "Запись видео рабочего стола" and
+           stored[video_event["id"]]["context"]["recordingId"] == video_id and
+           stored[video_event["id"]]["context"]["target"] == "window" and
+           stored[video_event["id"]]["account"] == sid and stored[video_event["id"]]["session"] == "3" and
+           stored[camera_event["id"]]["actionLabel"] == "Запись веб-камеры" and
+           stored[audio_event["id"]]["actionLabel"] == "Запись микрофона",
+           "recording events preserve metadata and labels")
+
+    def upload(recording, event_id, payload, content_type="application/vnd.dlpsimple.media", expected=204):
+        return call("POST", f"/device/recordings/{recording}?eventId={event_id}", key=key, status=expected,
+                    headers={"Content-Type": content_type}, raw=payload)
+
+    call("POST", f"/device/recordings/{video_id}", key=key, status=400, raw=video_data)
+    upload(video_id, str(uuid.uuid4()), video_data, expected=404)
+    upload(video_id, video_event["id"], video_data[:-1], expected=409)
+    upload(video_id, video_event["id"], b"not-a-container", expected=409)
+    upload(camera_id, video_event["id"], video_data, expected=409)
+    upload(video_id, video_event["id"], video_data)
+    upload(video_id, video_event["id"], video_data)
+    upload(video_id, video_event["id"], b"other-bytes", expected=409)
+    upload(camera_id, camera_event["id"], video_data)
+    upload(audio_id, audio_event["id"], wav_data, content_type="audio/wav")
+    upload(str(uuid.uuid4()), video_event["id"], video_data, expected=409)
+    expect(call("GET", f"/recordings/{video_id}", actor="analyst", binary=True) == video_data,
+           "video recording is stored encrypted and returned intact")
+    expect(call("GET", f"/recordings/{camera_id}", actor="owner", binary=True) == video_data,
+           "camera recording is returned intact")
+    expect(call("GET", f"/recordings/{audio_id}", actor="analyst", binary=True) == wav_data,
+           "microphone recording is returned intact")
+    call("GET", f"/recordings/{video_id}", actor="admin", status=403)
+    call("GET", f"/recordings/{video_id}", status=401)
+    call("GET", f"/recordings/{uuid.uuid4()}", actor="analyst", status=404)
+    videos = call("GET", params(f"/fleet/devices/{device['deviceId']}/recordings", category="video"), actor="admin")
+    expect(videos["total"] == 1 and videos["items"][0]["id"] == video_id and
+           videos["items"][0]["durationMs"] == 1000 and videos["items"][0]["width"] == 640 and
+           videos["items"][0]["frames"] == 2 and videos["items"][0]["session"] == "3" and
+           videos["items"][0]["inCase"] is False, "recording list exposes verified metadata")
+    all_recordings = call("GET", f"/fleet/devices/{device['deviceId']}/recordings?page=1&size=50", actor="admin")
+    expect(all_recordings["total"] == 3 and all_recordings["inCases"] == 0 and
+           all_recordings["retentionDays"] == 7, "recording totals and retention")
+    details = call("GET", "/fleet/devices/" + device["deviceId"], actor="admin")
+    expect(details["recordingCount"] == 3 and details["recordingBytes"] == len(video_data) * 2 + len(wav_data) and
+           details["caseRecordingCount"] == 0, "device details include recording counters")
+    fleet_item = call("GET", "/fleet/devices?q=recording-test", actor="admin")["items"][0]
+    expect(fleet_item["recordingCount"] == 3 and fleet_item["recordingBytes"] == len(video_data) * 2 + len(wav_data),
+           "fleet listing includes recording counters")
+    call("DELETE", f"/fleet/devices/{device['deviceId']}/recordings/{video_id}", actor="analyst", status=403)
+    removed = call("DELETE", f"/fleet/devices/{device['deviceId']}/recordings/{video_id}", actor="admin", status=200)
+    expect(removed["deleted"] == 1 and removed["bytes"] == len(video_data), "recording deletion reports bytes")
+    call("GET", f"/recordings/{video_id}", actor="analyst", status=404)
+    call("POST", "/device/heartbeat", key=key, status=204,
+         data={"version": "0.22.0", "policyVersion": policy["version"], "queueDepth": 0, "error": "",
+               "sourceStatus": {"video": "ready", "camera": "ready", "microphone": "ready"}})
+    now = dt.datetime.now(dt.timezone.utc)
+    window = {"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": (now + dt.timedelta(minutes=1)).isoformat()}
+    coverage = {row["source"]: row for row in call("GET", params("/events/coverage/" + device["deviceId"], **window),
+                                                    actor="analyst")["sources"]}
+    expect(coverage["video"]["count"] == 0 and coverage["video"]["status"] == "ready" and
+           coverage["camera"]["count"] == 1 and coverage["camera"]["status"] == "ready" and
+           coverage["microphone"]["count"] == 1 and coverage["microphone"]["status"] == "ready",
+           "recording channels appear in coverage with heartbeat status")
+    call("DELETE", f"/fleet/devices/{device['deviceId']}/recordings/{camera_id}", actor="admin", status=200)
+    call("DELETE", f"/fleet/devices/{device['deviceId']}/recordings/{audio_id}", actor="admin", status=200)
+
+
 def verify_usb_control(call, item):
     group = "usb-control-fixture"
     base = dict(enabled=True, categories=["usb"], applications=["*"], description="Synthetic USB control",
@@ -1187,16 +1340,21 @@ def verify_operations_validation(call):
 
 def verify_screenshot_settings(call):
     settings = call("GET", "/settings", actor="admin")
-    expect(settings.get("screenshotRetentionDays") == 14 and settings.get("aiRetentionDays") == 30,
-           "default screenshot and AI retention")
+    expect(settings.get("screenshotRetentionDays") == 14 and settings.get("aiRetentionDays") == 30 and
+           settings.get("recordingRetentionDays") == 7,
+           "default screenshot, AI and recording retention")
     common = dict(organization=settings["organization"], timezone=settings["timezone"],
                   retentionDays=settings["retentionDays"], publicOrigin=settings["publicOrigin"])
     call("PATCH", "/settings", actor="admin", status=400, data=dict(common, screenshotRetentionDays=0))
     call("PATCH", "/settings", actor="admin", status=400, data=dict(common, screenshotRetentionDays=3651))
     call("PATCH", "/settings", actor="admin", status=400, data=dict(common, aiRetentionDays=0))
     call("PATCH", "/settings", actor="admin", status=400, data=dict(common, aiRetentionDays=3651))
-    updated = call("PATCH", "/settings", actor="admin", data=dict(common, screenshotRetentionDays=7, aiRetentionDays=15))
-    expect(updated["screenshotRetentionDays"] == 7 and updated["aiRetentionDays"] == 15, "retention update")
+    call("PATCH", "/settings", actor="admin", status=400, data=dict(common, recordingRetentionDays=0))
+    call("PATCH", "/settings", actor="admin", status=400, data=dict(common, recordingRetentionDays=3651))
+    updated = call("PATCH", "/settings", actor="admin", data=dict(common, screenshotRetentionDays=7,
+                                                                   aiRetentionDays=15, recordingRetentionDays=10))
+    expect(updated["screenshotRetentionDays"] == 7 and updated["aiRetentionDays"] == 15 and
+           updated["recordingRetentionDays"] == 10, "retention update")
     call("PATCH", "/settings", actor="admin", data=common)
     for field_name, value in (("screenIntervalSeconds", 10), ("screenEventDelaySeconds", 2),
                               ("screenJpegQuality", 95), ("screenMaxSide", 4000)):
@@ -2006,6 +2164,7 @@ def smoke(config):
         verify_windows_assets(call, item)
         verify_windows_print(call, item)
         verify_shadow_copies(call, item)
+        verify_recordings(call, item)
         verify_usb_control(call, item)
         verify_network_channels(call, item, now)
         verify_observations(call, device["deviceId"], key, item, now)

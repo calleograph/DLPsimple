@@ -60,6 +60,9 @@ internal static class Workstations
                 ('windows','usb-device','usb-device',ARRAY['usb']),
                 ('windows','usb-control','usb-control',ARRAY['usb']),
                 ('windows','etw','etw',ARRAY['file','usb']),
+                ('windows','video','video',ARRAY['video']),
+                ('windows','camera','camera',ARRAY['camera']),
+                ('windows','microphone','microphone',ARRAY['microphone']),
                 ('windows','clipboard','clipboard',ARRAY['clipboard']),
                 ('windows','network','network',ARRAY['network']),
                 ('windows','mail','mail',ARRAY['mail']),
@@ -101,6 +104,9 @@ internal static class Workstations
                   WHEN source='windows-clipboard' AND category='clipboard' THEN 'clipboard'
                   WHEN source='windows-network' AND category='network' THEN 'network'
                   WHEN source='windows-mail' AND category='mail' THEN 'mail'
+                  WHEN source='windows-video' AND category='video' THEN 'video'
+                  WHEN source='windows-camera' AND category='camera' THEN 'camera'
+                  WHEN source='windows-microphone' AND category='microphone' THEN 'microphone'
                   WHEN source='windows-security' AND category='session' THEN 'windows-session-audit'
                   WHEN source='windows-security' AND category='administration' THEN 'windows-administration'
                   WHEN source IN ('windows-security','windows-powershell','powershell-7','windows-print',

@@ -51,10 +51,22 @@ internal sealed class Retention(Store store, Secrets secrets, ILogger<Retention>
             )
             DELETE FROM events e USING expired WHERE e.id=expired.id
             """);
+        var recordings = await Store.Execute(db, """
+            WITH expired AS (
+              SELECT e.id FROM events e CROSS JOIN settings s
+              WHERE e.category IN ('video','camera','microphone')
+                AND e.received_at < now() - make_interval(days => coalesce(
+                    (SELECT r.days FROM retention_rules r WHERE r.enabled AND r.category=e.category), s.recording_retention_days))
+                AND NOT EXISTS (SELECT 1 FROM case_events c WHERE c.event_id=e.id)
+                AND NOT EXISTS (SELECT 1 FROM incidents i WHERE i.event_id=e.id AND i.status<>'resolved')
+              ORDER BY e.received_at LIMIT 10000 FOR UPDATE OF e SKIP LOCKED
+            )
+            DELETE FROM events e USING expired WHERE e.id=expired.id
+            """);
         var deleted = await Store.Execute(db, """
             WITH expired AS (
               SELECT e.id FROM events e CROSS JOIN settings s
-              WHERE e.category NOT IN ('screen','ai')
+              WHERE e.category NOT IN ('screen','ai','video','camera','microphone')
                 AND e.received_at < now() - make_interval(days => coalesce(
                     (SELECT r.days FROM retention_rules r WHERE r.enabled AND r.category=e.category), s.retention_days))
                 AND NOT EXISTS (SELECT 1 FROM case_events c WHERE c.event_id=e.id)
@@ -72,6 +84,8 @@ internal sealed class Retention(Store store, Secrets secrets, ILogger<Retention>
         var aiInventory = await AiInventory.Prune(db);
         if (screenshots > 0)
             await Store.Audit(db, "system", "retention_delete_screenshots", screenshots.ToString());
+        if (recordings > 0)
+            await Store.Audit(db, "system", "retention_delete_recordings", recordings.ToString());
         if (deleted > 0)
             await Store.Audit(db, "system", "retention_delete_events", deleted.ToString());
         if (software > 0)

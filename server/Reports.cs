@@ -202,6 +202,9 @@ internal static class Reports
                 ["fileName", "fileSize", "mediaType", "shadowId", "sha256", "shadowTruncated", "initiatorPid",
                  "initiatorApplication", "initiatorSource"],
             "windows-screen" when item.Origin == "windows" => ["screenshotId", "sha256", "width", "height"],
+            "windows-video" or "windows-camera" or "windows-microphone" when item.Origin == "windows" =>
+                ["recordingId", "sha256", "fileName", "fileSize", "mediaType", "format", "durationMs",
+                 "width", "height", "frames", "target", "application"],
             "windows-network" when item.Origin == "windows" =>
                 ["domain", "queryType", "protocol", "application", "processId", "remoteAddress", "remotePort",
                  "localPort", "networkService"],
@@ -307,6 +310,9 @@ internal static class Reports
                     "windows-print" or "windows-file-ops" or "windows-usb-device" or "windows-print-spool" or
                     "windows-usb-control").ToArray();
                 if (workplace.Length > 0) EventRows("Файлы, USB и печать на рабочих местах", workplace);
+                var recordings = report.Events.Where(item => item.Source is "windows-video" or "windows-camera" or
+                    "windows-microphone").ToArray();
+                if (recordings.Length > 0) EventRows("Видео, камера и микрофон на рабочих местах", recordings);
                 var communications = report.Events.Where(item => item.Category is "network" or "mail" or "messenger" ||
                     item.Source is "windows-network" or "windows-mail").ToArray();
                 if (communications.Length > 0) EventRows("Сеть, почта и веб-коммуникации", communications);
@@ -498,7 +504,8 @@ internal static class Reports
         "test-screenshot" => "Тестовые снимки",
         "usb" => "USB-накопители",
         "keyboard" => "Ввод с клавиатуры", "clipboard" => "Буфер обмена",
-        "screen" => "Снимки экрана", "network" => "Сеть", "mail" => "Почта", "messenger" => "Мессенджеры",
+        "screen" => "Снимки экрана", "video" => "Видео рабочего стола", "camera" => "Веб-камера",
+        "microphone" => "Микрофон", "network" => "Сеть", "mail" => "Почта", "messenger" => "Мессенджеры",
         _ => value,
     };
 

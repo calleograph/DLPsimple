@@ -9,6 +9,7 @@ internal sealed record Enrollment(Guid DeviceId, string DeviceToken);
 internal sealed record RegisteredClient(Enrollment Credentials, Uri Origin);
 internal sealed record ScreenCapture(Guid Id, DateTime OccurredAt, string Account, byte[] Image);
 internal sealed record ShadowCopy(Guid Id, Guid EventId, string Category, string FileName, string MediaType, byte[] Data, bool Truncated, DateTime OccurredAt);
+internal sealed record MediaRecording(Guid Id, Guid EventId, string Category, string FileName, string MediaType, string Format, int DurationMs, int Width, int Height, int Frames, byte[] Data, DateTime OccurredAt);
 
 [SupportedOSPlatform("windows")]
 internal sealed class Storage
@@ -45,6 +46,11 @@ internal sealed class Storage
     public int ShadowCount
     {
         get { lock (gate) return Directory.EnumerateFiles(queue, "*.shadow").Count(); }
+    }
+
+    public int RecordingCount
+    {
+        get { lock (gate) return Directory.EnumerateFiles(queue, "*.recording").Count(); }
     }
 
     public bool HasQuarantinedEvents
@@ -222,6 +228,63 @@ internal sealed class Storage
         lock (gate)
         {
             foreach (var path in Directory.EnumerateFiles(queue, "*.shadow"))
+                File.Delete(path);
+        }
+    }
+
+    public bool Add(MediaRecording recording)
+    {
+        var path = Path.Combine(queue, FormattableString.Invariant($"{recording.OccurredAt.Ticks:D19}-{recording.Id:N}.recording"));
+        lock (gate)
+        {
+            if (File.Exists(path))
+                return true;
+            var items = Directory.EnumerateFiles(queue, "*.recording").Order(StringComparer.Ordinal).ToList();
+            var bytes = items.Sum(item => new FileInfo(item).Length);
+            while (items.Count > 0 && (items.Count >= 64 || bytes + recording.Data.Length > 256L * 1024 * 1024))
+            {
+                bytes -= new FileInfo(items[0]).Length;
+                File.Delete(items[0]);
+                items.RemoveAt(0);
+            }
+            Write(path, recording);
+            return true;
+        }
+    }
+
+    public List<(string Path, MediaRecording Recording)> PeekRecordings(int limit)
+    {
+        lock (gate)
+        {
+            var batch = new List<(string, MediaRecording)>();
+            foreach (var path in Directory.EnumerateFiles(queue, "*.recording").Order(StringComparer.Ordinal))
+            {
+                try { batch.Add((path, Read<MediaRecording>(path))); }
+                catch (Exception exception) when (exception is CryptographicException or JsonException)
+                {
+                    File.Move(path, Path.ChangeExtension(path, ".bad"), overwrite: true);
+                }
+                if (batch.Count >= limit)
+                    break;
+            }
+            return batch;
+        }
+    }
+
+    public void AcknowledgeRecordings(List<(string Path, MediaRecording Recording)> batch)
+    {
+        lock (gate)
+        {
+            foreach (var (path, _) in batch)
+                File.Delete(path);
+        }
+    }
+
+    public void ClearRecordings()
+    {
+        lock (gate)
+        {
+            foreach (var path in Directory.EnumerateFiles(queue, "*.recording"))
                 File.Delete(path);
         }
     }

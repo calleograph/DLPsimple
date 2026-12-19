@@ -98,6 +98,9 @@ internal sealed class AgentContext : ApplicationContext
     private readonly InventoryDelivery<HardwareInventory.Snapshot> hardwareInventory;
     private readonly InventoryDelivery<AiInventory.Snapshot> aiInventory;
     private readonly AiMonitor aiMonitor;
+    private readonly MediaCaptureCoordinator mediaCapture;
+    private readonly Control uiDispatcher = new();
+    private RecordingIndicator? recordingIndicator;
     private RegisteredClient? registeredClient;
     private RegisteredClient? pendingRegistration;
     private CachedPolicy? cachedPolicy;
@@ -166,6 +169,8 @@ internal sealed class AgentContext : ApplicationContext
                 Elapsed(ref lastEventCapture, policy.ScreenEventDelaySeconds * 1000L))
                 CaptureScreen();
         });
+        mediaCapture = new MediaCaptureCoordinator(HandleCapturedMedia, UpdateRecordingIndicator);
+        _ = uiDispatcher.Handle;
         _ = GetOrigin();
         UpdateTray();
 
@@ -185,6 +190,7 @@ internal sealed class AgentContext : ApplicationContext
             aiMonitor.Observe(ActivePolicy);
             networkMonitor.Observe(ActivePolicy);
             mailMonitor.Observe(ActivePolicy);
+            mediaCapture.Observe(ActivePolicy);
             var foreground = session.ForegroundWindow;
             if (foreground != lastWindow)
             {
@@ -294,6 +300,8 @@ internal sealed class AgentContext : ApplicationContext
                 }
                 if (!ShadowAllowed(policy))
                     storage.ClearShadows();
+                if (!(policy.Allows("video") || policy.Allows("camera") || policy.Allows("microphone")))
+                    storage.ClearRecordings();
                 storage.WriteState("policy", cachedPolicy);
                 received = true;
             }
@@ -343,6 +351,22 @@ internal sealed class AgentContext : ApplicationContext
                     }
                 }
 
+                if (ActivePolicy is { } mediaPolicy)
+                {
+                    try
+                    {
+                        var recordings = storage.PeekRecordings(10);
+                        var allowed = recordings.Where(item => mediaPolicy.Allows(item.Recording.Category)).ToList();
+                        foreach (var item in allowed)
+                            await server.SendRecordingAsync(registered.Credentials, item.Recording, stop.Token);
+                        if (allowed.Count != 0)
+                            storage.AcknowledgeRecordings(allowed);
+                    }
+                    catch (Exception exception) when (NetworkFailure(exception) && !Rejected(exception) && !stop.IsCancellationRequested)
+                    {
+                        fault = "recording-upload-failed";
+                    }
+                }
                 if (ActivePolicy is { } shadowPolicy && ShadowAllowed(shadowPolicy))
                 {
                     try
@@ -390,10 +414,16 @@ internal sealed class AgentContext : ApplicationContext
                 sourceStatus["mail"] = ActivePolicy?.Allows("mail") == true ? mailMonitor.Status : "disabled";
                 sourceStatus["screen"] = CaptureAllowed ?
                     (storage.CaptureCount > 0 ? "capture-pending" : screenStatus) : "disabled";
+                sourceStatus["video"] = ActivePolicy?.Allows("video") == true
+                    ? (storage.RecordingCount > 0 && mediaCapture.Status("video") == "ready" ? "recording-pending" : mediaCapture.Status("video")) : "disabled";
+                sourceStatus["camera"] = ActivePolicy?.Allows("camera") == true
+                    ? (storage.RecordingCount > 0 && mediaCapture.Status("camera") == "ready" ? "recording-pending" : mediaCapture.Status("camera")) : "disabled";
+                sourceStatus["microphone"] = ActivePolicy?.Allows("microphone") == true
+                    ? (storage.RecordingCount > 0 && mediaCapture.Status("microphone") == "ready" ? "recording-pending" : mediaCapture.Status("microphone")) : "disabled";
                 var reportedGap = sourceStatus["session"] == "sampling-gap" || sourceStatus["focus"] == "sampling-gap"
                     ? session.PendingGap : null;
                 await server.HeartbeatAsync(registered.Credentials, Program.Version, cachedPolicy?.Policy.Version ?? 0,
-                    storage.Count + storage.CaptureCount + storage.ShadowCount, QueueState, sourceStatus, stop.Token,
+                    storage.Count + storage.CaptureCount + storage.ShadowCount + storage.RecordingCount, QueueState, sourceStatus, stop.Token,
                     hostDomain, ipAddresses, activeAccount, Environment.MachineName, accountNames);
                 session.AcknowledgeGap(reportedGap);
             }
@@ -408,6 +438,7 @@ internal sealed class AgentContext : ApplicationContext
             keyboard.Boundary(flush: false);
             storage.ClearCaptures();
             storage.ClearShadows();
+            storage.ClearRecordings();
             screenStatus = "disabled";
             fault = "registration-rejected";
         }
@@ -450,6 +481,7 @@ internal sealed class AgentContext : ApplicationContext
                 keyboard.Boundary(flush: false);
                 storage.ClearCaptures();
                 storage.ClearShadows();
+                storage.ClearRecordings();
                 screenStatus = "disabled";
             }
             fault = registeredClient is not null && !serverMatches ? "server-origin-changed" : null;
@@ -752,6 +784,72 @@ internal sealed class AgentContext : ApplicationContext
         UpdateTray();
     }
 
+    private void HandleCapturedMedia(CapturedMedia clip)
+    {
+        var policy = ActivePolicy;
+        if (policy is null || !policy.Enabled || policy.Version != clip.PolicyVersion ||
+            !policy.Allows(clip.Category) || clip.Data.Length is <= 0 or > MediaContainer.MaxBytes)
+            return;
+        try
+        {
+            var recordingId = Guid.NewGuid();
+            var eventId = Guid.NewGuid();
+            var context = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["recordingId"] = recordingId.ToString("D"),
+                ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(clip.Data)),
+                ["fileName"] = clip.FileName,
+                ["fileSize"] = clip.Data.Length.ToString(CultureInfo.InvariantCulture),
+                ["mediaType"] = clip.MediaType,
+                ["format"] = clip.Format,
+                ["durationMs"] = clip.DurationMs.ToString(CultureInfo.InvariantCulture)
+            };
+            if (clip.Category is "video" or "camera")
+            {
+                context["width"] = clip.Width.ToString(CultureInfo.InvariantCulture);
+                context["height"] = clip.Height.ToString(CultureInfo.InvariantCulture);
+                context["frames"] = clip.Frames.ToString(CultureInfo.InvariantCulture);
+            }
+            if (clip.Category == "video")
+                context["target"] = policy.VideoTarget == "window" ? "window" : "screen";
+            if (!string.IsNullOrEmpty(clip.Application))
+                context["application"] = clip.Application;
+            if (!storage.Add(new ClientEvent(eventId, clip.OccurredAt, clip.Category, clip.Source, account,
+                    session.Session, clip.Action, "observed", context)))
+            {
+                queueFault = "queue-full-events-missed";
+                return;
+            }
+            storage.Add(new MediaRecording(recordingId, eventId, clip.Category, clip.FileName,
+                clip.MediaType, clip.Format, clip.DurationMs, clip.Width, clip.Height, clip.Frames, clip.Data,
+                clip.OccurredAt));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+            CryptographicException or InvalidOperationException or ArgumentException)
+        {
+            queueFault = "capture-write-failed";
+        }
+        UpdateTray();
+    }
+
+    private void UpdateRecordingIndicator(string[] channels)
+    {
+        if (uiDispatcher.InvokeRequired)
+        {
+            try { uiDispatcher.BeginInvoke(() => UpdateRecordingIndicator(channels)); }
+            catch (InvalidOperationException) { }
+            return;
+        }
+        try
+        {
+            recordingIndicator ??= new RecordingIndicator();
+            recordingIndicator.UpdateChannels(channels);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or ObjectDisposedException)
+        {
+        }
+    }
+
     private void CaptureScreen()
     {
         if (ActivePolicy is not { } policy || !CaptureAllowed)
@@ -885,6 +983,10 @@ internal sealed class AgentContext : ApplicationContext
             display += " (ввод)";
         else if (CaptureAllowed)
             display += ActivePolicy?.Allows("screen-continuous") == true ? " (непрерывная запись экрана)" : " (экран)";
+        if (ActivePolicy?.Allows("video") == true && mediaCapture.Status("video") == "recording" ||
+            ActivePolicy?.Allows("camera") == true && mediaCapture.Status("camera") == "recording" ||
+            ActivePolicy?.Allows("microphone") == true && mediaCapture.Status("microphone") == "recording")
+            display += " (идёт запись)";
         if (fault == "server-unavailable" && ActivePolicy?.Enabled == true)
             display += " (автономно)";
         else if (fault is not null && ActivePolicy?.Enabled == true)
@@ -1013,6 +1115,9 @@ internal sealed class AgentContext : ApplicationContext
             clipboard.Dispose();
             fileMonitor.Dispose();
             printSpool.Dispose();
+            mediaCapture.Dispose();
+            recordingIndicator?.Dispose();
+            uiDispatcher.Dispose();
             icon.ContextMenuStrip?.Dispose();
             icon.Dispose();
         }

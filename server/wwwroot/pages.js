@@ -1,6 +1,6 @@
 import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, icon, inputTime,
   id, link, list, listDetails, metadata, mfaKey, mono, panel, pill, reportControl, roleNames, safeDownload, severityNames,
-  table, title, val, accountDisplay, applicationLabel, openScreenshotDialog, personLabel } from './ui.js';
+  table, title, val, accountDisplay, applicationLabel, openScreenshotDialog, openRecordingDialog, personLabel } from './ui.js';
 import { calendarView, dayBounds, monthStart, timelineView } from './chronology.js';
 import { subjectSearch, timelineHref } from './subject-search.js';
 import { openAddToCaseDialog } from './case-link.js';
@@ -10,7 +10,8 @@ export const commonCategories = {
   administration: 'Администрирование', diagnostic: 'Диагностика', browser: 'Браузер', directory: 'Каталог',
   corporate: 'Корпоративный источник', security: 'Безопасность', 'test-screenshot': 'Тестовый снимок',
   file: 'Файлы и передача', print: 'Печать Windows', usb: 'USB-накопители',
-  keyboard: 'Ввод с клавиатуры', clipboard: 'Буфер обмена', screen: 'Снимки экрана', ai: 'Контроль ИИ',
+  keyboard: 'Ввод с клавиатуры', clipboard: 'Буфер обмена', screen: 'Снимки экрана',
+  video: 'Видео рабочего стола', camera: 'Веб-камера', microphone: 'Микрофон', ai: 'Контроль ИИ',
   network: 'Сеть', mail: 'Почта', messenger: 'Мессенджеры',
 };
 const policyCategories = { ...commonCategories, screen: 'Периодические снимки экрана',
@@ -22,7 +23,8 @@ const eventOrigins = { browser: 'Браузер', 'windows-security': 'Журн�
   keycloak: 'Keycloak',
   'document-gateway': 'Документный шлюз', 'windows-print': 'Журнал печати Windows',
   'windows-keyboard': 'Ввод с клавиатуры Windows', 'windows-clipboard': 'Буфер обмена Windows',
-  'windows-screen': 'Снимки экрана Windows',
+  'windows-screen': 'Снимки экрана Windows', 'windows-video': 'Видео рабочего стола Windows',
+  'windows-camera': 'Веб-камера Windows', 'windows-microphone': 'Микрофон Windows',
   'windows-file-audit': 'Доступ к файлам Windows', 'windows-file-ops': 'Файловые операции Windows',
   'windows-usb-audit': 'USB-накопители Windows', 'windows-usb-device': 'Съёмные носители Windows',
   'windows-print-spool': 'Спулер печати Windows', 'windows-usb-control': 'Управление USB и ВНИ',
@@ -112,6 +114,13 @@ function eventDetail(event, { caseId, forSubject, canReadScreenshots } = {}) {
     button('Открыть снимок экрана', { symbol: 'images', onclick: () => openScreenshotDialog({
       src: screenshotUrl, deviceName: event.eventHostname || event.deliveryHostname || event.hostname || '',
       userName: person, occurredAt: event.occurredAt,
+    }) })),
+  event.context?.recordingId && h('div', { class: 'actions' },
+    button('Открыть запись', { symbol: 'monitor', onclick: () => openRecordingDialog({
+      recordingId: event.context.recordingId, title: event.actionLabel || event.action,
+      deviceName: event.eventHostname || event.deliveryHostname || event.hostname || '',
+      userName: person, occurredAt: event.occurredAt, fileName: event.context.fileName || '',
+      format: event.context.format || '', mediaType: event.context.mediaType || '', category: event.category,
     }) })),
   event.context && disclosure('Технический контекст', h('div', { class: 'context' }, metadata(event.context)))];
 }
@@ -917,6 +926,40 @@ export async function policies(main, { refresh }) {
       value: current.screenJpegQuality ?? 55 }),
     field('Длинная сторона снимка, пикселей', 'screenMaxSide', { type: 'number', required: true, min: 800, max: 2560,
       value: current.screenMaxSide ?? 1280 }),
+    field('Длительность записи видео экрана, сек', 'videoDurationSeconds', { type: 'number', required: true, min: 3, max: 60,
+      value: current.videoDurationSeconds ?? 10, hint: 'Один фрагмент видео; каждый фрагмент сохраняется отдельным событием и файлом.' }),
+    field('Интервал между записями видео экрана, сек', 'videoIntervalSeconds', { type: 'number', required: true, min: 30, max: 3600,
+      value: current.videoIntervalSeconds ?? 300 }),
+    field('Частота кадров видео экрана, мс', 'videoFrameIntervalMs', { type: 'number', required: true, min: 200, max: 5000,
+      value: current.videoFrameIntervalMs ?? 500, hint: 'Пауза между JPEG-кадрами: 200–5000 мс.' }),
+    field('Качество JPEG видео экрана', 'videoJpegQuality', { type: 'number', required: true, min: 40, max: 85,
+      value: current.videoJpegQuality ?? 55 }),
+    field('Длинная сторона кадра видео, пикселей', 'videoMaxSide', { type: 'number', required: true, min: 800, max: 2560,
+      value: current.videoMaxSide ?? 1280 }),
+    field('Максимальный размер видеофрагмента, байт', 'videoMaxBytes', { type: 'number', required: true, min: 65536, max: 8388608,
+      value: current.videoMaxBytes ?? 4194304 }),
+    field('Область записи видео', 'videoTarget', { choices: { screen: 'Весь рабочий стол', window: 'Активное окно' },
+      value: current.videoTarget || 'screen', hint: 'Индикатор записи и статус модуля видны пользователю и в heartbeat.' }),
+    field('Длительность записи камеры, сек', 'cameraDurationSeconds', { type: 'number', required: true, min: 3, max: 60,
+      value: current.cameraDurationSeconds ?? 10 }),
+    field('Интервал между записями камеры, сек', 'cameraIntervalSeconds', { type: 'number', required: true, min: 30, max: 3600,
+      value: current.cameraIntervalSeconds ?? 300 }),
+    field('Частота кадров камеры, мс', 'cameraFrameIntervalMs', { type: 'number', required: true, min: 200, max: 5000,
+      value: current.cameraFrameIntervalMs ?? 500 }),
+    field('Качество JPEG камеры', 'cameraJpegQuality', { type: 'number', required: true, min: 40, max: 85,
+      value: current.cameraJpegQuality ?? 55 }),
+    field('Длинная сторона кадра камеры, пикселей', 'cameraMaxSide', { type: 'number', required: true, min: 800, max: 2560,
+      value: current.cameraMaxSide ?? 1280 }),
+    field('Максимальный размер фрагмента камеры, байт', 'cameraMaxBytes', { type: 'number', required: true, min: 65536, max: 8388608,
+      value: current.cameraMaxBytes ?? 4194304 }),
+    field('Длительность записи микрофона, сек', 'microphoneDurationSeconds', { type: 'number', required: true, min: 3, max: 60,
+      value: current.microphoneDurationSeconds ?? 10 }),
+    field('Интервал между записями микрофона, сек', 'microphoneIntervalSeconds', { type: 'number', required: true, min: 30, max: 3600,
+      value: current.microphoneIntervalSeconds ?? 300 }),
+    field('Частота дискретизации микрофона, Гц', 'microphoneSampleRate', { type: 'number', required: true, min: 8000, max: 48000,
+      value: current.microphoneSampleRate ?? 16000, hint: 'PCM 16 бит, моно; файл WAV.' }),
+    field('Максимальный размер записи микрофона, байт', 'microphoneMaxBytes', { type: 'number', required: true, min: 65536, max: 8388608,
+      value: current.microphoneMaxBytes ?? 8388608 }),
     field('Приложения ввода с клавиатуры', 'keyboardApplications', { type: 'textarea', rows: 3,
       value: list(current.keyboardApplications ?? ['*']).join('\n'),
       hint: 'По одному имени EXE на строку; * разрешает все приложения. Поля ввода паролей, менеджеры паролей и экран входа не записываются всегда.' }),
@@ -951,6 +994,23 @@ export async function policies(main, { refresh }) {
         screenEventDelaySeconds: Number(data.get('screenEventDelaySeconds')),
         screenJpegQuality: Number(data.get('screenJpegQuality')),
         screenMaxSide: Number(data.get('screenMaxSide')),
+        videoDurationSeconds: Number(data.get('videoDurationSeconds')),
+        videoIntervalSeconds: Number(data.get('videoIntervalSeconds')),
+        videoFrameIntervalMs: Number(data.get('videoFrameIntervalMs')),
+        videoJpegQuality: Number(data.get('videoJpegQuality')),
+        videoMaxSide: Number(data.get('videoMaxSide')),
+        videoMaxBytes: Number(data.get('videoMaxBytes')),
+        videoTarget: data.get('videoTarget'),
+        cameraDurationSeconds: Number(data.get('cameraDurationSeconds')),
+        cameraIntervalSeconds: Number(data.get('cameraIntervalSeconds')),
+        cameraFrameIntervalMs: Number(data.get('cameraFrameIntervalMs')),
+        cameraJpegQuality: Number(data.get('cameraJpegQuality')),
+        cameraMaxSide: Number(data.get('cameraMaxSide')),
+        cameraMaxBytes: Number(data.get('cameraMaxBytes')),
+        microphoneDurationSeconds: Number(data.get('microphoneDurationSeconds')),
+        microphoneIntervalSeconds: Number(data.get('microphoneIntervalSeconds')),
+        microphoneSampleRate: Number(data.get('microphoneSampleRate')),
+        microphoneMaxBytes: Number(data.get('microphoneMaxBytes')),
         keyboardApplications: data.get('keyboardApplications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         keyboardExcludedApplications: data.get('keyboardExcludedApplications').split(/\r?\n/).map((value) => value.trim()).filter(Boolean),
         fileShadowCopyEnabled: data.has('fileShadowCopyEnabled'), printShadowEnabled: data.has('printShadowEnabled'),
@@ -988,6 +1048,23 @@ export async function policies(main, { refresh }) {
     edit.elements.screenEventDelaySeconds.value = preset.screenEventDelaySeconds ?? 60;
     edit.elements.screenJpegQuality.value = preset.screenJpegQuality ?? 55;
     edit.elements.screenMaxSide.value = preset.screenMaxSide ?? 1280;
+    edit.elements.videoDurationSeconds.value = preset.videoDurationSeconds ?? 10;
+    edit.elements.videoIntervalSeconds.value = preset.videoIntervalSeconds ?? 300;
+    edit.elements.videoFrameIntervalMs.value = preset.videoFrameIntervalMs ?? 500;
+    edit.elements.videoJpegQuality.value = preset.videoJpegQuality ?? 55;
+    edit.elements.videoMaxSide.value = preset.videoMaxSide ?? 1280;
+    edit.elements.videoMaxBytes.value = preset.videoMaxBytes ?? 4194304;
+    edit.elements.videoTarget.value = preset.videoTarget || 'screen';
+    edit.elements.cameraDurationSeconds.value = preset.cameraDurationSeconds ?? 10;
+    edit.elements.cameraIntervalSeconds.value = preset.cameraIntervalSeconds ?? 300;
+    edit.elements.cameraFrameIntervalMs.value = preset.cameraFrameIntervalMs ?? 500;
+    edit.elements.cameraJpegQuality.value = preset.cameraJpegQuality ?? 55;
+    edit.elements.cameraMaxSide.value = preset.cameraMaxSide ?? 1280;
+    edit.elements.cameraMaxBytes.value = preset.cameraMaxBytes ?? 4194304;
+    edit.elements.microphoneDurationSeconds.value = preset.microphoneDurationSeconds ?? 10;
+    edit.elements.microphoneIntervalSeconds.value = preset.microphoneIntervalSeconds ?? 300;
+    edit.elements.microphoneSampleRate.value = preset.microphoneSampleRate ?? 16000;
+    edit.elements.microphoneMaxBytes.value = preset.microphoneMaxBytes ?? 8388608;
     edit.querySelector('input[name="fileShadowCopyEnabled"]').checked = preset.fileShadowCopyEnabled === true;
     edit.querySelector('input[name="printShadowEnabled"]').checked = preset.printShadowEnabled === true;
     edit.elements.shadowMaxBytes.value = preset.shadowMaxBytes ?? 1048576;
@@ -1013,7 +1090,8 @@ export async function policies(main, { refresh }) {
       pill(text, activeCategories.includes(key) ? 'good' : 'neutral'))),
     h('small', { class: 'subtle' }, `Клавиатура: приложения — ${list(current.keyboardApplications).join(', ') || '*'}`
       + `; исключено — ${list(current.keyboardExcludedApplications).join(', ') || 'нет'}.`),
-    h('small', { class: 'subtle' }, 'Файловые операции и копирование на USB атрибутируются по ETW Microsoft-Windows-Kernel-File в службе DLPsimpleDeviceControl; статус «ETW-атрибуция инициатора» виден в покрытии источников.')));
+    h('small', { class: 'subtle' }, 'Файловые операции и копирование на USB атрибутируются по ETW Microsoft-Windows-Kernel-File в службе DLPsimpleDeviceControl; статус «ETW-атрибуция инициатора» виден в покрытии источников.'),
+    h('small', { class: 'subtle' }, 'Видео экрана, веб-камера и микрофон включаются только явными категориями. Во время записи пользователь видит индикатор «Идёт запись», а статусы модулей видео/камера/микрофон передаются в heartbeat и покрытие источников.')));
   const history = items.map((item) => [mono(item.version), groupLabel(item.group), pill(item.enabled ? 'Включён' : 'Выключен', item.enabled ? 'good' : 'neutral'),
     list(item.categories).map(categoryName).join(', ') || '—', val(item.description), item === versions.get(item.group || '') ? 'Текущая версия' : button('Вернуть', { onclick: async () => {
       if (!await confirmAction('Вернуть настройки политики?', `Версия ${item.version} станет основой действующей политики.`, 'Вернуть настройки')) return;
@@ -1198,6 +1276,9 @@ export async function audits(main, { refresh }) {
     delete_device: 'Удаление компьютера', delete_screenshot: 'Удаление снимка экрана',
     delete_device_screenshots: 'Очистка снимков компьютера', view_device_screenshots: 'Просмотр списка снимков экрана',
     retention_delete_screenshots: 'Удаление снимков экрана по сроку хранения',
+    view_recording: 'Просмотр видеозаписи или аудиозаписи', view_device_recordings: 'Просмотр списка записей компьютера',
+    delete_recording: 'Удаление записи', delete_device_recordings: 'Очистка записей компьютера',
+    retention_delete_recordings: 'Удаление записей по сроку хранения',
     save_remote_install_account: 'Сохранение учётной записи удалённой установки',
     remove_remote_install_account: 'Удаление учётной записи удалённой установки',
     update_fleet_group: 'Изменение структуры групп', schedule_windows_pilot: 'Назначение пилота Windows',
@@ -1442,6 +1523,8 @@ export async function settings(main, { session, refresh }) {
       value: data.screenshotRetentionDays ?? 14, hint: 'Снимки, привязанные к расследованиям, не удаляются автоматически.' }),
     field('Срок хранения данных контроля ИИ, дней', 'aiRetentionDays', { type: 'number', required: true, min: 1, max: 3650,
       value: data.aiRetentionDays ?? 30, hint: 'События контроля ИИ и ИИ-инвентарь. Связанные с расследованиями события не удаляются.' }),
+    field('Срок хранения видео, камеры и микрофона, дней', 'recordingRetentionDays', { type: 'number', required: true, min: 1, max: 3650,
+      value: data.recordingRetentionDays ?? 7, hint: 'Файлы записей и их события. Записи в расследованиях и открытых инцидентах не удаляются автоматически.' }),
     h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'apiEnabled', checked: data.apiEnabled === true }),
       'Разрешить публичный API (по умолчанию выключен)'),
     originField,
@@ -1450,6 +1533,7 @@ export async function settings(main, { session, refresh }) {
     body.retentionDays = Number(body.retentionDays);
     body.screenshotRetentionDays = Number(body.screenshotRetentionDays);
     body.aiRetentionDays = Number(body.aiRetentionDays);
+    body.recordingRetentionDays = Number(body.recordingRetentionDays);
     body.apiEnabled = values.has('apiEnabled');
     const updated = await api('/settings', { method: 'PATCH', body });
     savedAddress.textContent = updated.publicOrigin;
