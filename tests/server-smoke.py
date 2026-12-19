@@ -451,7 +451,8 @@ def verify_shadow_copies(call, item):
                       session="2", action="file-created", result="observed",
                       context={"scopeId": "corp", "relativePath": r"Reports\example.txt",
                                "policyVersion": str(policy["version"]), "application": "notepad.exe",
-                               **shadow_fields})
+                               "initiatorPid": "4242", "initiatorApplication": "explorer.exe",
+                               "initiatorSource": "etw", **shadow_fields})
     rename = dict(item, id=str(uuid.uuid4()), category="file", source="windows-file-ops", account=sid,
                   session="2", action="file-renamed", result="observed",
                   context={"scopeId": "corp", "relativePath": r"Reports\renamed.txt",
@@ -466,7 +467,8 @@ def verify_shadow_copies(call, item):
                     "fileName": "00042.SPL", "fileSize": str(len(print_content)),
                     "mediaType": "application/octet-stream", "shadowTruncated": "false"}
     print_event = dict(item, id=str(uuid.uuid4()), category="print", source="windows-print-spool", account=sid,
-                       session="2", action="print-shadow-captured", result="observed", context=dict(print_fields))
+                       session="2", action="print-shadow-captured", result="observed",
+                       context=dict(print_fields, initiatorSource="print-owner"))
     invalid = [
         dict(file_event, id=str(uuid.uuid4()), context=dict(file_event["context"], scopeId="other")),
         dict(file_event, id=str(uuid.uuid4()), context=dict(file_event["context"], policyVersion=str(policy["version"] - 1))),
@@ -478,6 +480,10 @@ def verify_shadow_copies(call, item):
         dict(usb_mount, id=str(uuid.uuid4()), source="windows-usb-audit"),
         dict(print_event, id=str(uuid.uuid4()), context={k: v for k, v in print_fields.items() if k != "shadowId"}),
         dict(print_event, id=str(uuid.uuid4()), source="windows-print", action="print-job-completed", result="reported"),
+        dict(file_event, id=str(uuid.uuid4()), context=dict(file_event["context"], initiatorSource="unknown")),
+        dict(file_event, id=str(uuid.uuid4()), context={k: v for k, v in file_event["context"].items() if k != "initiatorPid"}),
+        dict(file_event, id=str(uuid.uuid4()), context=dict(file_event["context"], initiatorSource="active-user-fallback")),
+        dict(print_event, id=str(uuid.uuid4()), context=dict(print_event["context"], initiatorPid="99")),
     ]
     response = call("POST", "/device/events", key=key,
                     data={"events": [file_event, rename, usb_mount, print_event] + invalid})
@@ -486,10 +492,17 @@ def verify_shadow_copies(call, item):
     stored = {row["id"]: row for row in call("GET", params("/events", deviceId=device["deviceId"]), actor="analyst")}
     expect(stored[file_event["id"]]["context"]["shadowId"] == shadow_id and
            stored[file_event["id"]]["actionLabel"] == "Создан файл" and
+           stored[file_event["id"]]["initiatorProcessId"] == 4242 and
+           stored[file_event["id"]]["initiatorApplication"] == "explorer.exe" and
+           stored[file_event["id"]]["initiatorSource"] == "etw" and
+           stored[file_event["id"]]["initiatorAccount"] == sid and
+           stored[file_event["id"]]["initiatorSession"] == "2" and
            stored[rename["id"]]["context"]["previousPath"] == r"Reports\example.txt" and
+           stored[rename["id"]]["initiatorProcessId"] is None and
            stored[usb_mount["id"]]["context"]["mountPoint"] == "E:\\" and
-           stored[print_event["id"]]["actionLabel"] == "Сохранена теневая копия задания печати",
-           "new Windows sources are displayed with canonical metadata")
+           stored[print_event["id"]]["actionLabel"] == "Сохранена теневая копия задания печати" and
+           stored[print_event["id"]]["initiatorSource"] == "print-owner",
+           "new Windows sources are displayed with canonical metadata and initiator attribution")
 
     def upload(shadow, event_id, category, filename, media, *, data=content, expected=204):
         query = urllib.parse.urlencode({"eventId": event_id, "category": category, "filename": filename,
@@ -516,14 +529,15 @@ def verify_shadow_copies(call, item):
     call("GET", f"/shadow-copies/{uuid.uuid4()}", actor="analyst", status=404)
     call("POST", "/device/heartbeat", key=key, status=204,
          data={"version": "0.19.0", "policyVersion": policy["version"], "queueDepth": 0, "error": "",
-               "sourceStatus": {"file-ops": "ready", "print-spool": "ready", "usb-device": "ready"}})
+               "sourceStatus": {"file-ops": "ready", "print-spool": "ready", "usb-device": "ready", "etw": "ready"}})
     now = dt.datetime.now(dt.timezone.utc)
     window = {"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": (now + dt.timedelta(minutes=1)).isoformat()}
     coverage = {row["source"]: row for row in call("GET", params("/events/coverage/" + device["deviceId"], **window),
                                                     actor="analyst")["sources"]}
     expect(coverage["file-ops"]["count"] == 2 and coverage["file-ops"]["status"] == "ready" and
            coverage["print-spool"]["count"] == 1 and coverage["print-spool"]["status"] == "ready" and
-           coverage["usb-device"]["count"] == 1 and coverage["usb-device"]["status"] == "ready",
+           coverage["usb-device"]["count"] == 1 and coverage["usb-device"]["status"] == "ready" and
+           coverage["etw"]["status"] == "ready",
            "new Windows channels have coverage counts and agent diagnostics")
 
 
@@ -550,7 +564,8 @@ def verify_usb_control(call, item):
            basic["usbControlEnabled"] is False, "policy presets carry USB control defaults")
     rules = call("GET", "/rules/presets", actor="owner")
     expect(any(row["key"] == "usb-device-blocked" and row["category"] == "usb" for row in rules) and
-           any(row["key"] == "usb-file-copied" and row["category"] == "usb" for row in rules),
+           any(row["key"] == "usb-file-copied" and row["category"] == "usb" for row in rules) and
+           any(row["key"] == "usb-write-blocked" and row["category"] == "usb" for row in rules),
            "USB rule presets are available")
     token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
     device = call("POST", "/enroll", data={"token": token, "hostname": "usb-control-test",
@@ -570,7 +585,13 @@ def verify_usb_control(call, item):
                     context=dict(base_ctx, volumeSerial="33445566", usbPolicyMode="readonly", usbDecision="readonly"))
     copied = dict(mounted, id=str(uuid.uuid4()), action="usb-file-copied",
                   context=dict(base_ctx, relativePath=r"Docs\file.txt", fileName="file.txt", fileSize="12",
-                               mediaType="text/plain"))
+                               mediaType="text/plain", initiatorPid="5151", initiatorApplication="explorer.exe",
+                               initiatorSource="etw"))
+    blocked_write = dict(mounted, id=str(uuid.uuid4()), action="usb-write-blocked",
+                         context=dict(base_ctx, usbPolicyMode="readonly", usbDecision="readonly",
+                                      relativePath=r"Docs\blocked.txt", fileName="blocked.txt",
+                                      initiatorPid="5252", initiatorApplication="notepad.exe",
+                                      initiatorSource="etw"))
     mtp = dict(mounted, id=str(uuid.uuid4()), action="usb-volume-mounted",
                context=dict(base_ctx, deviceClass="mtp", deviceInstanceId=r"USB\VID_1234&PID_ABCD\PHONE",
                             volumeSerial="MTP:abcdef", hardwareSerial="PHONE", mountPoint="",
@@ -585,16 +606,28 @@ def verify_usb_control(call, item):
         dict(copied, id=str(uuid.uuid4()), context=dict(copied["context"], relativePath=r"..\escape.txt")),
         dict(copied, id=str(uuid.uuid4()), context={k: v for k, v in copied["context"].items() if k != "fileSize"}),
         dict(mounted, id=str(uuid.uuid4()), context=dict(base_ctx, usbDecision="unknown")),
+        dict(blocked_write, id=str(uuid.uuid4()), context={k: v for k, v in blocked_write["context"].items()
+                                                          if k != "initiatorSource"}),
+        dict(blocked_write, id=str(uuid.uuid4()), context=dict(blocked_write["context"], usbDecision="allowed")),
+        dict(blocked_write, id=str(uuid.uuid4()), context=dict(blocked_write["context"], initiatorPid="abc")),
+        dict(copied, id=str(uuid.uuid4()), context=dict(copied["context"], initiatorSource="active-user-fallback")),
     ]
     response = call("POST", "/device/events", key=key,
-                    data={"events": [mounted, blocked, readonly, copied, mtp] + invalid})
-    expect(response == {"accepted": 5, "discarded": len(invalid), "duplicates": 0},
+                    data={"events": [mounted, blocked, readonly, copied, blocked_write, mtp] + invalid})
+    expect(response == {"accepted": 6, "discarded": len(invalid), "duplicates": 0},
            f"typed USB control contract: {response}")
     stored = {row["id"]: row for row in call("GET", params("/events", deviceId=device["deviceId"]), actor="analyst")}
     expect(stored[blocked["id"]]["actionLabel"] == "Заблокирован носитель SYNTHETIC" and
            stored[copied["id"]]["context"]["relativePath"] == r"Docs\file.txt" and
+           stored[copied["id"]]["initiatorProcessId"] == 5151 and
+           stored[copied["id"]]["initiatorApplication"] == "explorer.exe" and
+           stored[copied["id"]]["initiatorSource"] == "etw" and
+           stored[blocked_write["id"]]["actionLabel"] == "Попытка записи на заблокированный внешний носитель" and
+           stored[blocked_write["id"]]["initiatorProcessId"] == 5252 and
+           stored[blocked_write["id"]]["initiatorApplication"] == "notepad.exe" and
+           stored[blocked_write["id"]]["context"]["relativePath"] == r"Docs\blocked.txt" and
            stored[mtp["id"]]["context"]["deviceClass"] == "mtp",
-           "USB control events are displayed with labels and metadata")
+           "USB control events are displayed with labels, initiator metadata and evidence")
     media = call("GET", "/external-media", actor="analyst")
     flash = next(row for row in media if row["volumeSerial"] == "1A2B3C4D")
     expect(flash["deviceClass"] == "flash" and flash["hardwareSerial"] == "SERIAL123" and
@@ -626,7 +659,7 @@ def verify_usb_control(call, item):
     window = {"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": (now + dt.timedelta(minutes=1)).isoformat()}
     coverage = {row["source"]: row for row in call("GET", params("/events/coverage/" + device["deviceId"], **window),
                                                     actor="analyst")["sources"]}
-    expect(coverage["usb-control"]["count"] == 5 and coverage["usb-control"]["status"] == "blocking" and
+    expect(coverage["usb-control"]["count"] == 6 and coverage["usb-control"]["status"] == "blocking" and
            coverage["usb-device"]["status"] == "disabled",
            "USB control channel has coverage counts and diagnostics")
 

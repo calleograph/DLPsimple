@@ -30,6 +30,8 @@ const supportedFields = {
   fileName: 'Имя файла', fileSize: 'Размер файла, байт', mediaType: 'Тип файла', direction: 'Направление',
   service: 'Сервис или узел', formAction: 'Адрес отправки формы', formMethod: 'Метод формы',
   formFieldCount: 'Число полей формы', formFields: 'Типы полей формы',
+  initiatorPid: 'PID инициатора (ETW)', initiatorApplication: 'Приложение-инициатор (ETW)',
+  initiatorSource: 'Источник атрибуции инициатора',
 };
 const modes = { equals: 'Точное совпадение', contains: 'Содержит', regex: 'Регулярное выражение', dictionary: 'Словарь',
   detector: 'Встроенный детектор (ru-inn, ru-snils, bank-card, email, password-like)' };

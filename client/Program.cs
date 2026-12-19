@@ -179,8 +179,9 @@ internal sealed class AgentContext : ApplicationContext
             keyboard.Observe(ActivePolicy, inputStatus);
             keyboard.FlushDue();
             clipboard.Observe(ActivePolicy, inputStatus);
-            fileMonitor.Observe(ActivePolicy);
-            usbMonitor.Observe(DeviceControlStatusReader.ReadFresh() is null ? ActivePolicy : null);
+            var control = DeviceControlStatusReader.ReadFresh();
+            fileMonitor.Observe(control?.Etw == "ready" && ActivePolicy?.Allows("file") == true ? null : ActivePolicy);
+            usbMonitor.Observe(control is null ? ActivePolicy : null);
             aiMonitor.Observe(ActivePolicy);
             networkMonitor.Observe(ActivePolicy);
             mailMonitor.Observe(ActivePolicy);
@@ -374,8 +375,11 @@ internal sealed class AgentContext : ApplicationContext
                 sourceStatus["focus"] = ActivePolicy?.Allows("application") == true ? session.FocusStatus : "disabled";
                 sourceStatus["keyboard"] = ActivePolicy?.Allows("keyboard") == true ? keyboard.Status : "disabled";
                 sourceStatus["clipboard"] = ActivePolicy?.Allows("clipboard") == true ? clipboard.Status : "disabled";
-                sourceStatus["file-ops"] = ActivePolicy?.Allows("file") == true ? fileMonitor.Status : "disabled";
                 var usbControl = DeviceControlStatusReader.ReadFresh();
+                sourceStatus["file-ops"] = ActivePolicy?.Allows("file") == true
+                    ? (usbControl?.Etw == "ready" ? "ready" : fileMonitor.Status) : "disabled";
+                sourceStatus["etw"] = ActivePolicy is { } etwPolicy && (etwPolicy.Allows("file") || etwPolicy.Allows("usb"))
+                    ? usbControl?.Etw ?? "service-unavailable" : "disabled";
                 sourceStatus["print-spool"] = ActivePolicy?.Allows("print") == true
                     ? (usbControl is not null ? usbControl.PrintSpool ?? "disabled" : printSpool.Status) : "disabled";
                 sourceStatus["usb-device"] = ActivePolicy?.Allows("usb") == true && usbControl is null ? usbMonitor.Status : "disabled";
@@ -649,7 +653,7 @@ internal sealed class AgentContext : ApplicationContext
     }
 
     private void HandleFileOperation(string action, DateTime at, Dictionary<string, string> context, byte[]? shadow,
-        string? fileName, string? mediaType, bool truncated)
+        string? fileName, string? mediaType, bool truncated, InitiatorInfo? initiator)
     {
         var policy = ActivePolicy;
         if (policy?.Allows("file") != true)

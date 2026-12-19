@@ -63,7 +63,7 @@ const sourceLabels = {
   'print-spool': 'Спулер печати Windows',
   'windows-screen': 'Снимки экрана Windows',
   'windows-ai': 'Контроль ИИ Windows', 'windows-network': 'Сетевые соединения и DNS Windows',
-  'windows-mail': 'Почта Windows', 'managed-browser': 'Управляемый браузер',
+  'windows-mail': 'Почта Windows', 'managed-browser': 'Управляемый браузер', etw: 'ETW-атрибуция инициатора',
 };
 const statusLabels = {
   disabled: 'Выключено у источника', ready: 'Доступен', 'access-denied': 'Нет доступа к журналу',
@@ -88,6 +88,7 @@ const statusLabels = {
   'not-registered': 'Служба не зарегистрирована', 'registration-rejected': 'Регистрация отклонена',
   'waiting-for-policy': 'Ожидание политики', 'service-unavailable': 'Служба недоступна', stopped: 'Остановлена',
   'session-state-unavailable': 'Состояние сеанса недоступно', ready_text: 'Готов',
+  'etw-unavailable': 'ETW-сессия недоступна',
 };
 const statusTone = (status) => {
   if (['ready', 'matching-events-observed', 'bookmark-recovered', 'no-matching-events', 'monitor', 'blocking', 'readonly'].includes(status)) return 'good';
@@ -171,6 +172,7 @@ function eventContextRows(event, limit = 7) {
     sender: 'Отправитель', recipients: 'Получатели', subject: 'Тема', attachmentCount: 'Вложений',
     attachmentNames: 'Имена вложений', formAction: 'Адрес отправки формы', formMethod: 'Метод формы',
     formFieldCount: 'Полей формы', formFields: 'Типы полей формы', messageText: 'Текст сообщения',
+    initiatorPid: 'PID инициатора', initiatorApplication: 'Приложение-инициатор', initiatorSource: 'Источник атрибуции',
   };
   return Object.entries(context).filter(([key, value]) => !hidden.has(key) && value !== '' && value !== null
     && value !== undefined).slice(0, limit).map(([key, value]) => {

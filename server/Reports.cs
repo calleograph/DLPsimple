@@ -191,13 +191,16 @@ internal static class Reports
             "windows-clipboard" when item.Origin == "windows" => ["application"],
             "windows-file-ops" when item.Origin == "windows" =>
                 ["scopeId", "relativePath", "previousPath", "application", "policyVersion", "fileName", "fileSize",
-                 "mediaType", "shadowId", "sha256", "shadowTruncated"],
+                 "mediaType", "shadowId", "sha256", "shadowTruncated", "initiatorPid", "initiatorApplication",
+                 "initiatorSource"],
             "windows-usb-device" when item.Origin == "windows" => ["mountPoint", "volumeLabel", "fileSystem", "volumeSerial"],
             "windows-usb-control" when item.Origin == "windows" =>
                 ["mountPoint", "volumeLabel", "fileSystem", "volumeSerial", "hardwareSerial", "deviceClass",
                  "deviceInstanceId", "vidPid", "totalBytes", "usbPolicyMode", "usbDecision", "relativePath",
-                 "fileName", "fileSize", "mediaType"],
-            "windows-print-spool" when item.Origin == "windows" => ["fileName", "fileSize", "mediaType", "shadowId", "sha256", "shadowTruncated"],
+                 "fileName", "fileSize", "mediaType", "initiatorPid", "initiatorApplication", "initiatorSource"],
+            "windows-print-spool" when item.Origin == "windows" =>
+                ["fileName", "fileSize", "mediaType", "shadowId", "sha256", "shadowTruncated", "initiatorPid",
+                 "initiatorApplication", "initiatorSource"],
             "windows-screen" when item.Origin == "windows" => ["screenshotId", "sha256", "width", "height"],
             "windows-network" when item.Origin == "windows" =>
                 ["domain", "queryType", "protocol", "application", "processId", "remoteAddress", "remotePort",

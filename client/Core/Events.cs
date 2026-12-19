@@ -346,3 +346,15 @@ public static class WindowsEvents
         return name.ToLowerInvariant();
     }
 }
+
+public sealed record InitiatorInfo(string Sid, int SessionId, int ProcessId, string? Application, string Source)
+{
+    public void Apply(Dictionary<string, string> context)
+    {
+        if (ProcessId > 0)
+            context["initiatorPid"] = ProcessId.ToString(CultureInfo.InvariantCulture);
+        if (!string.IsNullOrEmpty(Application))
+            context["initiatorApplication"] = Application;
+        context["initiatorSource"] = Source;
+    }
+}

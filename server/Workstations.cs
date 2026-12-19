@@ -59,6 +59,7 @@ internal static class Workstations
                 ('windows','print-spool','print-spool',ARRAY['print']),
                 ('windows','usb-device','usb-device',ARRAY['usb']),
                 ('windows','usb-control','usb-control',ARRAY['usb']),
+                ('windows','etw','etw',ARRAY['file','usb']),
                 ('windows','clipboard','clipboard',ARRAY['clipboard']),
                 ('windows','network','network',ARRAY['network']),
                 ('windows','mail','mail',ARRAY['mail']),

@@ -85,6 +85,9 @@ function eventDetail(event, { caseId, forSubject, canReadScreenshots } = {}) {
     ['Произошло', date(event.occurredAt)], ['Получено сервером', date(event.receivedAt)],
     ['Пользователь', person], ...(assigned ? [['Назначенная учётная запись', assigned]] : []),
     ['Сеанс', event.session], ['Заголовок окна', event.context?.windowTitle],
+    ...(event.context?.initiatorApplication || event.context?.initiatorPid
+      ? [['Инициатор', [event.context.initiatorApplication, event.context.initiatorPid ? `PID ${event.context.initiatorPid}` : null]
+          .filter(Boolean).join(' · ') + (event.context.initiatorSource ? ` (${event.context.initiatorSource})` : '')]] : []),
     ['Источник', event.source], ['Действие', event.actionLabel || event.action], ['Результат', event.resultLabel || event.result],
     ...(event.context?.fileName ? [['Файл', event.context.fileName]] : []),
     ...(event.context?.relativePath ? [['Путь в области', event.context.relativePath]] : []),
@@ -784,7 +787,7 @@ const sourceLabels = {
   'windows-screen': 'Снимки экрана Windows',
   'windows-ai': 'Контроль ИИ Windows',
   'windows-network': 'Сетевые соединения и DNS Windows', 'windows-mail': 'Почта Windows',
-  'managed-browser': 'Управляемый браузер',
+  'managed-browser': 'Управляемый браузер', etw: 'ETW-атрибуция инициатора',
 };
 const sourceStates = {
   disabled: 'Выключено у источника', ready: 'Доступен по последней проверке', 'access-denied': 'Нет доступа к журналу',
@@ -810,7 +813,7 @@ const sourceStates = {
   'source-unavailable': 'Нет доступа к API источника', 'unsupported-records': 'Есть записи вне утверждённой схемы',
   'no-matching-events': 'Источник не нашёл записей в области сбора', 'matching-events-observed': 'Есть записи штатного аудита',
   'input-desktop-unavailable': 'Недоступен интерактивный рабочий стол', 'batch-limit': 'Слишком большой период импорта',
-  'policy-rejected-events': 'Сервер отклонил часть записей',
+  'policy-rejected-events': 'Сервер отклонил часть записей', 'etw-unavailable': 'ETW-сессия недоступна',
 };
 
 function workstationDetails(deviceId) {
@@ -1009,7 +1012,8 @@ export async function policies(main, { refresh }) {
     h('div', { class: 'actions' }, Object.entries(policyCategories).map(([key, text]) =>
       pill(text, activeCategories.includes(key) ? 'good' : 'neutral'))),
     h('small', { class: 'subtle' }, `Клавиатура: приложения — ${list(current.keyboardApplications).join(', ') || '*'}`
-      + `; исключено — ${list(current.keyboardExcludedApplications).join(', ') || 'нет'}.`)));
+      + `; исключено — ${list(current.keyboardExcludedApplications).join(', ') || 'нет'}.`),
+    h('small', { class: 'subtle' }, 'Файловые операции и копирование на USB атрибутируются по ETW Microsoft-Windows-Kernel-File в службе DLPsimpleDeviceControl; статус «ETW-атрибуция инициатора» виден в покрытии источников.')));
   const history = items.map((item) => [mono(item.version), groupLabel(item.group), pill(item.enabled ? 'Включён' : 'Выключен', item.enabled ? 'good' : 'neutral'),
     list(item.categories).map(categoryName).join(', ') || '—', val(item.description), item === versions.get(item.group || '') ? 'Текущая версия' : button('Вернуть', { onclick: async () => {
       if (!await confirmAction('Вернуть настройки политики?', `Версия ${item.version} станет основой действующей политики.`, 'Вернуть настройки')) return;

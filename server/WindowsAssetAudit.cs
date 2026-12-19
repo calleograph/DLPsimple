@@ -12,15 +12,19 @@ internal static class WindowsAssetAudit
     internal const string UsbControlSource = "windows-usb-control";
     private static readonly string[] FileFields =
         ["eventId", "recordId", "scopeId", "relativePath", "accessMask", "application", "policyVersion"];
+    private static readonly string[] InitiatorFields = ["initiatorPid", "initiatorApplication", "initiatorSource"];
     private static readonly string[] FileOpsFields = ["scopeId", "relativePath", "previousPath", "application",
-        "policyVersion", "shadowId", "sha256", "fileName", "fileSize", "mediaType", "shadowTruncated"];
+        "policyVersion", "shadowId", "sha256", "fileName", "fileSize", "mediaType", "shadowTruncated",
+        .. InitiatorFields];
     private static readonly string[] UsbFields = ["eventId", "recordId", "protocol"];
     private static readonly string[] UsbDeviceFields = ["mountPoint", "volumeLabel", "fileSystem", "volumeSerial"];
     private static readonly string[] UsbControlFields = ["deviceClass", "deviceInstanceId", "volumeSerial",
         "hardwareSerial", "vidPid", "mountPoint", "volumeLabel", "fileSystem", "totalBytes", "usbPolicyMode",
         "usbDecision"];
     private static readonly string[] UsbControlCopyFields = [.. UsbControlFields, "relativePath", "fileName",
-        "fileSize", "mediaType"];
+        "fileSize", "mediaType", .. InitiatorFields];
+    private static readonly string[] UsbControlBlockedFields = [.. UsbControlFields, "relativePath", "fileName",
+        .. InitiatorFields];
 
     internal static bool ValidateUsbControl(string category, string action, string result, string account,
         string session, JsonElement policy, Dictionary<string, string> fields)
@@ -28,9 +32,10 @@ internal static class WindowsAssetAudit
         var mount = action is "usb-volume-mounted" or "usb-volume-unmounted";
         var enforcement = action is "usb-device-blocked" or "usb-device-readonly";
         var copy = action == "usb-file-copied";
+        var blockedWrite = action == "usb-write-blocked";
         if (category != "usb" || result != "observed" || !Devices.IsSid(account) ||
             session is not { Length: > 0 and <= 32 } || !session.All(char.IsAsciiDigit) ||
-            (!mount && !enforcement && !copy))
+            (!mount && !enforcement && !copy && !blockedWrite))
             return false;
         if (fields.GetValueOrDefault("deviceClass") is not ("flash" or "external-disk" or "cd-dvd" or "mtp" or "unknown") ||
             fields.GetValueOrDefault("deviceInstanceId") is not { Length: > 0 and <= 300 } instanceId ||
@@ -65,17 +70,26 @@ internal static class WindowsAssetAudit
                 (fields.GetValueOrDefault("usbPolicyMode") != "readonly" || fields.GetValueOrDefault("usbDecision") != "readonly"))
                 return false;
         }
-        if (copy)
+        if (copy || blockedWrite)
         {
             if (!WindowsFileScope.IsRelativePath(fields.GetValueOrDefault("relativePath")) ||
                 fields.GetValueOrDefault("fileName") is not { Length: > 0 and <= 160 } name ||
                 name.Any(character => char.IsControl(character) || character is '/' or '\\' or ':') ||
-                fields.GetValueOrDefault("fileSize") is not { Length: > 0 and <= 12 } sizeText ||
-                !long.TryParse(sizeText, NumberStyles.None, CultureInfo.InvariantCulture, out var size) || size <= 0 ||
-                fields.GetValueOrDefault("mediaType") is not { Length: > 0 and <= 128 } media ||
-                !Regex.IsMatch(media, @"\A[A-Za-z0-9][A-Za-z0-9.+-]*/[A-Za-z0-9][A-Za-z0-9.+-]*\z"))
+                blockedWrite && (fields.GetValueOrDefault("usbDecision") is not ("blocked" or "readonly") ||
+                    fields.GetValueOrDefault("initiatorSource") is not ("etw" or "active-user-fallback")) ||
+                !ValidateInitiator(fields))
                 return false;
-            Keep(UsbControlCopyFields);
+            if (copy)
+            {
+                if (fields.GetValueOrDefault("fileSize") is not { Length: > 0 and <= 12 } sizeText ||
+                    !long.TryParse(sizeText, NumberStyles.None, CultureInfo.InvariantCulture, out var size) || size <= 0 ||
+                    fields.GetValueOrDefault("mediaType") is not { Length: > 0 and <= 128 } media ||
+                    !Regex.IsMatch(media, @"\A[A-Za-z0-9][A-Za-z0-9.+-]*/[A-Za-z0-9][A-Za-z0-9.+-]*\z"))
+                    return false;
+                Keep(UsbControlCopyFields);
+            }
+            else
+                Keep(UsbControlBlockedFields);
             return true;
         }
         Keep(UsbControlFields);
@@ -86,6 +100,23 @@ internal static class WindowsAssetAudit
             foreach (var key in fields.Keys.Where(key => !allowed.Contains(key)).ToArray())
                 fields.Remove(key);
         }
+    }
+
+    internal static bool ValidateInitiator(Dictionary<string, string> fields)
+    {
+        var present = fields.Keys.Any(key => key is "initiatorPid" or "initiatorApplication" or "initiatorSource");
+        if (!present)
+            return true;
+        if (fields.GetValueOrDefault("initiatorSource") is not ("etw" or "print-owner" or "active-user-fallback"))
+            return false;
+        if (fields.GetValueOrDefault("initiatorSource") != "etw")
+            return !fields.ContainsKey("initiatorPid") && !fields.ContainsKey("initiatorApplication");
+        if (fields.GetValueOrDefault("initiatorPid") is not { Length: > 0 and <= 10 } pidText ||
+            !uint.TryParse(pidText, NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 4)
+            return false;
+        return !fields.TryGetValue("initiatorApplication", out var application) ||
+            application is { Length: > 0 and <= 100 } &&
+            Regex.IsMatch(application, @"\A[a-z0-9][a-z0-9 ._-]{0,95}\.exe\z");
     }
 
     internal static bool ValidateShadowFields(Dictionary<string, string> fields, bool require)
@@ -124,7 +155,7 @@ internal static class WindowsAssetAudit
                 return false;
             if (fields.TryGetValue("application", out var fileApplication) && !apps.Contains(fileApplication))
                 fields.Remove("application");
-            if (!ValidateShadowFields(fields, require: false))
+            if (!ValidateShadowFields(fields, require: false) || !ValidateInitiator(fields))
                 return false;
             if (fields.ContainsKey("shadowId") &&
                 (!policy.TryGetProperty("fileShadowCopyEnabled", out var fileEnabled) || !fileEnabled.GetBoolean()))

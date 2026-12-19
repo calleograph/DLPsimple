@@ -31,7 +31,8 @@ internal static partial class Devices
         "vidPid", "hardwareSerial", "totalBytes", "usbPolicyMode", "usbDecision",
         "remoteAddress", "remotePort", "localPort", "networkService", "queryType",
         "direction", "service", "sender", "recipients", "subject", "attachmentCount", "attachmentNames",
-        "formAction", "formMethod", "formFieldCount", "formFields"
+        "formAction", "formMethod", "formFieldCount", "formFields",
+        "initiatorPid", "initiatorApplication", "initiatorSource"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -747,18 +748,36 @@ internal static partial class Devices
                 fields.Remove("wtsSessionId");
                 fields.Remove("auditChange");
             }
+            if (source is not ("windows-file-ops" or "windows-usb-control" or "windows-print-spool"))
+            {
+                fields.Remove("initiatorPid");
+                fields.Remove("initiatorApplication");
+                fields.Remove("initiatorSource");
+            }
+            var initiatorSource = fields.GetValueOrDefault("initiatorSource") is { Length: > 0 } capturedSource
+                ? capturedSource : null;
+            int? initiatorPid = initiatorSource is not null &&
+                int.TryParse(fields.GetValueOrDefault("initiatorPid"), NumberStyles.None, CultureInfo.InvariantCulture, out var parsedPid) &&
+                parsedPid > 0 ? parsedPid : null;
+            var initiatorApplication = initiatorSource is not null &&
+                fields.GetValueOrDefault("initiatorApplication") is { Length: > 0 and <= 100 } capturedApp ? capturedApp : null;
             var context = JsonSerializer.Serialize(fields);
             var binding = browserBinding is not null && entry.OccurredAt.UtcDateTime >= browserBinding.BoundAt ? browserBinding : null;
             // Event context remains encrypted. Browser subject fields come from the server's binding.
             var changed = await Store.Execute(db, """
                 INSERT INTO events(id,device_id,occurred_at,category,source,account,account_name,session,action,result,context,
-                                   context_protected,subject_device_id,configured_account)
+                                   context_protected,subject_device_id,configured_account,
+                                   initiator_account,initiator_account_name,initiator_session,initiator_process_id,
+                                   initiator_application,initiator_source)
                 VALUES($1,$2,$3,$4,$5,NULLIF($6,''),$13,NULLIF($7,''),$8,NULLIF($9,''),'{}',$10,
-                       NULLIF($11,'00000000-0000-0000-0000-000000000000'::uuid),NULLIF($12,''))
+                       NULLIF($11,'00000000-0000-0000-0000-000000000000'::uuid),NULLIF($12,''),
+                       $14,$15,$16,$17,$18,$19)
                 ON CONFLICT (id) DO NOTHING
                 """, entry.Id, device, entry.OccurredAt.UtcDateTime, category, source, account, session, action, result,
                 secrets.Protect(Encoding.UTF8.GetBytes(context), $"event:{entry.Id}"), binding?.DeviceId ?? Guid.Empty,
-                binding?.Account ?? "", accountName);
+                binding?.Account ?? "", accountName,
+                initiatorSource is null ? null : account, initiatorSource is null ? null : accountName,
+                initiatorSource is null ? null : session, initiatorPid, initiatorApplication, initiatorSource);
             if (changed == 1)
             {
                 accepted++;
@@ -771,7 +790,7 @@ internal static partial class Devices
                 await ContentRules.Match(db, rules, entry.Id, category, source, account, action, result, fields);
                 if (source == "windows-usb-control" &&
                     action is "usb-volume-mounted" or "usb-volume-unmounted" or "usb-device-blocked" or
-                        "usb-device-readonly" or "usb-file-copied")
+                        "usb-device-readonly" or "usb-file-copied" or "usb-write-blocked")
                     await RecordExternalMedia(db, device, deviceHostname, fields, accountName.Length > 0 ? accountName : account,
                         entry.OccurredAt.UtcDateTime);
             }
@@ -836,10 +855,11 @@ internal static partial class Devices
             if (action != "print-shadow-captured" || result != "observed" || !IsSid(account) ||
                 session is not { Length: > 0 and <= 32 } || !session.All(char.IsAsciiDigit) ||
                 !policy.TryGetProperty("printShadowEnabled", out var enabled) || !enabled.GetBoolean() ||
-                !WindowsAssetAudit.ValidateShadowFields(fields, require: true))
+                !WindowsAssetAudit.ValidateShadowFields(fields, require: true) ||
+                !WindowsAssetAudit.ValidateInitiator(fields))
                 return false;
             foreach (var key in fields.Keys.Where(key => key is not ("shadowId" or "sha256" or "fileName" or "fileSize" or
-                "mediaType" or "shadowTruncated")).ToArray())
+                "mediaType" or "shadowTruncated" or "initiatorPid" or "initiatorApplication" or "initiatorSource")).ToArray())
                 fields.Remove(key);
             return true;
         }
@@ -1178,7 +1198,9 @@ internal static partial class Devices
         await using var command = Store.Command(db, $$"""
             SELECT e.id,e.device_id,d.hostname,e.occurred_at,e.received_at,e.category,e.source,e.account,
                    e.session,e.action,e.result,e.context::text,e.context_protected,{{TimelineOrigin}},d.source_kind,
-                   e.subject_device_id,e.configured_account,subject.hostname,e.account_name
+                   e.subject_device_id,e.configured_account,subject.hostname,e.account_name,
+                   e.initiator_account,e.initiator_account_name,e.initiator_session,e.initiator_process_id,
+                   e.initiator_application,e.initiator_source
             FROM events e JOIN devices d ON d.id=e.device_id
             LEFT JOIN devices subject ON subject.id=e.subject_device_id
             """ + "\n" + tail, values);
@@ -1204,7 +1226,9 @@ internal static partial class Devices
                 category, source, kind == "browser" ? null : NullableString(rows, 7),
                 kind == "browser" ? null : NullableString(rows, 8), rows.GetString(9), NullableString(rows, 10),
                 fields, rows.GetString(13), eventHostname, subjectDevice, browserBound ? NullableString(rows, 16) : null,
-                browserBound ? BrowserBindingAttribution : null, rows.GetString(18)));
+                browserBound ? BrowserBindingAttribution : null, rows.GetString(18),
+                NullableString(rows, 19), NullableString(rows, 20), NullableString(rows, 21),
+                rows.IsDBNull(22) ? null : rows.GetInt32(22), NullableString(rows, 23), NullableString(rows, 24)));
         }
         return events;
     }
@@ -1272,7 +1296,9 @@ internal static partial class Devices
     internal sealed record AuditEvent(Guid Id, Guid DeviceId, string Hostname, DateTime OccurredAt, DateTime ReceivedAt,
         string Category, string Source, string? Account, string? Session, string Action, string? Result, JsonElement Context,
         string Origin, string? EventHostname, Guid? SubjectDeviceId, string? ConfiguredAccount, string? SubjectAttribution,
-        string AccountName = "")
+        string AccountName = "", string? InitiatorAccount = null, string? InitiatorAccountName = null,
+        string? InitiatorSession = null, int? InitiatorProcessId = null, string? InitiatorApplication = null,
+        string? InitiatorSource = null)
     {
         public string DeliveryHostname => Hostname;
         private string ApplicationText() => Context.ValueKind == JsonValueKind.Object &&
@@ -1395,6 +1421,7 @@ internal static partial class Devices
             ("windows-usb-control", "usb-device-blocked") => UsbDeviceText() is { Length: > 0 } usb ? $"Заблокирован носитель {usb}" : "Подключение носителя заблокировано",
             ("windows-usb-control", "usb-device-readonly") => UsbDeviceText() is { Length: > 0 } usb ? $"Носитель {usb} переведён в режим только чтения" : "Носитель переведён в режим только чтения",
             ("windows-usb-control", "usb-file-copied") => "Файл записан на внешний носитель",
+            ("windows-usb-control", "usb-write-blocked") => "Попытка записи на заблокированный внешний носитель",
             ("windows-print-spool", "print-shadow-captured") => "Сохранена теневая копия задания печати",
             ("managed-browser", "request-completed") => "Завершён запрос браузера",
             ("managed-browser", "tab-captured") => "Снимок при смене вкладки",

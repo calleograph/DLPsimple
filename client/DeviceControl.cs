@@ -14,7 +14,8 @@ using System.Text.RegularExpressions;
 namespace DLPsimple.Client;
 
 internal sealed record DeviceControlStatus(string Status, int PolicyVersion, string Mode, bool Enabled,
-    DateTime UpdatedAt, string? ActiveUser = null, string? LastError = null, string? PrintSpool = null);
+    DateTime UpdatedAt, string? ActiveUser = null, string? LastError = null, string? PrintSpool = null,
+    string? Etw = null, string? EtwError = null);
 
 internal static class DeviceControlStatusReader
 {
@@ -659,10 +660,18 @@ internal sealed class DeviceControlEngine
     private string lastError = "";
     private int emittedInWindow;
     private DateTime rateStart = DateTime.UtcNow;
+    private readonly Dictionary<string, DateTime> blockedSeen = new(StringComparer.OrdinalIgnoreCase);
     private readonly PrintSpoolMonitor printSpool;
+    private readonly FileOperationMonitor fileMonitor;
+    private readonly EtwFileMonitor etw;
     private volatile ClientPolicy? printPolicy;
 
-    internal DeviceControlEngine() => printSpool = new PrintSpoolMonitor(HandlePrintSpool);
+    internal DeviceControlEngine()
+    {
+        printSpool = new PrintSpoolMonitor(HandlePrintSpool);
+        etw = new EtwFileMonitor();
+        fileMonitor = new FileOperationMonitor(HandleFileOperation, (path, _, action) => etw.Lookup(path, action));
+    }
 
     internal async Task RunAsync(CancellationToken cancellationToken)
     {
@@ -697,9 +706,11 @@ internal sealed class DeviceControlEngine
             ClearWatchers();
             try { await printLoop.WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
             printSpool.Dispose();
+            etw.Dispose();
+            fileMonitor.Dispose();
             store.WriteStatus(new DeviceControlStatus("stopped", policy?.Version ?? 0,
                 policy?.UsbControlMode ?? "monitor", policy?.UsbControlEnabled == true, DateTime.UtcNow,
-                null, lastError, printSpool.Status));
+                null, lastError, printSpool.Status, etw.Status, etw.Error));
             server?.Dispose();
         }
     }
@@ -714,6 +725,8 @@ internal sealed class DeviceControlEngine
             await ReleaseAllAsync(cancellationToken);
             ClearWatchers();
             tracked.Clear();
+            etw.Update(null, []);
+            fileMonitor.Observe(null);
             WriteStatus("not-registered", user, null);
             await Task.Delay(TimeSpan.FromSeconds(3), cancellationToken);
             return;
@@ -763,6 +776,8 @@ internal sealed class DeviceControlEngine
         if (rejected)
         {
             printPolicy = null;
+            etw.Update(null, []);
+            fileMonitor.Observe(null);
             WriteStatus("registration-rejected", user, null);
             await UploadEventsAsync(registration, cancellationToken);
             await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
@@ -771,17 +786,18 @@ internal sealed class DeviceControlEngine
         if (policy is null)
         {
             printPolicy = null;
+            etw.Update(null, []);
+            fileMonitor.Observe(null);
             WriteStatus("waiting-for-policy", user, null);
             await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
             return;
         }
         printPolicy = policy;
-        if (policy.Allows("print") && policy.PrintShadowEnabled)
-        {
-            // Keep previously captured print shadows until uploaded.
-        }
-        else
+        if (!((policy.Allows("file") && policy.FileShadowCopyEnabled) ||
+              (policy.Allows("print") && policy.PrintShadowEnabled)))
             store.ClearShadows();
+        etw.Update(policy, policy.Allows("usb") ? UsbRoots() : []);
+        fileMonitor.Observe(etw.Status == "ready" && policy.Allows("file") ? policy : null);
         if (!policy.Allows("usb"))
         {
             if (applied.Count > 0)
@@ -809,6 +825,8 @@ internal sealed class DeviceControlEngine
         }
         ProcessPendingFiles(user);
         EnsureWatchers();
+        etw.Update(policy, UsbRoots());
+        ProcessBlockedWrites(user);
         WriteStatus(UsbPolicy.Status(policy), user, policy);
         await UploadEventsAsync(registration, cancellationToken);
         await UploadShadowsAsync(registration, cancellationToken);
@@ -826,6 +844,111 @@ internal sealed class DeviceControlEngine
         }
     }
 
+    private void HandleFileOperation(string action, DateTime at, Dictionary<string, string> context, byte[]? shadow,
+        string? fileName, string? mediaType, bool truncated, InitiatorInfo? initiator)
+    {
+        var current = policy;
+        if (current?.Allows("file") != true)
+            return;
+        try
+        {
+            var actor = initiator ?? FallbackInitiator(UsbControlApi.ActiveUser());
+            actor.Apply(context);
+            if (!string.IsNullOrEmpty(actor.Application))
+                context["application"] = actor.Application;
+            var eventId = Guid.NewGuid();
+            if (shadow is not null && fileName is not null && mediaType is not null)
+            {
+                var shadowId = Guid.NewGuid();
+                context["shadowId"] = shadowId.ToString("D");
+                context["sha256"] = Convert.ToHexStringLower(SHA256.HashData(shadow));
+                context["fileName"] = fileName;
+                context["mediaType"] = mediaType;
+                context["shadowTruncated"] = truncated ? "true" : "false";
+                store.WriteShadow(new ShadowCopy(shadowId, eventId, "file", fileName, mediaType, shadow, truncated, at));
+            }
+            store.WriteEvent(new ClientEvent(eventId, at, "file", "windows-file-ops", actor.Sid,
+                actor.SessionId.ToString(CultureInfo.InvariantCulture), action, "observed", context));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or
+            CryptographicException or InvalidOperationException or ArgumentException) { }
+    }
+
+    private static InitiatorInfo FallbackInitiator(ActiveUserInfo? user) => user is not null
+        ? new InitiatorInfo(user.Sid, user.SessionId, 0, null, "active-user-fallback")
+        : new InitiatorInfo("S-1-5-18", 0, 0, null, "active-user-fallback");
+
+    private string[] UsbRoots() => tracked.Values
+        .SelectMany(item => item.Snapshot.Volumes)
+        .Select(volume => volume.MountPoint)
+        .Where(root => root.Length >= 3 && char.IsAsciiLetter(root[0]) && root[1] == ':' && Directory.Exists(root))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
+    private bool AllowUsbEvent(DateTime now)
+    {
+        if (now - rateStart > TimeSpan.FromMinutes(1))
+        {
+            rateStart = now;
+            emittedInWindow = 0;
+        }
+        if (emittedInWindow >= 300)
+            return false;
+        emittedInWindow++;
+        return true;
+    }
+
+    private void ProcessBlockedWrites(ActiveUserInfo user)
+    {
+        var now = DateTime.UtcNow;
+        foreach (var stale in blockedSeen.Where(pair => now - pair.Value > TimeSpan.FromSeconds(5))
+                     .Select(pair => pair.Key).ToArray())
+            blockedSeen.Remove(stale);
+        while (etw.TryDequeueBlocked(out var attempt))
+        {
+            var match = (Device: (UsbDeviceSnapshot?)null, State: (TrackedDevice?)null, Volume: (UsbVolumeInfo?)null,
+                Root: "");
+            foreach (var state in tracked.Values.ToArray())
+            {
+                if (state.Decision is not ("blocked" or "readonly"))
+                    continue;
+                foreach (var volume in state.Snapshot.Volumes)
+                {
+                    var root = volume.MountPoint.TrimEnd('\\');
+                    if (root.Length < 2 || !char.IsAsciiLetter(root[0]) || root[1] != ':')
+                        continue;
+                    if (!attempt.Path.Equals(root, StringComparison.OrdinalIgnoreCase) &&
+                        !attempt.Path.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    match = (state.Snapshot, state, volume, root);
+                    break;
+                }
+                if (match.State is not null)
+                    break;
+            }
+            if (match.State is not { } deviceState || match.Volume is not { } blockedVolume || match.Device is not { } device)
+                continue;
+            var relative = attempt.Path[match.Root.Length..].TrimStart('\\');
+            var name = Path.GetFileName(attempt.Path);
+            if (relative.Length == 0 || relative.Length > 1024 || name.Length == 0 || name.Length > 160 ||
+                name.StartsWith("~$", StringComparison.Ordinal) || name.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var key = match.State.PolicyMode + "|" + attempt.Path;
+            if (blockedSeen.ContainsKey(key))
+                continue;
+            if (!AllowUsbEvent(now))
+                continue;
+            blockedSeen[key] = now;
+            var actor = attempt.Initiator ?? FallbackInitiator(user);
+            var context = DeviceContext(device, blockedVolume, deviceState.PolicyMode, deviceState.Decision);
+            context["relativePath"] = relative;
+            context["fileName"] = name;
+            actor.Apply(context);
+            store.WriteEvent(new ClientEvent(Guid.NewGuid(), attempt.At, "usb", "windows-usb-control",
+                actor.Sid, actor.SessionId.ToString(CultureInfo.InvariantCulture), "usb-write-blocked", "observed", context));
+        }
+    }
+
     private void HandlePrintSpool(DateTime at, Dictionary<string, string> context, byte[]? shadow, string? fileName,
         string? mediaType, bool truncated)
     {
@@ -837,15 +960,16 @@ internal sealed class DeviceControlEngine
         {
             var eventId = Guid.NewGuid();
             var shadowId = Guid.NewGuid();
+            var (sid, session, ownerSource) = ResolvePrintOwner(fileName, at);
             var fields = new Dictionary<string, string>(context, StringComparer.Ordinal)
             {
                 ["shadowId"] = shadowId.ToString("D"),
                 ["sha256"] = Convert.ToHexStringLower(SHA256.HashData(shadow)),
                 ["fileName"] = fileName,
                 ["mediaType"] = mediaType,
-                ["shadowTruncated"] = truncated ? "true" : "false"
+                ["shadowTruncated"] = truncated ? "true" : "false",
+                ["initiatorSource"] = ownerSource
             };
-            var (sid, session) = ResolvePrintOwner(fileName, at);
             store.WriteShadow(new ShadowCopy(shadowId, eventId, "print", fileName, mediaType, shadow, truncated, at));
             store.WriteEvent(new ClientEvent(eventId, at, "print", "windows-print-spool", sid,
                 session.ToString(CultureInfo.InvariantCulture), "print-shadow-captured", "observed", fields));
@@ -854,7 +978,7 @@ internal sealed class DeviceControlEngine
             CryptographicException or InvalidOperationException or ArgumentException) { }
     }
 
-    private (string Sid, int SessionId) ResolvePrintOwner(string fileName, DateTime at)
+    private (string Sid, int SessionId, string Source) ResolvePrintOwner(string fileName, DateTime at)
     {
         var active = UsbControlApi.ActiveUser();
         var owner = "";
@@ -887,9 +1011,9 @@ internal sealed class DeviceControlEngine
         catch (Exception exception) when (exception is ManagementException or COMException or InvalidOperationException
             or UnauthorizedAccessException) { }
         if (owner.Length == 0)
-            return active is not null ? (active.Sid, active.SessionId) : ("S-1-5-18", 0);
+            return active is not null ? (active.Sid, active.SessionId, "active-user-fallback") : ("S-1-5-18", 0, "active-user-fallback");
         if (active is not null && string.Equals(active.Name, owner, StringComparison.OrdinalIgnoreCase))
-            return (active.Sid, active.SessionId);
+            return (active.Sid, active.SessionId, "print-owner");
         string? sidValue = null;
         try
         {
@@ -900,9 +1024,9 @@ internal sealed class DeviceControlEngine
         catch (Exception exception) when (exception is IdentityNotMappedException or ArgumentException or
             System.Security.SecurityException or SystemException) { }
         if (sidValue is null)
-            return active is not null ? (active.Sid, active.SessionId) : ("S-1-5-18", 0);
+            return active is not null ? (active.Sid, active.SessionId, "active-user-fallback") : ("S-1-5-18", 0, "active-user-fallback");
         var sessionId = FindSessionForAccount(owner, sidValue);
-        return (sidValue, sessionId);
+        return (sidValue, sessionId, "print-owner");
     }
 
     private static int FindSessionForAccount(string owner, string sid)
@@ -991,7 +1115,11 @@ internal sealed class DeviceControlEngine
 
     private async Task UploadShadowsAsync(RegisteredClient registration, CancellationToken cancellationToken)
     {
-        if (server is null || printPolicy is not { } current || !current.Allows("print") || !current.PrintShadowEnabled)
+        if (server is null || policy is not { } current)
+            return;
+        var fileAllowed = current.Allows("file") && current.FileShadowCopyEnabled;
+        var printAllowed = current.Allows("print") && current.PrintShadowEnabled;
+        if (!fileAllowed && !printAllowed)
             return;
         var shadows = store.PeekShadows(20);
         if (shadows.Count == 0)
@@ -1000,6 +1128,12 @@ internal sealed class DeviceControlEngine
         {
             foreach (var (path, shadow) in shadows)
             {
+                var allowed = shadow.Category == "file" ? fileAllowed : shadow.Category == "print" && printAllowed;
+                if (!allowed)
+                {
+                    store.AcknowledgeShadows([(path, shadow)]);
+                    continue;
+                }
                 await server.SendShadowCopyAsync(registration.Credentials, shadow, cancellationToken);
                 store.AcknowledgeShadows([(path, shadow)]);
             }
@@ -1329,16 +1463,12 @@ internal sealed class DeviceControlEngine
                 context["fileName"] = fileName;
                 context["fileSize"] = info.Length.ToString(CultureInfo.InvariantCulture);
                 context["mediaType"] = FileOperationMonitor.MediaType(info.Extension);
-                if (now - rateStart > TimeSpan.FromMinutes(1))
-                {
-                    rateStart = now;
-                    emittedInWindow = 0;
-                }
-                if (emittedInWindow >= 300)
+                if (!AllowUsbEvent(now))
                     continue;
-                emittedInWindow++;
+                var actor = etw.Lookup(item.Path, "usb-file-copied") ?? FallbackInitiator(user);
+                actor.Apply(context);
                 store.WriteEvent(new ClientEvent(Guid.NewGuid(), DateTime.UtcNow, "usb", "windows-usb-control",
-                    user.Sid, user.SessionId.ToString(CultureInfo.InvariantCulture), "usb-file-copied", "observed", context));
+                    actor.Sid, actor.SessionId.ToString(CultureInfo.InvariantCulture), "usb-file-copied", "observed", context));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException) { }
         }
@@ -1350,7 +1480,7 @@ internal sealed class DeviceControlEngine
         store.WriteStatus(new DeviceControlStatus(status, current?.Version ?? 0, mode,
             current?.UsbControlEnabled == true, DateTime.UtcNow, user.Name,
             lastError.Length <= 200 ? lastError : lastError[..200],
-            current?.Allows("print") == true ? printSpool.Status : "disabled"));
+            current?.Allows("print") == true ? printSpool.Status : "disabled", etw.Status, etw.Error));
     }
 
     private static bool Same(string[]? left, string[]? right) =>

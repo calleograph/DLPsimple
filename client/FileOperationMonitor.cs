@@ -10,11 +10,14 @@ internal sealed class FileOperationMonitor : IDisposable
 {
     private sealed record RawEvent(WindowsFileScope Scope, string Kind, string Path, string? OldPath, DateTime At);
     private sealed record Pending(string Kind, WindowsFileScope Scope, DateTime Due);
+    private sealed record Delayed(string Action, WindowsFileScope Scope, string Relative, string? Previous, DateTime Due);
 
-    private readonly Action<string, DateTime, Dictionary<string, string>, byte[]?, string?, string?, bool> publish;
+    private readonly Action<string, DateTime, Dictionary<string, string>, byte[]?, string?, string?, bool, InitiatorInfo?> publish;
+    private readonly Func<string, DateTime, string, InitiatorInfo?>? initiator;
     private readonly ConcurrentQueue<RawEvent> queue = new();
     private readonly List<FileSystemWatcher> watchers = [];
     private readonly Dictionary<string, Pending> pending = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<Delayed> delayed = [];
     private readonly Dictionary<string, DateTime> lastChange = new(StringComparer.OrdinalIgnoreCase);
     private string signature = "";
     private int policyVersion;
@@ -24,9 +27,11 @@ internal sealed class FileOperationMonitor : IDisposable
     private int emittedInWindow;
     private string status = "disabled";
 
-    public FileOperationMonitor(Action<string, DateTime, Dictionary<string, string>, byte[]?, string?, string?, bool> publish)
+    public FileOperationMonitor(Action<string, DateTime, Dictionary<string, string>, byte[]?, string?, string?, bool, InitiatorInfo?> publish,
+        Func<string, DateTime, string, InitiatorInfo?>? initiator = null)
     {
         this.publish = publish;
+        this.initiator = initiator;
     }
 
     public string Status => status;
@@ -37,6 +42,7 @@ internal sealed class FileOperationMonitor : IDisposable
         {
             DisposeWatchers();
             pending.Clear();
+            delayed.Clear();
             queue.Clear();
             status = "disabled";
             return;
@@ -63,6 +69,7 @@ internal sealed class FileOperationMonitor : IDisposable
     {
         DisposeWatchers();
         pending.Clear();
+        delayed.Clear();
         queue.Clear();
         signature = string.Join("\n", scopes);
         status = "ready";
@@ -121,7 +128,8 @@ internal sealed class FileOperationMonitor : IDisposable
             if (item.Kind == "deleted")
             {
                 pending.Remove(item.Path);
-                Publish("file-deleted", item.At, item.Scope, relative, null);
+                if (delayed.Count < 512)
+                    delayed.Add(new("file-deleted", item.Scope, relative, null, item.At.AddMilliseconds(900)));
                 continue;
             }
             if (item.Kind == "renamed")
@@ -129,7 +137,8 @@ internal sealed class FileOperationMonitor : IDisposable
                 pending.Remove(item.Path);
                 if (item.OldPath is null || !TryRelative(item.Scope, item.OldPath, out var previous))
                     continue;
-                Publish("file-renamed", item.At, item.Scope, relative, previous);
+                if (delayed.Count < 512)
+                    delayed.Add(new("file-renamed", item.Scope, relative, previous, item.At.AddMilliseconds(900)));
                 continue;
             }
             var kind = item.Kind == "changed" && pending.TryGetValue(item.Path, out var existing) &&
@@ -148,6 +157,11 @@ internal sealed class FileOperationMonitor : IDisposable
             if (!TryRelative(item.Scope, pair.Key, out var relative) || !File.Exists(pair.Key))
                 continue;
             Publish(item.Kind == "created" ? "file-created" : "file-changed", now, item.Scope, relative, null);
+        }
+        foreach (var item in delayed.Where(entry => entry.Due <= now).ToArray())
+        {
+            delayed.Remove(item);
+            Publish(item.Action, now, item.Scope, item.Relative, item.Previous);
         }
     }
 
@@ -227,7 +241,7 @@ internal sealed class FileOperationMonitor : IDisposable
                 return;
             lastChange[fullPath] = DateTime.UtcNow;
         }
-        publish(action, at, context, shadow, fileName, mediaType, truncated);
+        publish(action, at, context, shadow, fileName, mediaType, truncated, initiator?.Invoke(fullPath, at, action));
     }
 
     internal static string MediaType(string extension) => extension.ToLowerInvariant() switch

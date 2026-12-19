@@ -163,6 +163,17 @@ Require(UsbPolicy.Decide(usbMedia, "external-disk", "USBSTOR\\DISK\\OTHER", "", 
     UsbPolicy.Status(usbMedia with { UsbControlEnabled = false }) == "monitor" &&
     UsbPolicy.Status(usbMedia with { Categories = ["file"] }) == "disabled",
     "USB media overrides and module status");
+var etwContext = new Dictionary<string, string>(StringComparer.Ordinal);
+new InitiatorInfo("S-1-5-21-1-2-3-1002", 3, 4242, "explorer.exe", "etw").Apply(etwContext);
+Require(etwContext.GetValueOrDefault("initiatorPid") == "4242" &&
+        etwContext.GetValueOrDefault("initiatorApplication") == "explorer.exe" &&
+        etwContext.GetValueOrDefault("initiatorSource") == "etw",
+    "ETW initiator metadata records PID, application and source");
+var fallbackContext = new Dictionary<string, string>(StringComparer.Ordinal);
+new InitiatorInfo("S-1-5-18", 0, 0, null, "active-user-fallback").Apply(fallbackContext);
+Require(!fallbackContext.ContainsKey("initiatorPid") && !fallbackContext.ContainsKey("initiatorApplication") &&
+        fallbackContext.GetValueOrDefault("initiatorSource") == "active-user-fallback",
+    "active-user fallback does not claim a process identifier");
 var networkPolicy = new ClientPolicy(8, true, ["network", "mail", "messenger"], [], null, null,
     NetworkExcludedApplications: ["chrome.exe"], NetworkExcludedDomains: ["ignored.example"],
     NetworkMaxEventsPerMinute: 120, WebCommunicationHosts: ["chat.example.test"]);
