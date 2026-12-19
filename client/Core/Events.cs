@@ -30,7 +30,8 @@ public sealed record ClientPolicy(
     bool CommandLineCaptureEnabled = false, bool ClipboardFilesEnabled = false, bool ClipboardImagesEnabled = false,
     bool SilentModeEnabled = false, bool TamperProtectionEnabled = false,
     int WatermarkOpacity = 96, int WatermarkFontSize = 24, int WatermarkAngle = 30, int WatermarkRefreshSeconds = 60,
-    string[]? ConferenceApplications = null)
+    string[]? ConferenceApplications = null,
+    bool UsbMassCopyEnabled = false, int UsbMassCopyFiles = 20, int UsbMassCopyWindowSeconds = 300)
 {
     public int EffectiveShadowMaxBytes => Math.Clamp(ShadowMaxBytes, 1024, 8388608);
     public int EffectiveNetworkMaxEvents => Math.Clamp(NetworkMaxEventsPerMinute, 30, 600);

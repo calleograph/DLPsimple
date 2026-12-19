@@ -198,3 +198,94 @@ assert.deepEqual(contentEvents.map(({ action, category, context }) => [action, c
     direction: 'outgoing', messageText: 'Синтетическое сообщение', attachmentCount: '1', attachmentNames: 'doc.txt' }]
 ]);
 console.log('managed browser request history, downloads, uploads, forms and web messenger capture passed');
+
+// Content script: send-button click and Enter both emit messenger messages, with duplicate suppression.
+{
+  const vm = await import('node:vm');
+  class FakeElement {
+    constructor(tag, attrs = {}) {
+      this.tagName = tag.toUpperCase();
+      this.attrs = attrs;
+      this.value = attrs.value || '';
+      this.innerText = attrs.text || '';
+      this.textContent = this.innerText;
+      this.isContentEditable = Boolean(attrs.contenteditable);
+      this.disabled = false;
+      this.parentElement = null;
+      this.previousElementSibling = null;
+      this.children = [];
+    }
+    getAttribute(name) { return this.attrs[name] ?? null; }
+    closest(selector) {
+      if (selector.includes('button') && this.tagName === 'BUTTON') return this;
+      if (selector === 'form' && this.tagName === 'FORM') return this;
+      return this.parentElement ? this.parentElement.closest(selector) : null;
+    }
+    querySelectorAll(selector) {
+      const tags = selector.split(',').map(item => item.trim());
+      const result = [];
+      const visit = node => {
+        for (const child of node.children) {
+          const matches = tags.some(tag => {
+            if (tag === 'textarea') return child.tagName === 'TEXTAREA';
+            if (tag === 'input[type="text"]') return child.tagName === 'INPUT' && child.type === 'text';
+            if (tag === 'input:not([type])') return child.tagName === 'INPUT' && !child.type;
+            if (tag === '[contenteditable="true"]') return child.getAttribute('contenteditable') === 'true';
+            return false;
+          });
+          if (matches) result.push(child);
+          visit(child);
+        }
+      };
+      visit(this);
+      return result;
+    }
+    append(child) {
+      child.parentElement = this;
+      const previous = this.children.at(-1);
+      if (previous) child.previousElementSibling = previous;
+      this.children.push(child);
+      return child;
+    }
+  }
+  const handlers = new Map();
+  const sent = [];
+  const page = {
+    hostname: 'chat.example.test', href: 'https://chat.example.test/room',
+    addEventListener(name, handler) { handlers.set(name, handler); }
+  };
+  const document = {
+    activeElement: null,
+    addEventListener(name, handler) { handlers.set(name, handler); },
+    querySelectorAll() { return []; }
+  };
+  const form = new FakeElement('form');
+  const area = form.append(new FakeElement('textarea'));
+  area.value = 'Сообщение кнопкой 0.5.1';
+  const button = form.append(new FakeElement('button'));
+  const sandbox = {
+    Element: FakeElement, document, location: page, setInterval: () => 0, Date, console,
+    chrome: {
+      runtime: {
+        sendMessage(message, callback) {
+          if (message.type === 'dlp-config') {
+            if (callback) callback({ browser: true, messenger: true, hosts: ['chat.example.test'] });
+          } else if (message.type === 'dlp-content') {
+            sent.push(message.payload);
+          }
+        }
+      }
+    }
+  };
+  vm.runInNewContext(readFileSync(new URL('./content.js', import.meta.url), 'utf8'), sandbox);
+  handlers.get('click')({ target: button });
+  handlers.get('click')({ target: button });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].kind, 'messenger-message');
+  assert.equal(sent[0].text, 'Сообщение кнопкой 0.5.1');
+  area.value = 'Сообщение Enter 0.5.1';
+  handlers.get('keydown')({ key: 'Enter', target: area, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, isComposing: false });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].text, 'Сообщение Enter 0.5.1');
+}
+console.log('content script button-click and Enter messenger capture passed');

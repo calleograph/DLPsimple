@@ -665,6 +665,8 @@ internal sealed class DeviceControlEngine
     private readonly FileOperationMonitor fileMonitor;
     private readonly EtwFileMonitor etw;
     private volatile ClientPolicy? printPolicy;
+    private readonly Dictionary<string, List<DateTime>> usbCopyTimes = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, DateTime> usbMassAlerted = new(StringComparer.Ordinal);
     private DateTime lastTamperCheck = DateTime.MinValue;
 
     internal DeviceControlEngine()
@@ -1481,9 +1483,37 @@ internal sealed class DeviceControlEngine
                 actor.Apply(context);
                 store.WriteEvent(new ClientEvent(Guid.NewGuid(), DateTime.UtcNow, "usb", "windows-usb-control",
                     actor.Sid, actor.SessionId.ToString(CultureInfo.InvariantCulture), "usb-file-copied", "observed", context));
+                TrackUsbMassCopy(item.DeviceKey, device, volume, deviceState.PolicyMode, deviceState.Decision, actor);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException) { }
         }
+    }
+
+    private void TrackUsbMassCopy(string deviceKey, UsbDeviceSnapshot device, UsbVolumeInfo volume,
+        string policyMode, string decision, InitiatorInfo actor)
+    {
+        var current = policy;
+        if (current is not { UsbMassCopyEnabled: true } || !current.Allows("usb"))
+            return;
+        var now = DateTime.UtcNow;
+        var window = TimeSpan.FromSeconds(Math.Clamp(current.UsbMassCopyWindowSeconds, 10, 3600));
+        var threshold = Math.Clamp(current.UsbMassCopyFiles, 2, 1000);
+        if (!usbCopyTimes.TryGetValue(deviceKey, out var times))
+            usbCopyTimes[deviceKey] = times = new List<DateTime>();
+        times.Add(now);
+        times.RemoveAll(at => now - at > window);
+        if (times.Count < threshold)
+            return;
+        if (usbMassAlerted.TryGetValue(deviceKey, out var alerted) && now - alerted < window)
+            return;
+        usbMassAlerted[deviceKey] = now;
+        var context = DeviceContext(device, volume, policyMode, decision);
+        actor.Apply(context);
+        context["fileCount"] = Math.Min(times.Count, 100000).ToString(CultureInfo.InvariantCulture);
+        context["windowSeconds"] = ((int)window.TotalSeconds).ToString(CultureInfo.InvariantCulture);
+        store.WriteEvent(new ClientEvent(Guid.NewGuid(), now, "usb", "windows-usb-control",
+            actor.Sid, actor.SessionId.ToString(CultureInfo.InvariantCulture), "usb-mass-copy", "observed", context));
+        times.Clear();
     }
 
     private void WriteStatus(string status, ActiveUserInfo user, ClientPolicy? current)

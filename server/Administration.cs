@@ -68,6 +68,9 @@ internal static class Administration
                            'watermarkAngle',watermark_angle,
                            'watermarkRefreshSeconds',watermark_refresh_seconds,
                            'conferenceApplications',conference_applications,
+                           'usbMassCopyEnabled',usb_mass_copy_enabled,
+                           'usbMassCopyFiles',usb_mass_copy_files,
+                           'usbMassCopyWindowSeconds',usb_mass_copy_window_seconds,
                            'aiControl',ai_control))
         """;
 
@@ -515,6 +518,15 @@ internal static class Administration
         var conferenceApplications = NormalizeConferenceApplications(input.ConferenceApplications);
         if (categories.Contains("conference") && conferenceApplications.Length == 0)
             throw new RequestError("Для контроля ВКС укажите приложения видеоконференций.");
+        var usbMassCopy = input.UsbMassCopyEnabled ?? false;
+        var usbMassCopyFiles = input.UsbMassCopyFiles ?? 20;
+        if (usbMassCopyFiles is < 2 or > 1000)
+            throw new RequestError("Порог массового копирования на USB должен быть от 2 до 1000 файлов.");
+        var usbMassCopyWindow = input.UsbMassCopyWindowSeconds ?? 300;
+        if (usbMassCopyWindow is < 10 or > 3600)
+            throw new RequestError("Окно массового копирования на USB должно быть от 10 до 3600 секунд.");
+        if (usbMassCopy && !categories.Contains("usb"))
+            throw new RequestError("Для контроля массового копирования на USB включите категорию «USB-накопители».");
         var recorder = ValidateRecorderPolicy(input);
         return new PolicyInput(input.Enabled, categories, apps,
             Store.Require(input.Contact, "Связь с администратором", 240, 0),
@@ -532,7 +544,8 @@ internal static class Administration
             recorder.MicrophoneSampleRate, recorder.MicrophoneMaxBytes,
             unixPaths, unixLogPaths, unixExcluded, commandLineCapture, clipboardFiles, clipboardImages,
             input.SilentModeEnabled ?? false, input.TamperProtectionEnabled ?? false,
-            watermarkOpacity, watermarkFontSize, watermarkAngle, watermarkRefresh, conferenceApplications);
+            watermarkOpacity, watermarkFontSize, watermarkAngle, watermarkRefresh, conferenceApplications,
+            usbMassCopy, usbMassCopyFiles, usbMassCopyWindow);
     }
 
     private static readonly string[] DefaultConferenceApplications =
@@ -763,9 +776,10 @@ internal static class Administration
                 microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes,
                 unix_paths,unix_log_paths,unix_excluded_applications,command_line_capture_enabled,
                 clipboard_files_enabled,clipboard_images_enabled,silent_mode_enabled,tamper_protection_enabled,
-                watermark_opacity,watermark_font_size,watermark_angle,watermark_refresh_seconds,conference_applications)
+                watermark_opacity,watermark_font_size,watermark_angle,watermark_refresh_seconds,conference_applications,
+                usb_mass_copy_enabled,usb_mass_copy_files,usb_mass_copy_window_seconds)
             VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17,$18,$19,$20,$21,
-                $22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60)
+                $22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47,$48,$49,$50,$51,$52,$53,$54,$55,$56,$57,$58,$59,$60,$61,$62,$63)
             RETURNING version
             """, input.Enabled, input.Categories, input.Applications, input.Contact, input.Description, actor,
             input.Group, input.ContentFields, input.WindowTitles, input.FileScopes, input.Printers,
@@ -789,7 +803,8 @@ internal static class Administration
             input.ClipboardImagesEnabled ?? false, input.SilentModeEnabled ?? false,
             input.TamperProtectionEnabled ?? false, input.WatermarkOpacity ?? 96, input.WatermarkFontSize ?? 24,
             input.WatermarkAngle ?? 30, input.WatermarkRefreshSeconds ?? 60,
-            input.ConferenceApplications ?? DefaultConferenceApplications);
+            input.ConferenceApplications ?? DefaultConferenceApplications,
+            input.UsbMassCopyEnabled ?? false, input.UsbMassCopyFiles ?? 20, input.UsbMassCopyWindowSeconds ?? 300);
 
     internal static Task<JsonElement> CurrentPolicies(NpgsqlConnection db) =>
         Store.Json(db, "SELECT coalesce(jsonb_agg(item ORDER BY group_name),'[]')::text FROM " +
@@ -814,7 +829,8 @@ internal static class Administration
                 microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes,
                 unix_paths,unix_log_paths,unix_excluded_applications,command_line_capture_enabled,
                 clipboard_files_enabled,clipboard_images_enabled,silent_mode_enabled,tamper_protection_enabled,
-                watermark_opacity,watermark_font_size,watermark_angle,watermark_refresh_seconds,conference_applications)
+                watermark_opacity,watermark_font_size,watermark_angle,watermark_refresh_seconds,conference_applications,
+                usb_mass_copy_enabled,usb_mass_copy_files,usb_mass_copy_window_seconds)
             SELECT enabled,categories,applications,contact,description,$2,group_name,content_fields,window_titles,windows_file_scopes,printers,
                 screen_interval_seconds,screen_event_delay_seconds,screen_jpeg_quality,screen_max_side,ai_control,
                 keyboard_applications,keyboard_excluded_applications,file_shadow_copy_enabled,print_shadow_enabled,shadow_max_bytes,
@@ -826,7 +842,8 @@ internal static class Administration
                 microphone_duration_seconds,microphone_interval_seconds,microphone_sample_rate,microphone_max_bytes,
                 unix_paths,unix_log_paths,unix_excluded_applications,command_line_capture_enabled,
                 clipboard_files_enabled,clipboard_images_enabled,silent_mode_enabled,tamper_protection_enabled,
-                watermark_opacity,watermark_font_size,watermark_angle,watermark_refresh_seconds,conference_applications
+                watermark_opacity,watermark_font_size,watermark_angle,watermark_refresh_seconds,conference_applications,
+                usb_mass_copy_enabled,usb_mass_copy_files,usb_mass_copy_window_seconds
             FROM policies WHERE version=$1 RETURNING version
             """, version, Accounts.Actor(http));
         if (newVersion == 0)
@@ -1029,7 +1046,8 @@ internal static class Administration
         bool? CommandLineCaptureEnabled = null, bool? ClipboardFilesEnabled = null, bool? ClipboardImagesEnabled = null,
         bool? SilentModeEnabled = null, bool? TamperProtectionEnabled = null,
         int? WatermarkOpacity = null, int? WatermarkFontSize = null, int? WatermarkAngle = null,
-        int? WatermarkRefreshSeconds = null, string[]? ConferenceApplications = null);
+        int? WatermarkRefreshSeconds = null, string[]? ConferenceApplications = null,
+        bool? UsbMassCopyEnabled = null, int? UsbMassCopyFiles = null, int? UsbMassCopyWindowSeconds = null);
     internal sealed record AiControlInput(string[]? Clients = null, bool DetectSecrets = false, bool CaptureOnFocus = false);
     internal sealed record PolicyPreset(string Key, string Name, string Description, bool Enabled, string[] Categories,
         string[] Applications, string[] KeyboardApplications, string[] KeyboardExcludedApplications,

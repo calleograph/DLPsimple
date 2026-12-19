@@ -25,6 +25,7 @@ internal static class WindowsAssetAudit
         "fileSize", "mediaType", .. InitiatorFields];
     private static readonly string[] UsbControlBlockedFields = [.. UsbControlFields, "relativePath", "fileName",
         .. InitiatorFields];
+    private static readonly string[] UsbControlMassFields = [.. UsbControlFields, "fileCount", "windowSeconds", .. InitiatorFields];
 
     internal static bool ValidateUsbControl(string category, string action, string result, string account,
         string session, JsonElement policy, Dictionary<string, string> fields)
@@ -33,9 +34,10 @@ internal static class WindowsAssetAudit
         var enforcement = action is "usb-device-blocked" or "usb-device-readonly";
         var copy = action == "usb-file-copied";
         var blockedWrite = action == "usb-write-blocked";
+        var massCopy = action == "usb-mass-copy";
         if (category != "usb" || result != "observed" || !Devices.IsSid(account) ||
             session is not { Length: > 0 and <= 32 } || !session.All(char.IsAsciiDigit) ||
-            (!mount && !enforcement && !copy && !blockedWrite))
+            (!mount && !enforcement && !copy && !blockedWrite && !massCopy))
             return false;
         if (fields.GetValueOrDefault("deviceClass") is not ("flash" or "external-disk" or "cd-dvd" or "mtp" or "unknown") ||
             fields.GetValueOrDefault("deviceInstanceId") is not { Length: > 0 and <= 300 } instanceId ||
@@ -69,6 +71,20 @@ internal static class WindowsAssetAudit
             if (action == "usb-device-readonly" &&
                 (fields.GetValueOrDefault("usbPolicyMode") != "readonly" || fields.GetValueOrDefault("usbDecision") != "readonly"))
                 return false;
+        }
+        if (massCopy)
+        {
+            if (!policy.TryGetProperty("usbMassCopyEnabled", out var massEnabled) || !massEnabled.GetBoolean() ||
+                !int.TryParse(fields.GetValueOrDefault("fileCount"), NumberStyles.None, CultureInfo.InvariantCulture, out var fileCount) ||
+                fileCount < 2 || fileCount > 100000 ||
+                !int.TryParse(fields.GetValueOrDefault("windowSeconds"), NumberStyles.None, CultureInfo.InvariantCulture, out var window) ||
+                window is < 10 or > 3600 ||
+                !policy.TryGetProperty("usbMassCopyFiles", out var thresholdValue) ||
+                fileCount < thresholdValue.GetInt32() ||
+                !ValidateInitiator(fields))
+                return false;
+            Keep(UsbControlMassFields);
+            return true;
         }
         if (copy || blockedWrite)
         {

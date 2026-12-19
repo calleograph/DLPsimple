@@ -2427,6 +2427,41 @@ def verify_watermark_conference(call, enrollment):
            "conference action labels are rendered")
 
 
+def verify_usb_mass_copy(call, enrollment):
+    base = dict(enabled=True, categories=["usb"], applications=["*"], group="mass-live",
+                description="Synthetic USB mass copy policy")
+    for field, value in (("usbMassCopyFiles", 1), ("usbMassCopyFiles", 1001),
+                         ("usbMassCopyWindowSeconds", 9), ("usbMassCopyWindowSeconds", 3601)):
+        call("POST", "/policies", actor="admin", status=400, data=dict(base, usbMassCopyEnabled=True, **{field: value}))
+    call("POST", "/policies", actor="admin", status=400,
+         data=dict(base, categories=["clipboard"], usbMassCopyEnabled=True))
+    policy = call("POST", "/policies", actor="admin", data=dict(base, usbMassCopyEnabled=True,
+        usbMassCopyFiles=5, usbMassCopyWindowSeconds=60))
+    expect(policy["usbMassCopyEnabled"] is True and policy["usbMassCopyFiles"] == 5 and
+           policy["usbMassCopyWindowSeconds"] == 60, "USB mass copy policy fields stored")
+    token = call("POST", "/enrollment-tokens", actor="admin", data={"group": "mass-live", "minutes": 5})["token"]
+    device = call("POST", "/enroll", data=dict(enrollment, token=token, hostname="mass-copy-client"))
+    delivered = call("GET", "/device/policy", key=device["deviceToken"])
+    expect(delivered["usbMassCopyEnabled"] is True and delivered["usbMassCopyFiles"] == 5,
+           "USB mass copy policy delivered")
+    now = dt.datetime.now(dt.timezone.utc)
+    def mass_event(count="5", window="60"):
+        return dict(id=str(uuid.uuid4()), occurredAt=now.isoformat(), category="usb", source="windows-usb-control",
+                    account="S-1-5-21-1-2-3-1000", session="2", action="usb-mass-copy", result="observed",
+                    context={"deviceClass": "flash", "deviceInstanceId": "USBSTOR\\DISK\\SYNTHETIC",
+                             "volumeSerial": "1234ABCD", "usbPolicyMode": "monitor", "usbDecision": "monitored",
+                             "fileCount": count, "windowSeconds": window})
+    good = mass_event()
+    low = mass_event("4")
+    bad_window = mass_event("6", "5")
+    result = call("POST", "/device/events", key=device["deviceToken"], data={"events": [good, low, bad_window]})
+    expect(result == {"accepted": 1, "discarded": 2, "duplicates": 0},
+           f"USB mass copy event validation: {result}")
+    events = call("GET", params("/events", deviceId=device["deviceId"]), actor="owner")
+    expect(any(row["id"] == good["id"] and "Массовое копирование" in row["actionLabel"] for row in events),
+           "USB mass copy event is accepted and labelled")
+
+
 def smoke(config):
     with tempfile.TemporaryDirectory(prefix="dlpsimple-api-test-") as directory:
         api = Api(config, directory)
@@ -2880,6 +2915,7 @@ def smoke(config):
         verify_skud(call)
         verify_stealth_policy(call, enrollment)
         verify_watermark_conference(call, enrollment)
+        verify_usb_mass_copy(call, enrollment)
         verify_api_and_webhooks(call, enrollment, api.config.ca)
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 

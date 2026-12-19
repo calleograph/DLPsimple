@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "DLPsimple — аудит корпоративных сайтов",
   "description": "Показывает статус корпоративного аудита и регистрирует страницы и все сетевые запросы.",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "permissions": ["webNavigation", "webRequest", "downloads", "storage", "alarms"],
   "host_permissions": ["<all_urls>"],
   "background": { "service_worker": "worker.js", "type": "module" },

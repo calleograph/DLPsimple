@@ -1,5 +1,12 @@
 # Изменения
 
+## 0.34.0 — массовое копирование на USB и отправка кнопкой в веб-мессенджерах
+
+- **Массовое копирование на USB**: миграция `051.sql` (schema 51) добавляет `policies.usb_mass_copy_enabled`, `usb_mass_copy_files` (2–1000, 20) и `usb_mass_copy_window_seconds` (10–3600, 300); `DeviceControlEngine` считает успешные `usb-file-copied` по устройству в окне и при достижении порога формирует `windows-usb-control`/`usb-mass-copy` с контекстом устройства, `fileCount` и `windowSeconds` (повтор не чаще окна на устройство); сервер (`WindowsAssetAudit.ValidateUsbControl`) принимает событие только при включённом флаге и `fileCount >= usbMassCopyFiles`, проверяет окно/инициатора, метка «Массовое копирование файлов на внешний носитель»; поля политики в UI и API.
+- **Веб-мессенджеры**: расширение Chromium 0.5.1 (`content.js`) фиксирует исходящее сообщение не только по Enter, но и по нажатию кнопки отправки (`button`, `[role=button]`, submit/button input) — текст берётся из связанного `textarea`/`contenteditable`/input, дубликаты в пределах 1,5 с подавляются; тест `client/browser/test.mjs` проверяет кнопку и Enter.
+- **Документация**: `docs/26_usb_mass_copy.md` — массовое копирование, классификация ВНИ (flash/external-disk/cd-dvd/mtp/unknown), RDP/сессии (уже реализованы: WTS + 4624/4634/4647/4800/4801, logonType 2/10/11/12) и причины по offline-тому (`block`) без minifilter / Outlook MAPI / десктопным мессенджерам.
+- **Проверки**: клиентские unit-тесты (поля `usbMassCopy*`, значения по умолчанию), `node client/browser/test.mjs`, `tests/server-smoke.py` (политика и валидация `usb-mass-copy`), Release-сборки, `node --check`; живая проверка W002 (0.34.0) — массовое копирование и кнопка отправки в браузере.
+
 ## 0.33.0 — водяные знаки и ВКС-контроль
 
 - **Водяные знаки**: категория `watermark` и поля политики `watermarkOpacity` (0–255, 96), `watermarkFontSize` (10–80, 24), `watermarkAngle` (0–90, 30), `watermarkRefreshSeconds` (60–1800, 60), миграция `050.sql` (schema 50); при активном разрешённом приложении клиент показывает поверх экрана полупрозрачный оверлей с именем ПК, учётной записью и локальным временем (обновление по периоду, не перехватывает ввод); статус `watermark` в heartbeat.

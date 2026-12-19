@@ -37,7 +37,7 @@ internal static partial class Devices
         "recordingId", "format", "frames", "target",
         "wmClass", "tty", "logPath", "logLine", "commandLine",
         "clipboardFileCount", "clipboardFileNames", "clipboardImageSha256", "clipboardImageBytes",
-        "clipboardImageWidth", "clipboardImageHeight"
+        "clipboardImageWidth", "clipboardImageHeight", "fileCount", "windowSeconds"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -1562,6 +1562,7 @@ internal static partial class Devices
             ("windows-usb-control", "usb-device-readonly") => UsbDeviceText() is { Length: > 0 } usb ? $"Носитель {usb} переведён в режим только чтения" : "Носитель переведён в режим только чтения",
             ("windows-usb-control", "usb-file-copied") => "Файл записан на внешний носитель",
             ("windows-usb-control", "usb-write-blocked") => "Попытка записи на заблокированный внешний носитель",
+            ("windows-usb-control", "usb-mass-copy") => "Массовое копирование файлов на внешний носитель",
             ("windows-print-spool", "print-shadow-captured") => "Сохранена теневая копия задания печати",
             ("managed-browser", "request-completed") => "Завершён запрос браузера",
             ("managed-browser", "tab-captured") => "Снимок при смене вкладки",

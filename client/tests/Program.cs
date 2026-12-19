@@ -181,6 +181,12 @@ Require(conferenceEvents.Count == 2 && conferenceEvents[0].Action == "conference
         conferenceEvents[1].Action == "conference-ended" && long.Parse(conferenceEvents[1].Fields["durationMs"]) >= 1,
         "conference monitor emits start and end only for allowed VKS applications");
 conferenceTest.Observe(conferencePolicy, "notepad.exe");
+var massPolicy = JsonSerializer.Deserialize<ClientPolicy>(
+    """{"version":8,"enabled":true,"categories":["usb"],"applications":[],"contact":null,"description":null,"usbMassCopyEnabled":true,"usbMassCopyFiles":12,"usbMassCopyWindowSeconds":120}""", options);
+Require(massPolicy is { UsbMassCopyEnabled: true, UsbMassCopyFiles: 12, UsbMassCopyWindowSeconds: 120 },
+    "USB mass copy policy fields deserialize");
+Require(oldWatermarkPolicy is { UsbMassCopyEnabled: false, UsbMassCopyFiles: 20, UsbMassCopyWindowSeconds: 300 },
+    "older policy keeps USB mass copy disabled with defaults");
 using (var etw = new EtwFileMonitor())
 {
     etw.SetRootsForTest(["C:\\Work"]);

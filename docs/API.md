@@ -125,6 +125,10 @@
 
 `POST /incidents/{id}/delivery` принимает `{integrationId,kind}` для `smtp` или `syslog`. `POST /cases/{id}/materials/{materialId}/analysis` запускает черновик Ollama по `{integrationId}`. `POST` и `GET /cases/{id}/materials/{materialId}/s3-copy` сохраняют или читают зашифрованную копию. Все действия с материалами проверяют членство. Фактический обмен авторизуется отдельно от проверки подключения. [Руководство по обмену](../wiki/Обмен-с-корпоративными-системами.md)
 
+## Массовое копирование на USB
+
+Политика с категорией `usb` может включать `usbMassCopyEnabled`, `usbMassCopyFiles` (2–1000, по умолчанию 20) и `usbMassCopyWindowSeconds` (10–3600, по умолчанию 300). Клиентская служба при достижении порога успешных `usb-file-copied` за окно отправляет `usb`/`windows-usb-control`/`usb-mass-copy` с контекстом устройства, `fileCount` и `windowSeconds`; сервер принимает событие только при включённом флаге политики и `fileCount >= usbMassCopyFiles`. [Массовое копирование на USB](26_usb_mass_copy.md)
+
 ## Водяные знаки и ВКС-контроль
 
 Политика группы может включать категории `watermark` и `conference`. Для водяного знака доступны `watermarkOpacity` (0–255), `watermarkFontSize` (10–80), `watermarkAngle` (0–90) и `watermarkRefreshSeconds` (60–1800); оверлей показывается при активном приложении из `applications`. Для ВКС задайте `conferenceApplications` (до 50 имён процессов `*.exe`); клиент отправляет `conference` / `windows-conference` / `conference-started` (`application`) и `conference-ended` (`application`, `durationMs` 1–86 400 000), сервер проверяет приложение по списку политики. [Водяные знаки и ВКС](25_watermarks_conference.md)
