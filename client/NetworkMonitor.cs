@@ -15,6 +15,7 @@ internal sealed class NetworkMonitor
     private const int AfInet = 2;
     private const int AfInet6 = 23;
     private const int TcpTableOwnerPidAll = 5;
+    private const int UdpTableOwnerPidAll = 1;
     private const int TcpStateEstablished = 5;
     private const string DnsChannel = "Microsoft-Windows-DNS-Client/Operational";
     private readonly Storage storage;
@@ -136,6 +137,49 @@ internal sealed class NetworkMonitor
                 ["networkService"] = NetworkClassifier.Service(row.RemotePort, process.Name)
             };
             publish("connection-opened", at, context);
+        }
+        foreach (var row in ReadUdpRows())
+        {
+            var pid = (int)row.Pid;
+            if (pid <= 4 || pid == Environment.ProcessId)
+                continue;
+            if (!processes.TryGetValue(pid, out var process))
+            {
+                try
+                {
+                    using var native = Process.GetProcessById(pid);
+                    var name = native.ProcessName.ToLowerInvariant();
+                    if (!name.EndsWith(".exe", StringComparison.Ordinal))
+                        name += ".exe";
+                    process = (name, native.SessionId);
+                }
+                catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or
+                    System.ComponentModel.Win32Exception)
+                {
+                    process = ("", -1);
+                }
+                if (processes.Count > 512)
+                    processes.Clear();
+                processes[pid] = process;
+            }
+            if (process.Session != sessionId || process.Name.Length == 0 ||
+                process.Name == "dlpsimple.client.exe" || policy.NetworkExcludesApplication(process.Name) ||
+                row.LocalPort is <= 0 or > 65535)
+                continue;
+            var key = string.Create(CultureInfo.InvariantCulture, $"udp|{row.Family}|{row.Local}|{row.LocalPort}|{pid}");
+            if (next.Count < 2000)
+                next[key] = at.Ticks;
+            if (active.ContainsKey(key) || !seen.Add(key) || !AllowEvent(policy, at))
+                continue;
+            publish("udp-endpoint-observed", at, new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["protocol"] = "udp",
+                ["application"] = process.Name,
+                ["processId"] = pid.ToString(CultureInfo.InvariantCulture),
+                ["localAddress"] = row.Local.ToString(),
+                ["localPort"] = row.LocalPort.ToString(CultureInfo.InvariantCulture),
+                ["networkService"] = NetworkClassifier.Service(row.LocalPort, process.Name)
+            });
         }
         active.Clear();
         foreach (var pair in next)
@@ -304,10 +348,70 @@ internal sealed class NetworkMonitor
         }
     }
 
+    private static List<UdpRow> ReadUdpRows()
+    {
+        var rows = new List<UdpRow>();
+        Read(AfInet, rows);
+        Read(AfInet6, rows);
+        return rows;
+
+        static void Read(int family, List<UdpRow> output)
+        {
+            var size = 0;
+            _ = GetExtendedUdpTable(IntPtr.Zero, ref size, false, family, UdpTableOwnerPidAll, 0);
+            if (size <= 0)
+                return;
+            var buffer = Marshal.AllocHGlobal(size);
+            try
+            {
+                var result = GetExtendedUdpTable(buffer, ref size, false, family, UdpTableOwnerPidAll, 0);
+                if (result != 0)
+                    throw new System.ComponentModel.Win32Exception((int)result);
+                var count = Marshal.ReadInt32(buffer);
+                var rowSize = family == AfInet ? 12 : 28;
+                for (var index = 0; index < count; index++)
+                {
+                    var ptr = IntPtr.Add(buffer, sizeof(int) + index * rowSize);
+                    if (family == AfInet)
+                    {
+                        var localBytes = new byte[4];
+                        Marshal.Copy(ptr, localBytes, 0, 4);
+                        var localPort = SwapPort(Marshal.ReadInt32(ptr, 4));
+                        var pid = (uint)Marshal.ReadInt32(ptr, 8);
+                        output.Add(new UdpRow("ipv4", new IPAddress(localBytes), localPort, pid == 0 ? 4u : pid));
+                    }
+                    else
+                    {
+                        var localBytes = new byte[16];
+                        Marshal.Copy(ptr, localBytes, 0, 16);
+                        var localPort = SwapPort(Marshal.ReadInt32(ptr, 20));
+                        var pid = (uint)Marshal.ReadInt32(ptr, 24);
+                        output.Add(new UdpRow("ipv6", new IPAddress(localBytes), localPort, pid == 0 ? 4u : pid));
+                    }
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        static int SwapPort(int raw)
+        {
+            var value = (ushort)(raw & 0xFFFF);
+            return ((value & 0xFF) << 8) | ((value >> 8) & 0xFF);
+        }
+    }
+
     private sealed record DnsCursor(string Bookmark, DateTime Timestamp);
     private sealed record TcpRow(string Protocol, int State, IPAddress Local, int LocalPort, IPAddress Remote, int RemotePort, uint Pid);
+    private sealed record UdpRow(string Family, IPAddress Local, int LocalPort, uint Pid);
 
     [DllImport("iphlpapi.dll")]
     private static extern uint GetExtendedTcpTable(IntPtr table, ref int size, [MarshalAs(UnmanagedType.Bool)] bool order,
+        int family, int tableClass, uint reserved);
+
+    [DllImport("iphlpapi.dll")]
+    private static extern uint GetExtendedUdpTable(IntPtr table, ref int size, [MarshalAs(UnmanagedType.Bool)] bool order,
         int family, int tableClass, uint reserved);
 }

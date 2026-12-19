@@ -58,6 +58,23 @@ internal static class NetworkChannels
                 Keep(fields, ConnectionFields);
                 return true;
             }
+            if (action == "udp-endpoint-observed")
+            {
+                if (fields.GetValueOrDefault("protocol") != "udp" ||
+                    fields.GetValueOrDefault("application") is not { Length: > 0 and <= 100 } udpApplication ||
+                    !Regex.IsMatch(udpApplication, @"\A[a-z0-9][a-z0-9 ._-]{0,95}\.exe\z") ||
+                    fields.GetValueOrDefault("processId") is not { Length: > 0 and <= 10 } udpPid ||
+                    !uint.TryParse(udpPid, NumberStyles.None, CultureInfo.InvariantCulture, out var udpProcess) ||
+                    udpProcess == 0 ||
+                    fields.GetValueOrDefault("localAddress") is not { Length: > 0 and <= 64 } local ||
+                    !IPAddress.TryParse(local, out _) ||
+                    !ValidPort(fields.GetValueOrDefault("localPort")) ||
+                    fields.GetValueOrDefault("networkService") is not { } udpService ||
+                    !Services.Contains(udpService) || IsExcludedApplication(policy, udpApplication))
+                    return false;
+                Keep(fields, ["protocol", "application", "processId", "localAddress", "localPort", "networkService"]);
+                return true;
+            }
             if (action == "dns-query")
             {
                 if (fields.GetValueOrDefault("domain") is not { Length: > 0 and <= 253 } domain ||

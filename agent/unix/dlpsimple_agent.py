@@ -22,7 +22,7 @@ import urllib.error
 import urllib.request
 import uuid
 
-VERSION = "0.25.0"
+VERSION = "0.26.0"
 MAX_QUEUE = 5000
 MAX_BATCH = 100
 

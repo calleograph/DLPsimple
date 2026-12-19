@@ -1,7 +1,11 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Security.Cryptography;
 
 namespace DLPsimple.Client;
 
@@ -45,22 +49,58 @@ internal sealed class ClipboardMonitor : IDisposable
                 return;
             }
             var application = ForegroundApplication();
-            if (application is null || !Clipboard.ContainsText(TextDataFormat.UnicodeText))
+            if (application is null)
             {
                 lastSequence = sequence;
                 status = "ready";
                 return;
             }
-            var text = Normalize(Clipboard.GetText(TextDataFormat.UnicodeText));
             lastSequence = sequence;
             status = "ready";
-            if (text.Length == 0)
-                return;
-            publish("clipboard", "text-copied", DateTime.UtcNow, new Dictionary<string, string>
+            if (Clipboard.ContainsText(TextDataFormat.UnicodeText))
             {
-                ["application"] = application,
-                ["clipboardText"] = text
-            });
+                var text = Normalize(Clipboard.GetText(TextDataFormat.UnicodeText));
+                if (text.Length > 0)
+                    publish("clipboard", "text-copied", DateTime.UtcNow, new Dictionary<string, string>
+                    {
+                        ["application"] = application,
+                        ["clipboardText"] = text
+                    });
+            }
+            if (policy.ClipboardFilesEnabled && Clipboard.ContainsFileDropList())
+            {
+                var list = Clipboard.GetFileDropList();
+                if (list is { Count: > 0 })
+                {
+                    var names = ClipboardMetadata.FileNames(list.Cast<string?>());
+                    if (names.Length > 0)
+                        publish("clipboard", "files-copied", DateTime.UtcNow, new Dictionary<string, string>
+                        {
+                            ["application"] = application,
+                            ["clipboardFileCount"] = Math.Min(list.Count, 100).ToString(CultureInfo.InvariantCulture),
+                            ["clipboardFileNames"] = string.Join('\n', names)
+                        });
+                }
+            }
+            if (policy.ClipboardImagesEnabled && Clipboard.ContainsImage())
+            {
+                using var image = Clipboard.GetImage();
+                if (image is not null && image.Width is > 0 and <= 8192 && image.Height is > 0 and <= 8192)
+                {
+                    using var stream = new MemoryStream();
+                    image.Save(stream, ImageFormat.Png);
+                    var bytes = stream.ToArray();
+                    if (bytes.Length is > 0 and <= 16_777_216)
+                        publish("clipboard", "image-copied", DateTime.UtcNow, new Dictionary<string, string>
+                        {
+                            ["application"] = application,
+                            ["clipboardImageSha256"] = Convert.ToHexStringLower(SHA256.HashData(bytes)),
+                            ["clipboardImageBytes"] = bytes.Length.ToString(CultureInfo.InvariantCulture),
+                            ["clipboardImageWidth"] = image.Width.ToString(CultureInfo.InvariantCulture),
+                            ["clipboardImageHeight"] = image.Height.ToString(CultureInfo.InvariantCulture)
+                        });
+                }
+            }
         }
         catch (Exception exception) when (exception is ExternalException or ThreadStateException or Win32Exception or
                                           InvalidOperationException or EntryPointNotFoundException or DllNotFoundException)

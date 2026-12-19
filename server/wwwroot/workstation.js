@@ -181,7 +181,7 @@ function eventContextRows(event, limit = 7) {
     requestMethod: 'Метод', requestStatus: 'Код', requestType: 'Тип ресурса', requestError: 'Ошибка запроса',
     detector: 'Формат секрета', scriptBlockId: 'Блок сценария', messageNumber: 'Часть', messageTotal: 'Всего частей',
     recordId: 'Запись журнала', eventId: 'Код события',
-    protocol: 'Протокол', remoteAddress: 'Удалённый адрес', remotePort: 'Удалённый порт', localPort: 'Локальный порт',
+    protocol: 'Протокол', remoteAddress: 'Удалённый адрес', remotePort: 'Удалённый порт', localAddress: 'Локальный адрес', localPort: 'Локальный порт',
     networkService: 'Служба', queryType: 'Тип DNS-запроса', direction: 'Направление', service: 'Сервис',
     sender: 'Отправитель', recipients: 'Получатели', subject: 'Тема', attachmentCount: 'Вложений',
     attachmentNames: 'Имена вложений', formAction: 'Адрес отправки формы', formMethod: 'Метод формы',
@@ -190,6 +190,8 @@ function eventContextRows(event, limit = 7) {
     commandText: 'Команда терминала', clipboardText: 'Текст буфера обмена',
     format: 'Формат записи', target: 'Область записи', wmClass: 'WM_CLASS', tty: 'Терминал',
     logPath: 'Лог-файл', logLine: 'Строка лога', commandLine: 'Командная строка процесса',
+    clipboardFileCount: 'Файлов в буфере', clipboardFileNames: 'Имена файлов', clipboardImageWidth: 'Ширина изображения',
+    clipboardImageHeight: 'Высота изображения', clipboardImageBytes: 'Размер PNG, байт', clipboardImageSha256: 'SHA-256 изображения',
   };
   return Object.entries(context).filter(([key, value]) => !hidden.has(key) && value !== '' && value !== null
     && value !== undefined).slice(0, limit).map(([key, value]) => {
@@ -246,6 +248,13 @@ function eventTableDetails(item) {
     const text = context.commandLine.replace(/\s+/g, ' ');
     rows.unshift(`Командная строка: ${text.length > 160 ? text.slice(0, 157) + '…' : text}`);
   }
+  if (typeof context.clipboardFileNames === 'string' && context.clipboardFileNames) {
+    const names = context.clipboardFileNames.replace(/\s+/g, ' ');
+    rows.unshift(`Файлы в буфере: ${names.length > 160 ? names.slice(0, 157) + '…' : names}`);
+  }
+  if (typeof context.clipboardImageSha256 === 'string' && context.clipboardImageSha256) {
+    rows.unshift(`Изображение в буфере: ${context.clipboardImageWidth || '—'}×${context.clipboardImageHeight || '—'}, ${context.clipboardImageBytes || '—'} байт`);
+  }
   if (item.result && !['observed', 'reported', 'success'].includes(item.result))
     rows.push(`Результат: ${val(item.resultLabel || item.result)}`);
   return rows.join(' · ') || '—';
@@ -275,6 +284,10 @@ function openEventDialog(item, device, canViewScreenshots, canInvestigate = fals
   if (context.scriptText) parts.push(scriptBlock(item));
   if (typeof context.commandLine === 'string' && context.commandLine)
     parts.push(h('section', {}, h('strong', { class: 'ws-script-label' }, 'Командная строка процесса'), h('pre', { class: 'ws-typed' }, context.commandLine)));
+  if (typeof context.clipboardFileNames === 'string' && context.clipboardFileNames)
+    parts.push(h('section', {}, h('strong', { class: 'ws-script-label' }, 'Файлы в буфере обмена'), h('pre', { class: 'ws-typed' }, context.clipboardFileNames)));
+  if (typeof context.clipboardImageSha256 === 'string' && context.clipboardImageSha256)
+    parts.push(h('section', {}, h('strong', { class: 'ws-script-label' }, 'Изображение в буфере обмена'), h('pre', { class: 'ws-typed' }, `${context.clipboardImageWidth || '—'}×${context.clipboardImageHeight || '—'}, ${context.clipboardImageBytes || '—'} байт, SHA-256 ${context.clipboardImageSha256}`)));
   if (item.category === 'screen' && context.screenshotId) {
     if (canViewScreenshots) {
       const src = apiPath(`/fleet/devices/${id(device.id)}/screenshots/${id(context.screenshotId)}`);

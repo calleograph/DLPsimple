@@ -30,12 +30,14 @@ internal static partial class Devices
         "fileName", "fileSize", "mediaType", "shadowId", "shadowTruncated", "previousPath",
         "mountPoint", "volumeLabel", "fileSystem", "volumeSerial", "deviceClass", "deviceInstanceId",
         "vidPid", "hardwareSerial", "totalBytes", "usbPolicyMode", "usbDecision",
-        "remoteAddress", "remotePort", "localPort", "networkService", "queryType",
+        "remoteAddress", "remotePort", "localAddress", "localPort", "networkService", "queryType",
         "direction", "service", "sender", "recipients", "subject", "attachmentCount", "attachmentNames",
         "formAction", "formMethod", "formFieldCount", "formFields",
         "initiatorPid", "initiatorApplication", "initiatorSource",
         "recordingId", "format", "frames", "target",
-        "wmClass", "tty", "logPath", "logLine", "commandLine"
+        "wmClass", "tty", "logPath", "logLine", "commandLine",
+        "clipboardFileCount", "clipboardFileNames", "clipboardImageSha256", "clipboardImageBytes",
+        "clipboardImageWidth", "clipboardImageHeight"
     };
 
     internal static readonly string[] OptionalContent = ["messageText", "searchQuery", "commandText"];
@@ -603,9 +605,9 @@ internal static partial class Devices
             }
             var keyboard = sourceKind == "windows" && category == "keyboard" &&
                 entry.Source == "windows-keyboard" && entry.Action == "keys-recorded";
-            var clipboard = category == "clipboard" && entry.Action == "text-copied" &&
-                (sourceKind == "windows" && entry.Source == "windows-clipboard" ||
-                 sourceKind is "linux" or "macos" && entry.Source == sourceKind + "-clipboard");
+            var clipboard = category == "clipboard" &&
+                (sourceKind == "windows" && entry.Source == "windows-clipboard" && entry.Action is "text-copied" or "files-copied" or "image-copied" ||
+                 sourceKind is "linux" or "macos" && entry.Source == sourceKind + "-clipboard" && entry.Action == "text-copied");
             var browser = sourceKind == "browser";
             var request = browser && category == "browser" && entry.Source == "managed-browser" &&
                 entry.Action == "request-completed";
@@ -935,14 +937,47 @@ internal static partial class Devices
                 return false;
             return true;
         }
-        if (category == "clipboard" || action == "text-copied")
+        if (category == "clipboard" || action is "text-copied" or "files-copied" or "image-copied")
         {
-            if ((category, source, action, result) != ("clipboard", "windows-clipboard", "text-copied", "observed") ||
-                !ValidSid(account) || session.Length > 96 || fields.GetValueOrDefault("application") is not { Length: > 0 and <= 100 } ||
-                fields.GetValueOrDefault("clipboardText") is not { Length: > 0 and <= 4096 } ||
-                fields.Keys.Any(key => key is not ("application" or "clipboardText")))
+            if (category != "clipboard" || source != "windows-clipboard" || result != "observed" ||
+                !ValidSid(account) || session.Length > 96 ||
+                fields.GetValueOrDefault("application") is not { Length: > 0 and <= 100 })
                 return false;
-            return true;
+            if (action == "text-copied")
+                return fields.GetValueOrDefault("clipboardText") is { Length: > 0 and <= 4096 } &&
+                       fields.Keys.All(key => key is "application" or "clipboardText");
+            if (action == "files-copied")
+            {
+                if (!policy.TryGetProperty("clipboardFilesEnabled", out var filesEnabled) || !filesEnabled.GetBoolean() ||
+                    fields.GetValueOrDefault("clipboardFileCount") is not { Length: > 0 and <= 3 } countText ||
+                    !int.TryParse(countText, NumberStyles.None, CultureInfo.InvariantCulture, out var count) || count is < 1 or > 100 ||
+                    fields.GetValueOrDefault("clipboardFileNames") is not { Length: > 0 and <= 3600 } names)
+                    return false;
+                var parts = names.Split('\n');
+                if (parts.Length is < 1 or > 20 || parts.Any(name => name.Length is < 1 or > 160 ||
+                        name.Trim().Length != name.Length || name.Any(ch => char.IsControl(ch)) ||
+                        name.Any(ch => ch is '/' or '\\' or ':' or '*' or '?' or '"' or '<' or '>' or '|')) ||
+                    fields.Keys.Any(key => key is not ("application" or "clipboardFileCount" or "clipboardFileNames")))
+                    return false;
+                return true;
+            }
+            if (action == "image-copied")
+            {
+                if (!policy.TryGetProperty("clipboardImagesEnabled", out var imagesEnabled) || !imagesEnabled.GetBoolean() ||
+                    fields.GetValueOrDefault("clipboardImageSha256") is not { Length: 64 } hash ||
+                    !hash.All(ch => ch is >= '0' and <= '9' or >= 'a' and <= 'f') ||
+                    fields.GetValueOrDefault("clipboardImageBytes") is not { Length: > 0 and <= 9 } bytesText ||
+                    !int.TryParse(bytesText, NumberStyles.None, CultureInfo.InvariantCulture, out var bytes) || bytes is < 1 or > 16_777_216 ||
+                    fields.GetValueOrDefault("clipboardImageWidth") is not { Length: > 0 and <= 4 } widthText ||
+                    !int.TryParse(widthText, NumberStyles.None, CultureInfo.InvariantCulture, out var width) || width is < 1 or > 8192 ||
+                    fields.GetValueOrDefault("clipboardImageHeight") is not { Length: > 0 and <= 4 } heightText ||
+                    !int.TryParse(heightText, NumberStyles.None, CultureInfo.InvariantCulture, out var height) || height is < 1 or > 8192 ||
+                    fields.Keys.Any(key => key is not ("application" or "clipboardImageSha256" or "clipboardImageBytes" or
+                        "clipboardImageWidth" or "clipboardImageHeight")))
+                    return false;
+                return true;
+            }
+            return false;
         }
         if (category == "screen" || action == "screen-captured")
         {
@@ -1200,6 +1235,14 @@ internal static partial class Devices
                     values[item.Name] = copied;
                 continue;
             }
+            if (item.Name == "clipboardFileNames")
+            {
+                if (clipboard && item.Value.ValueKind == JsonValueKind.String &&
+                    item.Value.GetString() is { Length: > 0 and <= 3600 } files &&
+                    !files.Any(character => char.IsControl(character) && character is not ('\n' or '\t')))
+                    values[item.Name] = files;
+                continue;
+            }
             if (browser && item.Name is ("pageUrl" or "requestUrl" or "formAction"))
             {
                 if (item.Value.ValueKind == JsonValueKind.String &&
@@ -1453,6 +1496,7 @@ internal static partial class Devices
             ("managed-browser", "form-submitted") => "Отправлена веб-форма",
             ("managed-browser", "messenger-message") => "Сообщение веб-мессенджера",
             ("windows-network", "connection-opened") => "Установлено сетевое соединение",
+            ("windows-network", "udp-endpoint-observed") => WithApplication("UDP-сокет приложения {0}", "Наблюдался UDP-сокет"),
             ("windows-network", "dns-query") => "Выполнен DNS-запрос",
             ("windows-mail", "mail-message") => "Письмо в почтовом клиенте",
             (DocumentGateway.Source, "document-submitted") => "Проверка документа перед отправкой",
@@ -1460,6 +1504,8 @@ internal static partial class Devices
             (DocumentGateway.MailSource, "mail-attachment-checked") => "Проверка вложения Postfix",
             ("windows-keyboard", "keys-recorded") => WithApplication("Введён текст в приложении {0}", "Ввод с клавиатуры"),
             ("windows-clipboard", "text-copied") => WithApplication("Скопирован текст в приложении {0}", "Скопирован текст в буфер обмена"),
+            ("windows-clipboard", "files-copied") => WithApplication("Скопированы файлы в приложении {0}", "Скопированы файлы в буфер обмена"),
+            ("windows-clipboard", "image-copied") => WithApplication("Скопировано изображение в приложении {0}", "Скопировано изображение в буфер обмена"),
             ("windows-screen", "screen-captured") => "Сделан снимок экрана",
             ("windows-video", "video-recorded") => "Запись видео рабочего стола",
             ("linux-preload" or "macos-file", "file-opened") => "Открыт файл",

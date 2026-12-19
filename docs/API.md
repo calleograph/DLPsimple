@@ -133,6 +133,14 @@
 
 Проверка отражает доступность с сервера. Она не устанавливает принадлежность ресурса к этому экземпляру и не проверяет разрешение DNS на других компьютерах. Адрес в настройках не меняет сетевую привязку, сертификат или конфигурацию обратного прокси.
 
+## UDP-сокеты сети
+
+`windows-network` принимает действие `udp-endpoint-observed` с контекстом `protocol=udp`, `application`, `processId`, `localAddress`, `localPort`, `networkService`. Удалённый адрес не передаётся (таблица UDP Windows его не содержит); DNS-запросы по-прежнему приходят как `dns-query`. [Сеть: UDP-сокеты](19_network_udp.md)
+
+## Буфер обмена: файлы и изображения
+
+Политика группы с категорией `clipboard` может включать `clipboardFilesEnabled` и/или `clipboardImagesEnabled` (по умолчанию `false`; без категории `clipboard` публикация отклоняется). При включённом флаге клиент отправляет `clipboard`/`windows-clipboard` события `files-copied` (`application`, `clipboardFileCount` 1–100, `clipboardFileNames` до 20 имён без путей) и/или `image-copied` (`application`, `clipboardImageSha256`, `clipboardImageBytes`, `clipboardImageWidth`, `clipboardImageHeight`) без содержимого. Текстовый `text-copied` работает как раньше. [Буфер обмена: файлы и изображения](18_clipboard_files_images.md)
+
 ## Командная строка процессов
 
 Политика группы может включать `commandLineCaptureEnabled` (только вместе с категорией `process`; по умолчанию `false`). Событие `process-started` (`windows-security`, `eventId=4688`) может нести в контексте `commandLine` (1–1024 символа, без управляющих, кроме таба/переводов строк) — только при включённом флаге и после редактирования секретов клиентом. Сервер отклоняет событие с `commandLine` при выключенной политике или для другого действия/источника; поле доступно в правилах (`equals`/`contains`/`regex`/словарь/детекторы), отчётах и UI. [Командная строка процессов](17_command_line.md)

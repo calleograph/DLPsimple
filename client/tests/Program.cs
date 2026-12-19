@@ -94,6 +94,10 @@ Require(rejectedInstallerRange, "installer tool accepted a reversed IPv4 range")
 var timestamp = new DateTime(2026, 12, 7, 9, 0, 0, DateTimeKind.Utc);
 ActivityObservationSmoke.Verify();
 var deviceId = Guid.Parse("174ac79e-6b58-462b-b410-1dc85f93c52a");
+var clipNames = ClipboardMetadata.FileNames([@"C:\Temp\Alpha.txt", "alpha.txt", "/tmp/Beta.pdf", "", @"dir\gamma.docx",
+    "bad<name.txt", new string('x', 200) + ".txt"]);
+Require(clipNames.SequenceEqual(["Alpha.txt", "Beta.pdf", "gamma.docx", "badname.txt"]),
+    "clipboard file names were not normalized safely");
 var redacted = CommandLineRedaction.Redact("powershell.exe -NoProfile -Password \"S3cret!\" -Token abc123 --api-key=xyz Authorization: Bearer tok.en keep-me");
 Require(redacted is not null && !redacted.Contains("S3cret") && !redacted.Contains("abc123") &&
         !redacted.Contains("xyz") && !redacted.Contains("tok.en") && redacted.Contains("keep-me") &&

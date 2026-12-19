@@ -27,7 +27,7 @@ public sealed record ClientPolicy(
     int CameraJpegQuality = 55, int CameraMaxSide = 1280, int CameraMaxBytes = 4194304,
     int MicrophoneDurationSeconds = 10, int MicrophoneIntervalSeconds = 300,
     int MicrophoneSampleRate = 16000, int MicrophoneMaxBytes = 8388608,
-    bool CommandLineCaptureEnabled = false)
+    bool CommandLineCaptureEnabled = false, bool ClipboardFilesEnabled = false, bool ClipboardImagesEnabled = false)
 {
     public int EffectiveShadowMaxBytes => Math.Clamp(ShadowMaxBytes, 1024, 8388608);
     public int EffectiveNetworkMaxEvents => Math.Clamp(NetworkMaxEventsPerMinute, 30, 600);

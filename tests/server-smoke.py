@@ -743,6 +743,72 @@ def verify_recordings(call, item):
     call("DELETE", f"/fleet/devices/{device['deviceId']}/recordings/{audio_id}", actor="admin", status=200)
 
 
+
+def verify_clipboard_media(call, item):
+    group = "clipboard-media-fixture"
+    base = dict(enabled=True, categories=["clipboard"], applications=["*"], group=group, contact="",
+                description="Synthetic clipboard files and images")
+    for field in ("clipboardFilesEnabled", "clipboardImagesEnabled"):
+        call("POST", "/policies", actor="owner", status=400,
+             data=dict(base, categories=["session"], **{field: True}))
+    policy = call("POST", "/policies", actor="owner",
+                  data=dict(base, clipboardFilesEnabled=True, clipboardImagesEnabled=True))
+    expect(policy["clipboardFilesEnabled"] is True and policy["clipboardImagesEnabled"] is True,
+           "clipboard files and image policy flags saved")
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
+    device = call("POST", "/enroll", data={"token": token, "hostname": "clipboard-media-test",
+                  "os": "Windows test", "version": "0.26.0"})
+    key = device["deviceToken"]
+    delivered = call("GET", "/device/policy", key=key)
+    expect(delivered["clipboardFilesEnabled"] is True and delivered["clipboardImagesEnabled"] is True,
+           "agent receives clipboard files and image flags")
+    sid = "S-1-5-21-1-2-3-1000"
+    files = dict(item, id=str(uuid.uuid4()), category="clipboard", source="windows-clipboard",
+                 account=sid, session="2", action="files-copied", result="observed",
+                 context={"application": "explorer.exe", "clipboardFileCount": "2",
+                          "clipboardFileNames": "Alpha.txt\nBeta.pdf"})
+    image = dict(item, id=str(uuid.uuid4()), category="clipboard", source="windows-clipboard",
+                 account=sid, session="2", action="image-copied", result="observed",
+                 context={"application": "mspaint.exe", "clipboardImageSha256": "a" * 64,
+                          "clipboardImageBytes": "12345", "clipboardImageWidth": "640",
+                          "clipboardImageHeight": "480"})
+    text = dict(item, id=str(uuid.uuid4()), category="clipboard", source="windows-clipboard",
+                account=sid, session="2", action="text-copied", result="observed",
+                context={"application": "notepad.exe", "clipboardText": "synthetic clipboard text"})
+    invalid = [
+        dict(files, id=str(uuid.uuid4()), context={"application": "explorer.exe", "clipboardFileCount": "0",
+             "clipboardFileNames": "Alpha.txt"}),
+        dict(files, id=str(uuid.uuid4()), context={"application": "explorer.exe", "clipboardFileCount": "1",
+             "clipboardFileNames": "../escape.txt"}),
+        dict(files, id=str(uuid.uuid4()), context={"application": "explorer.exe", "clipboardFileCount": "2",
+             "clipboardFileNames": "Alpha.txt\nBeta.pdf", "clipboardText": "extra"}),
+        dict(image, id=str(uuid.uuid4()), context=dict(image["context"], clipboardImageSha256="A" * 64)),
+        dict(image, id=str(uuid.uuid4()), context=dict(image["context"], clipboardImageBytes="16777217")),
+        dict(image, id=str(uuid.uuid4()), context=dict(image["context"], clipboardImageWidth="0")),
+        dict(image, id=str(uuid.uuid4()), context=dict(image["context"], clipboardText="extra")),
+    ]
+    reply = call("POST", "/device/events", key=key, data={"events": [files, image, text] + invalid})
+    expect(reply == {"accepted": 3, "discarded": len(invalid), "duplicates": 0},
+           f"clipboard files and image contract: {reply}")
+    stored = {row["id"]: row for row in call("GET", params("/events", deviceId=device["deviceId"]), actor="analyst")}
+    expect(stored[files["id"]]["context"]["clipboardFileNames"] == "Alpha.txt\nBeta.pdf" and
+           stored[files["id"]]["actionLabel"].startswith("Скопированы файлы") and
+           stored[image["id"]]["context"]["clipboardImageSha256"] == "a" * 64 and
+           stored[image["id"]]["actionLabel"].startswith("Скопировано изображение") and
+           stored[text["id"]]["context"]["clipboardText"] == "synthetic clipboard text",
+           "clipboard files and image metadata stored with labels")
+    disabled_group = "clipboard-media-disabled"
+    call("POST", "/policies", actor="owner", data=dict(base, group=disabled_group))
+    disabled_token = call("POST", "/enrollment-tokens", actor="owner",
+                          data={"minutes": 5, "group": disabled_group})["token"]
+    disabled = call("POST", "/enroll", data={"token": disabled_token, "hostname": "clipboard-media-disabled",
+                    "os": "Windows test", "version": "0.26.0"})
+    rejected = call("POST", "/device/events", key=disabled["deviceToken"],
+                    data={"events": [dict(files, id=str(uuid.uuid4())), dict(image, id=str(uuid.uuid4())),
+                                     dict(text, id=str(uuid.uuid4()))]})
+    expect(rejected == {"accepted": 1, "discarded": 2, "duplicates": 0},
+           f"files and image metadata rejected when policy flags are off while text remains allowed: {rejected}")
+
 def verify_unix_agent(call, item):
     group = "unix-agent-fixture"
     base = dict(enabled=True, categories=["file", "application", "process", "clipboard", "session"],
@@ -1140,6 +1206,9 @@ def verify_network_channels(call, item, now):
     vpn = dict(connection, id=str(uuid.uuid4()), context={"protocol": "udp", "application": "openvpn.exe",
                "processId": "4321", "remoteAddress": "198.51.100.20", "remotePort": "1194",
                "localPort": "51000", "networkService": "vpn"})
+    udp = dict(base_event, id=str(uuid.uuid4()), category="network", source="windows-network",
+               action="udp-endpoint-observed", context={"protocol": "udp", "application": "powershell.exe",
+               "processId": "2468", "localAddress": "0.0.0.0", "localPort": "5353", "networkService": "dns"})
     dns = dict(base_event, id=str(uuid.uuid4()), category="network", source="windows-network",
                action="dns-query", context={"domain": "Example.COM", "queryType": "A"})
     mail = dict(base_event, id=str(uuid.uuid4()), category="mail", source="windows-mail",
@@ -1152,6 +1221,9 @@ def verify_network_channels(call, item, now):
         dict(connection, id=str(uuid.uuid4()), context=dict(connection["context"], remoteAddress="not-an-ip")),
         dict(connection, id=str(uuid.uuid4()), context=dict(connection["context"], networkService="unknown")),
         dict(connection, id=str(uuid.uuid4()), context=dict(connection["context"], application="excluded.exe")),
+        dict(udp, id=str(uuid.uuid4()), context=dict(udp["context"], protocol="tcp")),
+        dict(udp, id=str(uuid.uuid4()), context=dict(udp["context"], localAddress="not-an-ip")),
+        dict(udp, id=str(uuid.uuid4()), context=dict(udp["context"], localPort="0")),
         dict(dns, id=str(uuid.uuid4()), context={"domain": "sub.ignored.example", "queryType": "A"}),
         dict(dns, id=str(uuid.uuid4()), context={"domain": "bad domain", "queryType": "A"}),
         dict(mail, id=str(uuid.uuid4()), context=dict(mail["context"], direction="sideways")),
@@ -1161,8 +1233,8 @@ def verify_network_channels(call, item, now):
              "protocol": "imap"}),
     ]
     response = call("POST", "/device/events", key=key,
-                    data={"events": [connection, vpn, dns, mail] + invalid})
-    expect(response == {"accepted": 4, "discarded": len(invalid), "duplicates": 0},
+                    data={"events": [connection, vpn, udp, dns, mail] + invalid})
+    expect(response == {"accepted": 5, "discarded": len(invalid), "duplicates": 0},
            f"typed network, DNS and mail contract: {response}")
     stored = {row["id"]: row for row in call("GET", params("/events", deviceId=device["deviceId"]), actor="analyst")}
     expect(stored[dns["id"]]["context"] == {"domain": "example.com", "queryType": "A"} and
@@ -1171,8 +1243,10 @@ def verify_network_channels(call, item, now):
            stored[connection["id"]]["context"]["networkService"] == "https",
            "network, DNS and mail metadata are normalized and preserved")
     expect(stored[mail["id"]]["actionLabel"] == "Письмо в почтовом клиенте" and
-           stored[dns["id"]]["actionLabel"] == "Выполнен DNS-запрос",
-           "network and mail actions have Russian labels")
+           stored[dns["id"]]["actionLabel"] == "Выполнен DNS-запрос" and
+           stored[udp["id"]]["context"]["localAddress"] == "0.0.0.0" and
+           "UDP-сокет приложения" in stored[udp["id"]]["actionLabel"],
+           "network, UDP and mail actions have labels and normalized metadata")
     incidents = {row["ruleId"] for row in call("GET", "/incidents", actor="analyst")}
     expect(mail_rule["id"] in incidents and vpn_rule["id"] in incidents,
            "mail content and network service rules create incidents")
@@ -1225,7 +1299,7 @@ def verify_network_channels(call, item, now):
     window = {"from": (now - dt.timedelta(minutes=1)).isoformat(), "to": (now + dt.timedelta(minutes=1)).isoformat()}
     coverage = {row["source"]: row for row in call("GET", params("/events/coverage/" + device["deviceId"], **window),
                                                     actor="analyst")["sources"]}
-    expect(coverage["network"]["count"] == 3 and coverage["network"]["status"] == "ready" and
+    expect(coverage["network"]["count"] == 4 and coverage["network"]["status"] == "ready" and
            coverage["mail"]["count"] == 1 and coverage["mail"]["status"] == "ready",
            "network and mail channels have coverage counts and diagnostics")
     case = call("POST", "/cases", actor="owner", status=201, data=dict(title="Network and mail report",
@@ -2354,6 +2428,7 @@ def smoke(config):
         verify_shadow_copies(call, item)
         verify_recordings(call, item)
         verify_command_line(call, item)
+        verify_clipboard_media(call, item)
         verify_unix_agent(call, item)
         verify_usb_control(call, item)
         verify_network_channels(call, item, now)

@@ -188,7 +188,9 @@ internal static class Reports
             "nextcloud-files-search" when item.Origin == "nextcloud-files-search" => ["operationId", "objectId", "actionId", "resultCount", "searchQuery"],
             "postfix-delivery" when item.Origin == "postfix-delivery" => ["operationId", "objectId", "protocol", "eventId", "recordId"],
             "windows-keyboard" when item.Origin == "windows" => ["application"],
-            "windows-clipboard" when item.Origin == "windows" => ["application"],
+            "windows-clipboard" when item.Origin == "windows" =>
+                ["application", "clipboardText", "clipboardFileCount", "clipboardFileNames", "clipboardImageSha256",
+                 "clipboardImageBytes", "clipboardImageWidth", "clipboardImageHeight"],
             "windows-file-ops" when item.Origin == "windows" =>
                 ["scopeId", "relativePath", "previousPath", "application", "policyVersion", "fileName", "fileSize",
                  "mediaType", "shadowId", "sha256", "shadowTruncated", "initiatorPid", "initiatorApplication",
@@ -217,7 +219,7 @@ internal static class Reports
                 ["application", "clipboardText"],
             "windows-network" when item.Origin == "windows" =>
                 ["domain", "queryType", "protocol", "application", "processId", "remoteAddress", "remotePort",
-                 "localPort", "networkService"],
+                 "localAddress", "localPort", "networkService"],
             "windows-mail" when item.Origin == "windows" =>
                 ["application", "direction", "protocol", "subject", "sender", "recipients", "attachmentCount",
                  "attachmentNames", "messageText"],
