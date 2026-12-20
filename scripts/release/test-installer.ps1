@@ -124,6 +124,9 @@ $bytes = [Security.Cryptography.ProtectedData]::Protect(
             Remove-Item -LiteralPath (Join-Path $configDir 'auto-update.log') -Force -ErrorAction SilentlyContinue
         }
         if ($attempt -eq 1 -and ($managedAcceptance -or $VerifyAudit)) {
+            Get-Process -Name 'DLPsimple.Client' -ErrorAction SilentlyContinue | Stop-Process -Force
+            Start-Sleep -Milliseconds 500
+            Remove-Item -LiteralPath (Join-Path $env:LOCALAPPDATA 'DLPsimple') -Recurse -Force -ErrorAction SilentlyContinue
             $tests = Join-Path $PSScriptRoot '../../client/tests/DLPsimple.Client.Tests.csproj'
             $mode = if ($VerifyAdministrationAudit) { '--administrative-audit' }
                 elseif ($VerifyAudit) { '--transport-audit' }
