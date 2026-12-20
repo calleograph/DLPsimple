@@ -52,6 +52,8 @@ function Stop-DeviceControl {
 if ($Uninstall) {
     Assert-TamperToken
     Stop-DeviceControl
+    Get-Process -Name 'DLPsimple.Client' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 1000
     if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
         & sc.exe delete $serviceName | Out-Null
     }

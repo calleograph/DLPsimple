@@ -49,7 +49,7 @@ class MaintenanceHealth(unittest.TestCase):
             events = root / f"{job}.stages"
             events.write_text("2026-12-16T10:00:00Z\tinstalling\n2026-12-16T10:00:05Z\tcompleted\n")
             (root / f"{job}.log").write_text(
-                "TARGET PC-01: агент установлен, код регистрации выдан\n"
+                "TARGET PC-01: агент установлен, задача DLPsimple Agent Update зарегистрирована (2 действия), код регистрации выдан\n"
                 "TARGET PC-02: ошибка — отказ авторизации\n"
                 "Компьютеров обработано: 2, установлено: 1\n")
             result = subprocess.run([sys.executable, str(script), "report", job, "install_windows",
@@ -58,7 +58,7 @@ class MaintenanceHealth(unittest.TestCase):
             report = json.loads(result.stdout)
             messages = [entry["message"] for entry in report["log"]]
             self.assertEqual(report["stage"], "completed")
-            self.assertIn("TARGET PC-01: агент установлен, код регистрации выдан", messages)
+            self.assertIn("TARGET PC-01: агент установлен, задача DLPsimple Agent Update зарегистрирована (2 действия), код регистрации выдан", messages)
             self.assertIn("TARGET PC-02: ошибка — отказ авторизации", messages)
             self.assertIn("Компьютеров обработано: 2, установлено: 1", messages)
 

@@ -42,7 +42,7 @@ AUTH_ERROR_CODES = {
 REASON_UNREACHABLE = "недоступен SMB"
 REASON_AUTH = "отказ авторизации — проверьте учётную запись и права администратора"
 REASON_TIMEOUT = "таймаут ожидания результата"
-SUCCESS_INSTALL_MESSAGE = "агент установлен, код регистрации выдан"
+SUCCESS_INSTALL_MESSAGE = "агент установлен, задача DLPsimple Agent Update зарегистрирована (2 действия), код регистрации выдан"
 SUCCESS_UNINSTALL_MESSAGE = "агент удалён"
 
 
@@ -174,6 +174,17 @@ try {
                 exit 1
             }
         }
+        $task = Get-ScheduledTask -TaskName 'DLPsimple Agent Update' -ErrorAction SilentlyContinue
+        $actions = @($task.Actions | ForEach-Object { [string]$_.Arguments })
+        if (!$task -or $actions.Count -ne 2 -or $actions[0] -notmatch ' -Download$' -or $actions[1] -notmatch ' -Apply$') {
+            Write-Result 'ERROR:auto-update-task'
+            exit 1
+        }
+        & cmd.exe /d /c 'schtasks.exe /Query /TN "DLPsimple Auto Update" >nul 2>nul'
+        if ($LASTEXITCODE -eq 0) {
+            Write-Result 'ERROR:legacy-auto-update-task'
+            exit 1
+        }
         if (!(Test-Path -LiteralPath $programData -PathType Container)) {
             New-Item -ItemType Directory -Path $programData -Force | Out-Null
         }
@@ -250,7 +261,12 @@ try {
     }
     foreach ($task in @('DLPsimple Agent Update', 'DLPsimple Auto Update')) {
         try { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction Stop } catch {}
-        & schtasks.exe /Delete /TN $task /F 2>$null | Out-Null
+        & cmd.exe /d /c "schtasks.exe /Delete /TN `"$task`" /F >nul 2>nul"
+        & cmd.exe /d /c "schtasks.exe /Query /TN `"$task`" >nul 2>nul"
+        if ($LASTEXITCODE -eq 0) {
+            Write-Result ('ERROR:task-remains:' + $task)
+            exit 1
+        }
     }
     Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name DLPsimple -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath 'C:\Program Files\DLPsimple\DLPsimple.Client.exe') {
@@ -419,6 +435,12 @@ def parse_result(first, mode):
         return False, "код удаления " + code
     if first == "ERROR:not-installed":
         return False, "агент не установлен"
+    if first == "ERROR:auto-update-task":
+        return False, "задача DLPsimple Agent Update не зарегистрирована с двумя действиями"
+    if first == "ERROR:legacy-auto-update-task":
+        return False, "осталась устаревшая задача DLPsimple Auto Update"
+    if first.startswith("ERROR:task-remains:"):
+        return False, "после удаления осталась задача автообновления"
     if first.startswith("ERROR:"):
         detail = re.sub(r"[\x00-\x1f]+", " ", first[6:]).strip()[:200]
         if detail.startswith("icacls"):

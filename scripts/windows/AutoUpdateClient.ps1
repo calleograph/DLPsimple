@@ -263,9 +263,17 @@ if ($Install) {
     $settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 1)
     Remove-UpdateTask $legacyTaskName
-    Register-ScheduledTask -TaskName $taskName -Action $actions -Trigger $trigger -Principal $principal `
-        -Settings $settings -Force | Out-Null
+    $registration = @{
+        TaskName = $taskName; Action = $actions; Trigger = $trigger; Principal = $principal
+        Settings = $settings; Force = $true
+    }
+    try { Register-ScheduledTask @registration -ErrorAction Stop | Out-Null }
+    catch {
+        Remove-UpdateTask $taskName
+        Register-ScheduledTask @registration -ErrorAction Stop | Out-Null
+    }
     Write-AutoUpdateLog 'task-registered'
+    try { Restart-Clients } catch { }
     exit 0
 }
 
@@ -280,19 +288,25 @@ $script:staging = $null
 $script:http = $null
 $script:deadline = $null
 $script:stopped = $false
+$applyMode = $Apply -and -not $Download
+$failed = $false
 try {
     $mutex = [Threading.Mutex]::new($false, 'Global\DLPsimpleAutoUpdate')
     if ($mutex.WaitOne(0)) {
-        if ($Apply -and -not $Download) { Invoke-Apply } else { Invoke-Download }
+        if ($applyMode) { Invoke-Apply } else { Invoke-Download }
     }
 }
 catch {
+    $failed = $true
     $failure = $_.Exception
     while ($failure.InnerException) { $failure = $failure.InnerException }
     $detail = "$($failure.GetType().Name): $($failure.Message)"
     $detail = ($detail -replace '[\r\n\t]+', ' ')
     if ($detail.Length -gt 240) { $detail = $detail.Substring(0, 240) }
     Write-AutoUpdateLog ('failed: ' + $detail)
+    if ($applyMode) {
+        try { Write-AutoUpdateLog ("installed " + (Get-ClientVersion)) } catch { }
+    }
 }
 finally {
     if ($script:stopped) {
@@ -312,4 +326,5 @@ finally {
         $mutex.Dispose()
     }
 }
+if ($failed -and $applyMode) { exit 1 }
 exit 0

@@ -5,7 +5,7 @@
   #define InstallerDir "..\artifacts\installer"
 #endif
 #ifndef AppBuildVersion
-  #define AppBuildVersion "0.35.3"
+  #define AppBuildVersion "0.35.4"
 #endif
 
 [Setup]
@@ -45,8 +45,8 @@ Source: "client.example.json"; DestDir: "{commonappdata}\DLPsimple"; DestName: "
 Name: "{commonappdata}\DLPsimple\shared"; Permissions: users-modify; Flags: uninsneveruninstall
 
 [Run]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\AutoUpdateClient.ps1"" -Install"; StatusMsg: "Регистрация задачи автообновления DLPsimple..."; Flags: runhidden waituntilterminated
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\DeviceControlService.ps1"" -Install"; StatusMsg: "Регистрация службы управления USB DLPsimple..."; Flags: runhidden waituntilterminated
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\AutoUpdateClient.ps1"" -Install"; StatusMsg: "Регистрация задачи автообновления DLPsimple..."; Flags: runhidden waituntilterminated
 
 [UninstallRun]
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""DLPsimple Agent Update"" /F"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveAgentUpdateTask"
@@ -247,6 +247,8 @@ begin
   Sleep(6000);
   Exec(ExpandConstant('{sys}\sc.exe'), 'stop DLPsimpleDeviceControl', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(2500);
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM DLPsimple.Client.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(1000);
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;

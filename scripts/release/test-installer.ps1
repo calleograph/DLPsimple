@@ -25,6 +25,12 @@ function Assert-ExpectedSigner([string]$Path) {
     }
 }
 
+function New-LegacyTask {
+    $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit 0'
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    Register-ScheduledTask -TaskName 'DLPsimple Auto Update' -Action $action -Principal $principal -Force | Out-Null
+}
+
 Assert-ExpectedSigner $installer
 if ((Test-Path -LiteralPath $program) -or (Test-Path -LiteralPath $configDir)) {
     throw 'Тесту установки требуется чистый Windows runner.'
@@ -40,6 +46,7 @@ if (!$managedAcceptance) {
 
 try {
     foreach ($attempt in 1, 2) {
+        New-LegacyTask
         $result = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
         if (($result.ExitCode -ne 0) -or !(Test-Path -LiteralPath $executable -PathType Leaf)) {
             throw "Установка Windows клиента завершилась ошибкой при попытке $attempt."
@@ -55,6 +62,10 @@ try {
         & schtasks.exe /Query /TN 'DLPsimple Agent Update' *> $null
         if ($LASTEXITCODE -ne 0) {
             throw 'Установщик не зарегистрировал задачу автообновления.'
+        }
+        & schtasks.exe /Query /TN 'DLPsimple Auto Update' *> $null
+        if ($LASTEXITCODE -eq 0) {
+            throw 'Установщик не удалил устаревшую задачу автообновления.'
         }
         $autoUpdateTask = Get-ScheduledTask -TaskName 'DLPsimple Agent Update' -ErrorAction Stop
         $actionArgs = @($autoUpdateTask.Actions | ForEach-Object { [string]$_.Arguments })
@@ -126,6 +137,7 @@ $bytes = [Security.Cryptography.ProtectedData]::Protect(
         }
     }
 
+    New-LegacyTask
     $uninstaller = Get-ChildItem -LiteralPath $program -Filter 'unins*.exe' -File | Select-Object -First 1
     if ($null -eq $uninstaller) {
         throw 'Установщик не создал программу удаления.'
@@ -180,6 +192,7 @@ $bytes = [Security.Cryptography.ProtectedData]::Protect(
     Write-Output 'Установка, обновление, сохранение конфигурации и удаление проверены.'
 }
 finally {
+    try { Unregister-ScheduledTask -TaskName 'DLPsimple Auto Update' -Confirm:$false -ErrorAction SilentlyContinue } catch { }
     Remove-Item -LiteralPath $configDir -Recurse -Force
 }
 exit 0

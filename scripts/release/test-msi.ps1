@@ -28,6 +28,12 @@ function Invoke-Msi([string]$Arguments) {
     return $result.ExitCode
 }
 
+function New-LegacyTask {
+    $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit 0'
+    $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    Register-ScheduledTask -TaskName 'DLPsimple Auto Update' -Action $action -Principal $principal -Force | Out-Null
+}
+
 Assert-Signer $msiPath
 if ((Test-Path -LiteralPath $program) -or (Test-Path -LiteralPath $configDir)) {
     throw 'Тесту MSI требуется чистый Windows runner.'
@@ -40,6 +46,7 @@ $existingHash = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
 $installed = $false
 
 try {
+    New-LegacyTask
     $code = Invoke-Msi "/i `"$msiPath`" /qn /norestart"
     if ($code -ne 0) { throw "Тихая установка MSI завершилась кодом $code." }
     $installed = $true
@@ -77,7 +84,15 @@ try {
         [string]$task.Principal.UserId -notmatch '^(SYSTEM|СИСТЕМА|NT AUTHORITY\\SYSTEM|S-1-5-18)$') {
         throw 'MSI не зарегистрировал задачу автообновления от SYSTEM.'
     }
+    $actionArgs = @($task.Actions | ForEach-Object { [string]$_.Arguments })
+    if ($actionArgs.Count -ne 2 -or $actionArgs[0] -notmatch ' -Download$' -or $actionArgs[1] -notmatch ' -Apply$') {
+        throw 'MSI не зарегистрировал два действия автообновления.'
+    }
+    if (Get-ScheduledTask -TaskName 'DLPsimple Auto Update' -ErrorAction SilentlyContinue) {
+        throw 'MSI не удалил устаревшую задачу автообновления.'
+    }
 
+    New-LegacyTask
     $code = Invoke-Msi "/x `"$msiPath`" /qn /norestart"
     if ($code -ne 0) { throw "Удаление MSI завершилось кодом $code." }
     $installed = $false
@@ -87,6 +102,9 @@ try {
     }
     if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
         throw 'После удаления MSI осталась задача автообновления.'
+    }
+    if (Get-ScheduledTask -TaskName 'DLPsimple Auto Update' -ErrorAction SilentlyContinue) {
+        throw 'После удаления MSI осталась устаревшая задача автообновления.'
     }
     if (Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue) {
         throw 'После удаления MSI осталась служба управления USB.'
@@ -115,8 +133,10 @@ try {
     Write-Output 'MSI: тихая установка, сохранение client.json, SERVER_URL, задача автообновления и удаление проверены.'
 }
 finally {
-    if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
-        try { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false } catch { }
+    foreach ($name in @($taskName, 'DLPsimple Auto Update')) {
+        if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+            try { Unregister-ScheduledTask -TaskName $name -Confirm:$false } catch { }
+        }
     }
     if (Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue) {
         try { Stop-Service -Name 'DLPsimpleDeviceControl' -Force -ErrorAction SilentlyContinue } catch { }

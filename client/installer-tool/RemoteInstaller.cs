@@ -277,7 +277,7 @@ internal static class RemoteInstaller
 
     private static RemoteResult ParseResult(string first, bool uninstall)
     {
-        if (first == "OK") return new(true, uninstall ? "агент удалён" : "агент установлен");
+        if (first == "OK") return new(true, uninstall ? "агент удалён" : "агент установлен, задача DLPsimple Agent Update зарегистрирована (2 действия)");
         if (first.StartsWith("INSTALLER_EXIT:", StringComparison.Ordinal))
             return new(false, "код установщика " + first["INSTALLER_EXIT:".Length..].Trim());
         if (first.StartsWith("UNINSTALLER_EXIT:", StringComparison.Ordinal))
@@ -285,6 +285,9 @@ internal static class RemoteInstaller
         if (first == "ERROR:not-installed") return new(false, "агент не установлен");
         if (first == "ERROR:install-incomplete") return new(false, "установка завершилась, но файлы агента не найдены");
         if (first == "ERROR:uninstall-incomplete") return new(false, "удаление не завершено: файлы агента остались");
+        if (first == "ERROR:auto-update-task") return new(false, "задача DLPsimple Agent Update не зарегистрирована с двумя действиями");
+        if (first == "ERROR:legacy-auto-update-task") return new(false, "осталась устаревшая задача DLPsimple Auto Update");
+        if (first.StartsWith("ERROR:task-remains:", StringComparison.Ordinal)) return new(false, "после удаления осталась задача автообновления");
         if (first == "ERROR:package-missing") return new(false, "файлы пакета не найдены на компьютере");
         if (first.StartsWith("ERROR:", StringComparison.Ordinal))
         {
@@ -312,6 +315,17 @@ try {
     $process = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES' -Wait -PassThru
     if ($process.ExitCode -ne 0) {
         Write-Result ('INSTALLER_EXIT:' + $process.ExitCode)
+        exit 1
+    }
+    $task = Get-ScheduledTask -TaskName 'DLPsimple Agent Update' -ErrorAction SilentlyContinue
+    $actions = @($task.Actions | ForEach-Object { [string]$_.Arguments })
+    if (!$task -or $actions.Count -ne 2 -or $actions[0] -notmatch ' -Download$' -or $actions[1] -notmatch ' -Apply$') {
+        Write-Result 'ERROR:auto-update-task'
+        exit 1
+    }
+    & cmd.exe /d /c 'schtasks.exe /Query /TN "DLPsimple Auto Update" >nul 2>nul'
+    if ($LASTEXITCODE -eq 0) {
+        Write-Result 'ERROR:legacy-auto-update-task'
         exit 1
     }
     $programData = Join-Path $env:ProgramData 'DLPsimple'
@@ -381,7 +395,12 @@ try {
     }
     foreach ($task in @('DLPsimple Agent Update', 'DLPsimple Auto Update')) {
         try { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction Stop } catch { }
-        & schtasks.exe /Delete /TN $task /F 2>$null | Out-Null
+        & cmd.exe /d /c "schtasks.exe /Delete /TN `"$task`" /F >nul 2>nul"
+        & cmd.exe /d /c "schtasks.exe /Query /TN `"$task`" >nul 2>nul"
+        if ($LASTEXITCODE -eq 0) {
+            Write-Result ('ERROR:task-remains:' + $task)
+            exit 1
+        }
     }
     Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name DLPsimple -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath 'C:\Program Files\DLPsimple\DLPsimple.Client.exe') {

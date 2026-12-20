@@ -52,6 +52,8 @@ try {
             if ($LASTEXITCODE -ne 0 -or $query -match '\bSTOPPED\b') { break }
             Start-Sleep -Milliseconds 500
         }
+        Get-Process -Name 'DLPsimple.Client' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 1000
         Write-ActionLog 'stop-ok'
         exit 0
     }
@@ -64,6 +66,8 @@ try {
             & sc.exe stop $serviceName | Out-Null
             & sc.exe delete $serviceName | Out-Null
         }
+        Get-Process -Name 'DLPsimple.Client' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 1000
         foreach ($task in @($taskName, $legacyTaskName)) {
             try { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction Stop } catch { }
             & schtasks.exe /Delete /TN $task /F 2>$null | Out-Null
@@ -109,6 +113,12 @@ try {
         Protect-ConfigFile
     }
 
+    if (!(Test-Path -LiteralPath $deviceControl -PathType Leaf)) {
+        throw 'DeviceControlService.ps1 is missing after installation.'
+    }
+    & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive `
+        -ExecutionPolicy Bypass -File $deviceControl -Install
+    if ($LASTEXITCODE -ne 0) { throw "Device control service registration failed with code $LASTEXITCODE" }
     if (!(Test-Path -LiteralPath $autoUpdate -PathType Leaf)) {
         throw 'AutoUpdateClient.ps1 is missing after installation.'
     }
@@ -118,12 +128,6 @@ try {
     if (!(Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) {
         throw 'Auto-update task was not registered.'
     }
-    if (!(Test-Path -LiteralPath $deviceControl -PathType Leaf)) {
-        throw 'DeviceControlService.ps1 is missing after installation.'
-    }
-    & (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -NoProfile -NonInteractive `
-        -ExecutionPolicy Bypass -File $deviceControl -Install
-    if ($LASTEXITCODE -ne 0) { throw "Device control service registration failed with code $LASTEXITCODE" }
     Write-ActionLog 'install-ok'
 }
 catch {
