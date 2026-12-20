@@ -4,7 +4,7 @@ DLPsimple помогает компаниям предотвращать уте�
 
 Система работает на сервере организации. Программа на компьютерах Windows передаёт события на сервер, а специалисты изучают их в браузере.
 
-[Скачать v0.35.4](https://github.com/calleograph/DLPsimple/releases/tag/v0.35.4) · [Документация](https://github.com/calleograph/DLPsimple/wiki) · [Журнал изменений](CHANGELOG.md)
+[Скачать v0.35.5](https://github.com/calleograph/DLPsimple/releases/tag/v0.35.5) · [Документация](https://github.com/calleograph/DLPsimple/wiki) · [Журнал изменений](CHANGELOG.md)
 
 ## Как DLPsimple защищает документы
 

@@ -6,7 +6,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.35.4</Version>
+    <Version>0.35.5</Version>
     <AssemblyName>DLPsimple.Client</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
