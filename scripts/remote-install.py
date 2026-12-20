@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Install the Windows client on remote computers over SMB and Task Scheduler."""
 
-import base64
 import hashlib
 import io
 import json
@@ -63,6 +62,49 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def dns_suffixes(origin):
+    suffixes = []
+    try:
+        with open("/etc/resolv.conf", encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                fields = line.split()
+                if len(fields) >= 2 and fields[0] in ("search", "domain"):
+                    for value in fields[1:]:
+                        value = value.strip(".")
+                        if value and value not in suffixes:
+                            suffixes.append(value)
+    except OSError:
+        pass
+    if origin:
+        try:
+            host = urllib.parse.urlsplit(origin).hostname or ""
+        except ValueError:
+            host = ""
+        if host and not re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host) and "." in host:
+            parts = host.split(".")
+            for index in range(1, len(parts) - 1):
+                suffix = ".".join(parts[index:])
+                if suffix not in suffixes:
+                    suffixes.append(suffix)
+    return suffixes
+
+
+def resolve_endpoint(host, suffixes):
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", host):
+        return host
+    candidates = [host]
+    if "." not in host:
+        candidates.extend(host + "." + suffix for suffix in suffixes)
+    for candidate in candidates:
+        try:
+            addresses = socket.getaddrinfo(candidate, 445, type=socket.SOCK_STREAM)
+            if addresses:
+                return addresses[0][4][0]
+        except (socket.gaierror, OSError):
+            continue
+    return host
+
+
 def load_payload(path, mode):
     try:
         with open(path, encoding="utf-8") as stream:
@@ -83,16 +125,21 @@ def load_payload(path, mode):
         raise SystemExit(fail("Целевые компьютеры в задании повторяются."))
     if "\\" in username:
         domain, user = username.split("\\", 1)
+        if domain == ".":
+            domain = ""
+        elif not domain:
+            raise SystemExit(fail("Некорректная учётная запись установки."))
     elif "@" in username:
         user, domain = username.split("@", 1)
     else:
         domain, user = "", username
-    if domain == ".":
-        domain = ""
-    if not user or not domain and "\\" in username:
+    if not user:
         raise SystemExit(fail("Некорректная учётная запись установки."))
     result = {"targets": targets, "username": user, "domain": domain, "password": password}
     if mode == "uninstall":
+        server_origin = data.get("serverOrigin")
+        if isinstance(server_origin, str) and server_origin:
+            result["origin"] = server_origin
         return result
     package = data.get("packageName")
     origin = data.get("serverOrigin")
@@ -155,6 +202,31 @@ $programData = Join-Path $env:ProgramData 'DLPsimple'
 $clientConfig = Join-Path $programData 'client.json'
 function Write-Result([string]$text) {
     Set-Content -LiteralPath $result -Value $text -Encoding UTF8 -Force
+}
+function Restart-Clients {
+    $client = 'C:\Program Files\DLPsimple\DLPsimple.Client.exe'
+    if (!(Test-Path -LiteralPath $client -PathType Leaf)) { return }
+    $owners = @{}
+    foreach ($explorer in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)) {
+        try {
+            $owner = Invoke-CimMethod -InputObject $explorer -MethodName GetOwner -ErrorAction SilentlyContinue
+            if ($owner.User) {
+                $key = if ($owner.Domain) { "$($owner.Domain)\$($owner.User)" } else { [string]$owner.User }
+                $owners[$key] = $true
+            }
+        } catch { }
+    }
+    foreach ($user in $owners.Keys) {
+        $name = 'DLPsimpleStart-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+        try {
+            $action = New-ScheduledTaskAction -Execute $client
+            $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+            Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Force | Out-Null
+            Start-ScheduledTask -TaskName $name
+            Start-Sleep -Seconds 2
+        } catch { }
+        finally { try { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue } catch { } }
+    }
 }
 try {
     if ($mode -eq 'install') {
@@ -226,13 +298,28 @@ try {
                 exit 1
             }
         }
+        if (!(Test-Path -LiteralPath 'C:\Program Files\DLPsimple\DLPsimple.Client.exe' -PathType Leaf)) {
+            Write-Result 'ERROR:install-incomplete'
+            exit 1
+        }
+        if (!(Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue)) {
+            Write-Result 'ERROR:service-missing'
+            exit 1
+        }
+        Restart-Clients
         Write-Result 'OK'
         exit 0
     }
-    Get-Process DLPsimple.Client -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Seconds 1
+    $serviceName = 'DLPsimpleDeviceControl'
+    $program = 'C:\Program Files\DLPsimple'
+    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+    if ($service) {
+        try { Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue } catch { }
+    }
+    Get-Process DLPsimple.Client -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 1000
     $removed = $false
-    $uninstaller = Get-ChildItem -LiteralPath 'C:\Program Files\DLPsimple' -Filter 'unins*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    $uninstaller = Get-ChildItem -LiteralPath $program -Filter 'unins*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($uninstaller) {
         $process = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
         if ($process.ExitCode -notin @(0, 3010)) {
@@ -255,12 +342,22 @@ try {
         }
         $removed = $true
     }
-    if (-not $removed) {
-        Write-Result 'ERROR:not-installed'
-        exit 1
+    if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
+        $removed = $true
+        try { Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue } catch { }
+        & sc.exe delete $serviceName | Out-Null
+        Start-Sleep -Milliseconds 500
     }
+    if (Test-Path -LiteralPath $program) {
+        $removed = $true
+        Remove-Item -LiteralPath $program -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $runKey = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name DLPsimple -ErrorAction SilentlyContinue
+    if ($null -ne $runKey) { $removed = $true }
+    Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name DLPsimple -ErrorAction SilentlyContinue
     foreach ($task in @('DLPsimple Agent Update', 'DLPsimple Auto Update')) {
-        try { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction Stop } catch {}
+        if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) { $removed = $true }
+        try { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction Stop } catch { }
         & cmd.exe /d /c "schtasks.exe /Delete /TN `"$task`" /F >nul 2>nul"
         & cmd.exe /d /c "schtasks.exe /Query /TN `"$task`" >nul 2>nul"
         if ($LASTEXITCODE -eq 0) {
@@ -268,9 +365,16 @@ try {
             exit 1
         }
     }
-    Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name DLPsimple -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath 'C:\Program Files\DLPsimple\DLPsimple.Client.exe') {
+    if (-not $removed) {
+        Write-Result 'ERROR:not-installed'
+        exit 1
+    }
+    if (Test-Path -LiteralPath (Join-Path $program 'DLPsimple.Client.exe')) {
         Write-Result 'ERROR:uninstall-incomplete'
+        exit 1
+    }
+    if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
+        Write-Result 'ERROR:service-remains'
         exit 1
     }
     Write-Result 'OK'
@@ -289,9 +393,9 @@ finally {
 """
     return template.replace("@@ID@@", job_prefix).replace("@@MODE@@", mode).replace("@@PACKAGE@@", package_filename)
 
-def task_xml(encoded):
+def task_xml(script_path):
     template = """<?xml version="1.0" encoding="UTF-16"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+<Task version="1.3" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <Triggers>
     <CalendarTrigger>
       <StartBoundary>2015-07-15T20:35:13.2757294</StartBoundary>
@@ -302,7 +406,7 @@ def task_xml(encoded):
     </CalendarTrigger>
   </Triggers>
   <Principals>
-    <Principal id="LocalSystem">
+    <Principal id="Author">
       <UserId>S-1-5-18</UserId>
       <RunLevel>HighestAvailable</RunLevel>
     </Principal>
@@ -325,15 +429,15 @@ def task_xml(encoded):
     <ExecutionTimeLimit>PT30M</ExecutionTimeLimit>
     <Priority>7</Priority>
   </Settings>
-  <Actions Context="LocalSystem">
+  <Actions Context="Author">
     <Exec>
       <Command>powershell.exe</Command>
-      <Arguments>-NoProfile -ExecutionPolicy Bypass -EncodedCommand @@ENCODED@@</Arguments>
+      <Arguments>-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "@@SCRIPT@@"</Arguments>
     </Exec>
   </Actions>
 </Task>
 """
-    return template.replace("@@ENCODED@@", encoded)
+    return template.replace("@@SCRIPT@@", script_path)
 
 
 def put_bytes(smb, remote_path, data):
@@ -345,9 +449,9 @@ def put_file(smb, remote_path, local_path):
         smb.putFile("ADMIN$", remote_path, stream.read)
 
 
-def run_task(smb, target, encoded):
+def run_task(smb, target, script_path):
     task_path = "\\DLPsimpleInstall-" + target["id8"] + "-" + secrets.token_hex(4)
-    xml = task_xml(encoded)
+    xml = task_xml(script_path)
     dce = None
     registered = False
     try:
@@ -358,7 +462,7 @@ def run_task(smb, target, encoded):
         dce.connect()
         dce.set_auth_level(RPC_C_AUTHN_LEVEL_PKT_PRIVACY)
         dce.bind(tsch.MSRPC_UUID_TSCHS)
-        tsch.hSchRpcRegisterTask(dce, task_path, xml, tsch.TASK_CREATE, NULL, tsch.TASK_LOGON_NONE)
+        tsch.hSchRpcRegisterTask(dce, task_path, xml, tsch.TASK_CREATE, NULL, tsch.TASK_LOGON_SERVICE_ACCOUNT)
         registered = True
         tsch.hSchRpcRun(dce, task_path)
         deadline = time.monotonic() + 20
@@ -435,6 +539,12 @@ def parse_result(first, mode):
         return False, "код удаления " + code
     if first == "ERROR:not-installed":
         return False, "агент не установлен"
+    if first == "ERROR:install-incomplete":
+        return False, "установка завершилась, но файлы агента не найдены"
+    if first == "ERROR:service-missing":
+        return False, "служба DLPsimpleDeviceControl не зарегистрирована"
+    if first == "ERROR:service-remains":
+        return False, "после удаления осталась служба DLPsimpleDeviceControl"
     if first == "ERROR:auto-update-task":
         return False, "задача DLPsimple Agent Update не зарегистрирована с двумя действиями"
     if first == "ERROR:legacy-auto-update-task":
@@ -452,30 +562,46 @@ def parse_result(first, mode):
 
 
 def cleanup_remote(smb, work_rel):
-    try:
-        entries = smb.listPath("ADMIN$", work_rel)
-    except Exception:
+    for attempt in range(4):
         entries = []
-    for entry in entries:
         try:
-            name = entry.get_longname()
-            if name in (".", ".."):
-                continue
-            if entry.is_directory():
-                continue
-            smb.deleteFile("ADMIN$", work_rel + "\\" + name)
+            entries = smb.listPath("ADMIN$", work_rel + "\\*")
         except Exception:
             pass
+        remaining = False
+        for entry in entries:
+            try:
+                name = entry.get_longname()
+                if name in (".", ".."):
+                    continue
+                if entry.is_directory():
+                    remaining = True
+                    continue
+                smb.deleteFile("ADMIN$", work_rel + "\\" + name)
+            except Exception:
+                remaining = True
+        try:
+            smb.deleteDirectory("ADMIN$", work_rel)
+            return
+        except Exception:
+            time.sleep(0.5 + attempt * 0.5)
+        if not remaining and attempt >= 1:
+            try:
+                smb.deleteDirectory("ADMIN$", work_rel)
+                return
+            except Exception:
+                pass
     try:
         smb.deleteDirectory("ADMIN$", work_rel)
     except Exception:
         pass
 
 
-def execute_one(host, token, context, encoded):
+def execute_one(host, token, context, script):
     smb = None
     work_rel = "Temp\\dlp-" + context["id8"]
     work_abs = work_rel + "\\"
+    work_win = "C:\\Windows\\Temp\\dlp-" + context["id8"]
     try:
         try:
             smb = SMBConnection(host, host, sess_port=445, timeout=SMB_TIMEOUT)
@@ -505,6 +631,7 @@ def execute_one(host, token, context, encoded):
         except Exception:
             pass
         try:
+            put_bytes(smb, work_abs + "action.ps1", script.encode("utf-8-sig"))
             if context["mode"] == "install":
                 put_file(smb, work_abs + context["package_filename"], context["package_path"])
                 put_bytes(smb, work_abs + "client.json", context["client_json"])
@@ -517,7 +644,7 @@ def execute_one(host, token, context, encoded):
             return False, "не удалось скопировать файлы установки"
 
         task_context = {"id8": context["id8"], "host": host}
-        run_task(smb, task_context, encoded)
+        run_task(smb, task_context, work_win + "\\action.ps1")
 
         first = wait_result(smb, work_abs + "result.txt")
         return parse_result(first, context["mode"])
@@ -526,6 +653,7 @@ def execute_one(host, token, context, encoded):
     finally:
         if smb is not None:
             try:
+                time.sleep(0.5)
                 cleanup_remote(smb, work_rel)
             except Exception:
                 pass
@@ -574,13 +702,14 @@ def main():
             }, ensure_ascii=False).encode("utf-8"),
         })
     script = powershell_script(id8, mode, context.get("package_filename", ""))
-    encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
     completed = 0
     success_message = SUCCESS_UNINSTALL_MESSAGE if mode == "uninstall" else SUCCESS_INSTALL_MESSAGE
+    suffixes = dns_suffixes(payload.get("origin"))
     for target in payload["targets"]:
         token = payload["tokens"][target.lower()] if mode == "install" else None
+        endpoint = resolve_endpoint(target, suffixes)
         try:
-            ok, message = execute_one(target, token, context, encoded)
+            ok, message = execute_one(endpoint, token, context, script)
         except Exception:
             ok, message = False, "внутренняя ошибка обработчика"
         if ok:

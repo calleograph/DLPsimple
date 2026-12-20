@@ -25,12 +25,12 @@ async function downloadAgentPackage(item, feedback, trigger) {
 
 function installAgentPanel(item, feedback) {
   const toolUrl = item && safeDownload(item.toolDownloadUrl);
-  return panel('Установка агента на компьютеры', h('div', { class: 'panel-body stack install-hub' },
-    h('p', { class: 'text-block' }, 'Один пакет подходит для всех компьютеров. Утилита ставит его напрямую на Windows-хосты под локальным администратором — входить в сервер и выпускать ключи не нужно.'),
+  return panel('Установка и удаление агента на компьютеры', h('div', { class: 'panel-body stack install-hub' },
+    h('p', { class: 'text-block' }, 'Один пакет подходит для всех компьютеров. Утилита ставит и удаляет агент напрямую на Windows-хостах под локальным администратором — входить в сервер и выпускать ключи не нужно.'),
     h('ol', { class: 'install-steps' },
       h('li', {}, h('strong', {}, 'Скачайте пакет агента.'), ' ZIP с установщиком и настройками этого сервера.'),
-      h('li', {}, h('strong', {}, 'Скачайте и запустите утилиту на рабочей станции администратора Windows.'), ' Выберите в ней скачанный пакет.'),
-      h('li', {}, h('strong', {}, 'Добавьте компьютеры и нажмите «Установить».'), ' Агент сам подключится к серверу; имя берётся из имени хоста Windows.')),
+      h('li', {}, h('strong', {}, 'Скачайте и запустите утилиту на рабочей станции администратора Windows.'), ' Для установки выберите в ней скачанный пакет; для удаления пакет не нужен.'),
+      h('li', {}, h('strong', {}, 'Добавьте компьютеры и нажмите «Установить» или «Удалить агент».'), ' При установке агент сам подключится к серверу; имя берётся из имени хоста Windows.')),
     item ? h('div', { class: 'actions install-actions' },
       button('1. Скачать пакет агента', { tone: 'primary', symbol: 'releases', onclick: event => downloadAgentPackage(item, feedback, event.currentTarget) }),
       toolUrl ? link('2. Скачать утилиту установки', toolUrl, { tone: 'primary', symbol: 'releases', download: true })
@@ -107,6 +107,19 @@ export async function devices(main, options) {
     await refresh();
     main.ownerDocument.getElementById('fleet-feedback')?.append(`Группа изменена у ${number(result.updated)} устройств.`);
   }, { compact: true });
+  async function uninstallAgent(item) {
+    const host = String(item.hostname || '').trim();
+    if (!host) { feedback.replaceChildren(errorMessage(new Error('У компьютера не указано имя для удалённого удаления.'))); return; }
+    if (!await confirmAction('Удалить агент с компьютера?',
+      `${host}: будут остановлены агент и служба, удалены файлы агента, задачи автообновления и автозапуск. Файл client.json и общая регистрация сохранятся.`,
+      'Удалить агент')) return;
+    try {
+      await api('/operations', { method: 'POST', body: { operation: 'uninstall_windows', targets: [host], useSavedAccount: true } });
+      feedback.replaceChildren(h('p', { class: 'notice success', role: 'status' },
+        `Задание удаления агента для ${host} поставлено в очередь. `,
+        link('Открыть задания', '#remote-install', { tone: 'quiet', symbol: 'arrow' })));
+    } catch (error) { feedback.replaceChildren(errorMessage(error)); }
+  }
   feedback.id = 'fleet-feedback';
   const bulkUpdate = button('Обновить клиенты', { tone: 'quiet', symbol: 'releases', onclick: () => {
     const chosen = items.filter(item => selected.has(item.id));
@@ -145,6 +158,9 @@ export async function devices(main, options) {
         ['Источник', item.sourceStatus && metadata(item.sourceStatus)], ['Ошибка', item.error]]),
       !item.revoked && hardwareDetails(item.id),
       !item.revoked && deviceGroupForm(item, refresh), !item.revoked && item.group && deploymentKey(item), revoke,
+      !item.revoked && /windows/i.test(String(item.os || '')) && button('Удалить агент', { tone: 'danger-text', onclick: async () => {
+        await uninstallAgent(item);
+      } }),
       button('Снимки и очистка', { tone: 'quiet', onclick: () => void openScreenshotsDialog({ device: item, canViewScreenshots: options.session?.role === 'owner' }) }),
       button('Удалить компьютер', { tone: 'danger-text', onclick: async () => {
         if (await deleteDevice(item, feedback)) await refresh();
@@ -226,6 +242,7 @@ export async function devices(main, options) {
     };
     if (canInvestigate) addItem('Открыть компьютер', () => { location.hash = `#devices/${id(item.id)}`; });
     addItem('Обновить клиент', () => void openUpdateDialog({ device: item, refresh }));
+    if (/windows/i.test(String(item.os || ''))) addItem('Удалить агент', () => void uninstallAgent(item), true);
     addItem('Снимки и очистка', () => void openScreenshotsDialog({ device: item, canViewScreenshots: options.session?.role === 'owner' }));
     addItem('Удалить компьютер', async () => {
       if (await deleteDevice(item, feedback)) await refresh();
@@ -614,9 +631,9 @@ export async function remoteInstalls(main) {
     for (const raw of String(text || '').split(/\r?\n|,|;/)) {
       const target = raw.trim();
       if (!target) continue;
-      if (target.length > 128 || !/^[\p{L}\p{N}._$@-]+$/u.test(target))
-        throw new Error(`Некорректное имя компьютера: «${target.slice(0, 60)}». Укажите имя или IPv4-адрес без пробелов и слэшей.`);
-      const key = target.toLocaleLowerCase('ru');
+      if (target.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9.-]{0,126}$/.test(target))
+        throw new Error(`Некорректное имя компьютера: «${target.slice(0, 60)}». Укажите имя или IPv4-адрес латиницей, цифрами, точками и дефисами.`);
+      const key = target.toLowerCase();
       if (!seen.has(key)) { seen.add(key); targets.push(target); }
     }
     if (!targets.length) throw new Error('Укажите хотя бы один компьютер.');
@@ -635,17 +652,18 @@ export async function remoteInstalls(main) {
           h('span', { class: 'remote-saved-main' }, h('strong', {}, account.username),
             h('small', {}, account.updatedAt ? `Сохранена ${date(account.updatedAt)} · пароль не отображается` : 'Пароль не отображается')),
           pill('Сохранена', 'good')),
-        h('p', { class: 'subtle' }, 'Учётная запись используется для удалённой установки через SMB и планировщик заданий Windows. Пароль хранится зашифрованным и не возвращается API.'),
+        h('p', { class: 'subtle' }, 'Учётная запись используется для удалённых установки и удаления через SMB и планировщик заданий Windows. Пароль хранится зашифрованным и не возвращается API.'),
         h('div', { class: 'actions' },
           button('Изменить', { tone: 'quiet', symbol: 'settings', onclick: () => renderAccount(true) }),
           button('Удалить', { tone: 'danger-text', onclick: async () => {
-            if (!await confirmAction('Удалить учётную запись установки?', 'Удалённая установка перестанет запускаться, пока вы не сохраните новую учётную запись.', 'Удалить')) return;
+            if (!await confirmAction('Удалить учётную запись?', 'Удалённые задания перестанут запускаться, пока вы не сохраните новую учётную запись.', 'Удалить')) return;
             try {
               await api('/operations/install-account', { method: 'DELETE' });
               account = { configured: false, username: null, updatedAt: null };
               renderAccount();
-              accountFeedback.replaceChildren(h('p', { class: 'notice success', role: 'status' }, 'Учётная запись установки удалена.'));
+              accountFeedback.replaceChildren(h('p', { class: 'notice success', role: 'status' }, 'Учётная запись удалена.'));
               renderInstallPanels();
+              renderUninstallHint();
             } catch (error) { accountFeedback.replaceChildren(errorMessage(error)); }
           } })));
       return;
@@ -663,13 +681,14 @@ export async function remoteInstalls(main) {
       renderAccount();
       accountFeedback.replaceChildren(h('p', { class: 'notice success', role: 'status' }, 'Учётная запись сохранена на сервере в зашифрованном виде.'));
       renderInstallPanels();
+      renderUninstallHint();
     });
     if (account.configured)
       accountForm.querySelector('.form-actions')?.prepend(button('Отмена', { tone: 'quiet', onclick: () => renderAccount(false) }));
     fill(accountBody,
       h('p', { class: 'text-block' }, account.configured
-        ? 'Измените сохранённую учётную запись администратора для удалённой установки.'
-        : 'Сохраните один раз учётную запись администратора для удалённой установки. При установке из консоли она подставляется автоматически.'),
+        ? 'Измените сохранённую учётную запись администратора для удалённых установки и удаления.'
+        : 'Сохраните один раз учётную запись администратора для удалённых установки и удаления. Она подставляется автоматически в задания сервера.'),
       accountForm);
   }
 
@@ -725,7 +744,24 @@ export async function remoteInstalls(main) {
         group: options.group, tokenMinutes: options.minutes,
       } });
       message.replaceChildren(h('p', { class: 'notice success', role: 'status' },
-        `Задание установки поставлено в очередь: ${targets.join(', ')}. Статус появится в разделе «Задания установки».`));
+        `Задание установки поставлено в очередь: ${targets.join(', ')}. Статус появится в разделе «Задания установки и удаления».`));
+      await reload();
+    } catch (error) {
+      message.replaceChildren(errorMessage(error));
+    } finally {
+      if (control) control.disabled = false;
+    }
+  }
+
+  async function queueUninstall(targets, control, message) {
+    if (!account.configured) { message.replaceChildren(errorMessage(new Error('Сначала сохраните учётную запись для удалённых заданий.'))); return; }
+    if (!Array.isArray(targets) || !targets.length) { message.replaceChildren(errorMessage(new Error('Не выбраны компьютеры.'))); return; }
+    if (control) control.disabled = true;
+    message.replaceChildren(h('p', { class: 'subtle', role: 'status' }, 'Отправляем задание удаления агента…'));
+    try {
+      await api('/operations', { method: 'POST', body: { operation: 'uninstall_windows', targets, useSavedAccount: true } });
+      message.replaceChildren(h('p', { class: 'notice success', role: 'status' },
+        `Задание удаления агента поставлено в очередь: ${targets.join(', ')}. Статус появится в разделе «Задания установки и удаления».`));
       await reload();
     } catch (error) {
       message.replaceChildren(errorMessage(error));
@@ -743,6 +779,28 @@ export async function remoteInstalls(main) {
     catch (error) { message.replaceChildren(errorMessage(error)); return; }
     await queueInstall(targets, null, message);
   });
+
+  const uninstallHint = h('p', { class: 'subtle' });
+  const uninstallForm = form([
+    field('Компьютеры', 'uninstallTargets', { type: 'textarea', rows: 4, required: true,
+      hint: 'По одному имени или IPv4-адресу в строке, до 50 целей. Дубликаты удаляются автоматически.' }),
+  ], 'Удалить агент', async (values, message) => {
+    let targets;
+    try { targets = parseTargets(values.get('uninstallTargets')); }
+    catch (error) { message.replaceChildren(errorMessage(error)); return; }
+    if (!account.configured) { message.replaceChildren(errorMessage(new Error('Сначала сохраните учётную запись выше.'))); return; }
+    if (!await confirmAction('Удалить агент с компьютеров?',
+      `Будут остановлены агент и служба, удалены файлы агента, задачи автообновления и автозапуск: ${targets.join(', ')}. Файл client.json и общая регистрация сохранятся.`,
+      'Удалить агент')) return;
+    await queueUninstall(targets, null, message);
+  });
+  const uninstallSubmit = uninstallForm.querySelector('button[type="submit"]');
+  if (uninstallSubmit) { uninstallSubmit.classList.remove('primary'); uninstallSubmit.classList.add('danger'); }
+  function renderUninstallHint() {
+    uninstallHint.textContent = account.configured
+      ? `Задание выполнится с сохранённой учётной записью ${account.username}. Пакет для удаления не требуется.`
+      : 'Сначала сохраните учётную запись для удалённых заданий выше. Пакет для удаления не требуется.';
+  }
 
   const ipPreview = h('div', { class: 'remote-ip-preview', role: 'status' });
   const ipForm = form([
@@ -777,7 +835,7 @@ export async function remoteInstalls(main) {
   function renderInstallPanels() {
     renderPackage();
     if (!account.configured) {
-      fill(manualBody, h('p', { class: 'notice' }, 'Сначала сохраните учётную запись установки в шаге 1.'),
+      fill(manualBody, h('p', { class: 'notice' }, 'Сначала сохраните учётную запись для удалённых заданий выше.'),
         !latest ? h('p', { class: 'notice' }, 'Также нужен подготовленный пакет Windows.') : null);
     } else {
       fill(manualBody, manualForm);
@@ -825,35 +883,43 @@ export async function remoteInstalls(main) {
 
   renderAccount();
   renderInstallPanels();
+  renderUninstallHint();
   renderDomainPanel();
   fill(ipBody, ipForm, ipPreview);
 
   const refreshHistory = button('Обновить', { symbol: 'refresh', onclick: () => reload() });
+  const accountPanel = panel('Учётная запись для удалённых заданий', [accountBody, accountFeedback]);
+  const uninstallPanel = panel('Удалённое удаление агента через задания сервера',
+    h('div', { class: 'panel-body stack' },
+      h('p', { class: 'text-block' }, 'Удаление выполняется обработчиком на сервере по SMB с сохранённой учётной записью: останавливаются агент и служба, удаляются файлы агента, задачи автообновления и автозапуск. Файл client.json и общая регистрация сохраняются.'),
+      uninstallHint,
+      uninstallForm));
   const legacySteps = disclosure('Установка через задания сервера (старый способ)', [
     h('datalist', { id: 'remote-group-names' }, groupNames.map(name => h('option', { value: name }))),
     h('div', { class: 'remote-steps' },
-      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '1'), 'Учётная запись установки'),
-        [accountBody, accountFeedback]),
-      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '2'), 'Пакет Windows'), packageBody),
-      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '3'), 'Параметры установки'),
+      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '1'), 'Пакет Windows'), packageBody),
+      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '2'), 'Параметры установки'),
         h('div', { class: 'panel-body stack' }, quickOptions,
           h('p', { class: 'subtle' }, 'Агент устанавливается сразу и запускается после следующего входа пользователя Windows. Автоматическая перезагрузка целевых компьютеров не выполняется.'))),
-      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '4'), 'Выбор компьютеров'),
+      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '3'), 'Выбор компьютеров'),
         h('div', { class: 'remote-methods' },
           h('section', { class: 'remote-method' }, h('h3', {}, 'Из каталога LDAPS'), domainBody),
           h('section', { class: 'remote-method' }, h('h3', {}, 'По списку имён'), manualBody),
-          h('section', { class: 'remote-method' }, h('h3', {}, 'По диапазону IPv4'), ipBody))),
-      panel(h('span', { class: 'remote-step-title' }, h('span', { class: 'remote-step-number' }, '5'), 'Задания установки'),
-        [h('div', { class: 'panel-body stack' }, jobsFeedback, history)], refreshHistory)),
+          h('section', { class: 'remote-method' }, h('h3', {}, 'По диапазону IPv4'), ipBody)))),
     h('p', { class: 'subtle' }, 'Установленный клиент получает задачу автообновления «DLPsimple Agent Update» и далее обновляется подписанным пакетом с сервера.'),
   ]);
+  const jobsPanel = panel('Задания установки и удаления',
+    [h('div', { class: 'panel-body stack' }, jobsFeedback, history)], refreshHistory);
   main.replaceChildren(
-    title('Установка агента', 'Скачайте пакет и утилиту — установка на компьютеры без входа в сервер и без ключей.',
+    title('Установка и удаление агента', 'Скачайте пакет и утилиту или используйте задания сервера: установка и удаление на компьютеры без ключей.',
       link('Пакеты Windows', '#releases', { tone: 'quiet', symbol: 'releases' }),
       link('Устройства', '#devices', { tone: 'quiet', symbol: 'devices' })),
     feedback,
     installAgentPanel(latest, feedback),
-    legacySteps);
+    accountPanel,
+    uninstallPanel,
+    legacySteps,
+    jobsPanel);
   draw();
 
   function targetResults(item) {
@@ -879,10 +945,12 @@ export async function remoteInstalls(main) {
       const log = list(item.log);
       const result = targetResults(item);
       const failedTargets = result.targets.filter(entry => !entry.ok).map(entry => entry.host);
-      const version = /v(\d+\.\d+\.\d+)/.exec(String(item.releaseId || ''))?.[1] || val(item.releaseId);
+      const version = item.operation === 'uninstall_windows'
+        ? 'Удаление агента'
+        : /v(\d+\.\d+\.\d+)/.exec(String(item.releaseId || ''))?.[1] || val(item.releaseId);
       const progress = result.total
         ? h('div', { class: 'remote-progress' },
-            h('progress', { max: result.total, value: result.installed || 0, 'aria-label': 'Прогресс установки' }),
+            h('progress', { max: result.total, value: result.installed || 0, 'aria-label': result.removed ? 'Прогресс удаления' : 'Прогресс установки' }),
             h('small', {}, `${result.removed ? 'Удалено' : 'Установлено'} ${number(result.installed || 0)} из ${number(result.total)}`))
         : h('small', {}, 'Ожидает результатов по компьютерам');
       const targetList = result.targets.length
@@ -894,14 +962,17 @@ export async function remoteInstalls(main) {
       const actions = h('div', { class: 'cell-stack' },
         failedTargets.length > 0 && ['failed', 'succeeded'].includes(item.status)
           ? button('Повторить для неуспешных', { tone: 'quiet', symbol: 'refresh',
-              onclick: event => void queueInstall(failedTargets, event.currentTarget, jobsFeedback) })
+              onclick: event => {
+                if (item.operation === 'uninstall_windows') void queueUninstall(failedTargets, event.currentTarget, jobsFeedback);
+                else void queueInstall(failedTargets, event.currentTarget, jobsFeedback);
+              } })
           : null,
         disclosure('Журнал задания', [targetList, logEntries.length ? h('ol', { class: 'operation-log' }, logEntries)
           : h('p', { class: 'subtle' }, 'Подробные записи появятся после выполнения.')]));
       return [h('div', { class: 'cell-stack' }, h('span', {}, date(item.createdAt)), mono(item.id.slice(0, 8))),
         val(item.actor || '—'),
         h('div', { class: 'cell-stack' }, h('strong', {}, version),
-          h('small', {}, item.operation === 'uninstall_windows' ? 'Удаление агента' : String(item.releaseId || '').endsWith('.msi') ? 'MSI' : 'EXE')),
+          h('small', {}, item.operation === 'uninstall_windows' ? 'Задание сервера' : String(item.releaseId || '').endsWith('.msi') ? 'MSI' : 'EXE')),
         h('div', { class: 'cell-stack' }, progress, result.targets.length
           ? h('small', {}, `Неуспешных: ${number(failedTargets.length)}`) : null),
         h('div', { class: 'cell-stack' }, pill(...(states[item.status] || [val(item.status), 'neutral'])),
@@ -909,9 +980,9 @@ export async function remoteInstalls(main) {
           item.error && h('small', { class: 'remote-target-fail' }, item.error)),
         actions];
     });
-    fill(history, table('Задания удалённой установки',
+    fill(history, table('Задания установки и удаления',
       ['Создано', 'Инициатор', 'Пакет', 'Компьютеры и прогресс', 'Статус', 'Управление'],
-      rows, 'Заданий ещё нет. Сохраните учётную запись, выберите компьютеры в шаге 4 и нажмите «Установить».', { sortable: false }));
+      rows, 'Заданий ещё нет. Сохраните учётную запись, укажите компьютеры выше и нажмите «Установить» или «Удалить агент».', { sortable: false }));
   }
   async function reload() {
     if (loading) return;

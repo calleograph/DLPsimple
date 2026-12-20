@@ -125,7 +125,7 @@ elif [[ "$operation" == import_client_package ]]; then
     action=("$repo_root/scripts/download-client-release.sh" "$DLP_STATE_DIR" "$release_id" "$verification_key")
 elif [[ "$operation" == install_windows || "$operation" == uninstall_windows ]]; then
     record_stage installing
-    action=("$repo_root/scripts/remote-install.sh" "$DLP_STATE_DIR" "$operation" "$release_id" "$id")
+    action=("$repo_root/scripts/remote-install.sh" "$DLP_STATE_DIR" "${operation%_windows}" "$release_id" "$id")
 else
     if [[ "$operation" == update ]]; then
         record_stage verifying
@@ -165,7 +165,9 @@ if DLP_RECORD_OPERATION_STAGES=1 "${action[@]}" 2>&1 | while IFS= read -r line |
         *) printf '%s\n' "$line" >>"$logs/$id.log" ;;
     esac
 done; then
-    backup_name=${archive##*/}
+    if [[ -f "$archive" ]]; then
+        backup_name=${archive##*/}
+    fi
     record_stage completed
     report succeeded
 else

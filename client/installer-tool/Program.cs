@@ -48,11 +48,11 @@ internal static class Program
             {
                 using (var writer = new StreamWriter(archive.CreateEntry("client.json").Open(), new UTF8Encoding(false)))
                     writer.Write("{\"serverUrl\":\"https://dlp.example.test/\",\"managedUi\":true,\"hidden\":false,\"enrollmentKey\":\"" + key + "\"}");
-                archive.CreateEntry("DLPsimple-Setup-v0.35.6-win-x64.exe").Open().Dispose();
+                archive.CreateEntry("DLPsimple-Setup-v0.36.0-win-x64.exe").Open().Dispose();
             }
             using var package = PackageLoader.Load(zip);
-            return package.ServerOrigin == "https://dlp.example.test/" && package.Version == "0.35.6" &&
-                   Path.GetFileName(package.InstallerPath) == "DLPsimple-Setup-v0.35.6-win-x64.exe";
+            return package.ServerOrigin == "https://dlp.example.test/" && package.Version == "0.36.0" &&
+                   Path.GetFileName(package.InstallerPath) == "DLPsimple-Setup-v0.36.0-win-x64.exe";
         }
         catch { return false; }
         finally
@@ -98,7 +98,7 @@ internal sealed class MainForm : Form
     private readonly DataGridView grid = new();
     private readonly Button installButton = new() { Text = "Установить", Width = 110, Height = 32 };
     private readonly Button uninstallButton = new() { Text = "Удалить агент", Width = 130, Height = 32 };
-    private readonly Label statusLabel = new() { AutoSize = true, Text = "Выберите пакет агента, добавьте компьютеры и укажите локального администратора.", Anchor = AnchorStyles.Left };
+    private readonly Label statusLabel = new() { AutoSize = true, Text = "Выберите пакет для установки или добавьте компьютеры для удаления и укажите локального администратора.", Anchor = AnchorStyles.Left };
     private readonly TextBox logBox = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Dock = DockStyle.Fill, BackColor = SystemColors.Window };
 
     private AgentPackage? package;
@@ -106,7 +106,7 @@ internal sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "DLPsimple · удалённая установка";
+        Text = "DLPsimple · установка и удаление агента";
         MinimumSize = new Size(1040, 720);
         Size = new Size(1180, 800);
         StartPosition = FormStartPosition.CenterScreen;
@@ -438,6 +438,13 @@ internal sealed class MainForm : Form
         var account = AccountDisplay;
         var origin = package?.ServerOrigin ?? "";
         var batch = targets.ToList();
+        if (!install)
+        {
+            var confirm = MessageBox.Show(this,
+                $"Удалить агент DLPsimple на компьютерах: {batch.Count}?\n\nБудут удалены файлы агента, служба, задачи автообновления и автозапуск. Файл client.json и общая регистрация сохранятся.",
+                "Удаление агента", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
+            if (confirm != DialogResult.OK) return;
+        }
         var hostUser = userBox.Text.Trim();
         var password = installPasswordBox.Text;
         foreach (var entry in batch)

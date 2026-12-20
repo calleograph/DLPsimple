@@ -262,7 +262,9 @@ internal static partial class Operations
     {
         var (username, password) = await InstallCredentials(input, store, secrets);
         var targets = InstallTargets(input);
-        return JsonSerializer.Serialize(new UninstallPayload(targets, username, password), JsonSerializerOptions.Web);
+        await using var db = await store.Open();
+        var origin = await Store.Scalar<string>(db, "SELECT public_origin FROM settings WHERE singleton") ?? "";
+        return JsonSerializer.Serialize(new UninstallPayload(targets, username, password, origin), JsonSerializerOptions.Web);
     }
 
     private static async Task<string> BuildInstallPayload(OperationInput input, HttpContext http, Store store,
@@ -371,7 +373,7 @@ internal static partial class Operations
     internal sealed record InstallAccountInput(string? Username, string? Password);
     internal sealed record InstallPayload(string PackageName, string[] Targets, string Username, string Password,
         string Group, string ServerOrigin, string[] Tokens);
-    internal sealed record UninstallPayload(string[] Targets, string Username, string Password);
+    internal sealed record UninstallPayload(string[] Targets, string Username, string Password, string? ServerOrigin = null);
     private sealed record OperationRequest(Guid Id, string Operation, DateTimeOffset CreatedAt, string? ReleaseId,
         DateTimeOffset? ScheduledAt, string? Actor = null);
     private sealed record OperationReport(Guid? Id, string Status, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt,

@@ -158,6 +158,9 @@ internal static class RemoteInstaller
                 File.Copy(package.ConfigPath, Path.Combine(workUnc, "client.json"), overwrite: true);
                 File.WriteAllText(Path.Combine(workUnc, "action.ps1"), InstallScript(), Utf8Bom);
             }
+            File.WriteAllText(Path.Combine(workUnc, "action.cmd"),
+                $"@echo off\r\nstart \"\" /b \"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{workWin}\\action.ps1\"\r\n",
+                Encoding.ASCII);
             manager = OpenSCManagerW($@"\\{host}", null, ScManagerConnect | ScManagerCreateService);
             if (manager == IntPtr.Zero)
             {
@@ -165,7 +168,7 @@ internal static class RemoteInstaller
                 accessDenied = error == 5;
                 return new(false, ScmError("нет доступа к службам компьютера", error));
             }
-            var command = $@"C:\Windows\System32\cmd.exe /c start /b powershell.exe -NoProfile -ExecutionPolicy Bypass -File {workWin}\action.ps1";
+            var command = $@"C:\Windows\System32\cmd.exe /c {workWin}\action.cmd";
             service = CreateServiceW(manager, serviceName, serviceName, ServiceAllAccess, ServiceWin32OwnProcess,
                 ServiceDemandStart, ServiceErrorNormal, command, null, IntPtr.Zero, null, null, null);
             if (service == IntPtr.Zero) return new(false, ScmError("не удалось создать службу запуска", Marshal.GetLastWin32Error()));
@@ -284,7 +287,9 @@ internal static class RemoteInstaller
             return new(false, "код удаления " + first["UNINSTALLER_EXIT:".Length..].Trim());
         if (first == "ERROR:not-installed") return new(false, "агент не установлен");
         if (first == "ERROR:install-incomplete") return new(false, "установка завершилась, но файлы агента не найдены");
+        if (first == "ERROR:service-missing") return new(false, "служба DLPsimpleDeviceControl не зарегистрирована");
         if (first == "ERROR:uninstall-incomplete") return new(false, "удаление не завершено: файлы агента остались");
+        if (first == "ERROR:service-remains") return new(false, "после удаления осталась служба DLPsimpleDeviceControl");
         if (first == "ERROR:auto-update-task") return new(false, "задача DLPsimple Agent Update не зарегистрирована с двумя действиями");
         if (first == "ERROR:legacy-auto-update-task") return new(false, "осталась устаревшая задача DLPsimple Auto Update");
         if (first.StartsWith("ERROR:task-remains:", StringComparison.Ordinal)) return new(false, "после удаления осталась задача автообновления");
@@ -304,6 +309,31 @@ $work = Split-Path -Parent $MyInvocation.MyCommand.Path
 $result = Join-Path $work 'result.txt'
 function Write-Result([string]$text) {
     Set-Content -LiteralPath $result -Value $text -Encoding UTF8 -Force
+}
+function Restart-Clients {
+    $client = 'C:\Program Files\DLPsimple\DLPsimple.Client.exe'
+    if (!(Test-Path -LiteralPath $client -PathType Leaf)) { return }
+    $owners = @{}
+    foreach ($explorer in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue)) {
+        try {
+            $owner = Invoke-CimMethod -InputObject $explorer -MethodName GetOwner -ErrorAction SilentlyContinue
+            if ($owner.User) {
+                $key = if ($owner.Domain) { "$($owner.Domain)\$($owner.User)" } else { [string]$owner.User }
+                $owners[$key] = $true
+            }
+        } catch { }
+    }
+    foreach ($user in $owners.Keys) {
+        $name = 'DLPsimpleStart-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+        try {
+            $action = New-ScheduledTaskAction -Execute $client
+            $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+            Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Force | Out-Null
+            Start-ScheduledTask -TaskName $name
+            Start-Sleep -Seconds 2
+        } catch { }
+        finally { try { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue } catch { } }
+    }
 }
 try {
     $installer = Join-Path $work 'setup.exe'
@@ -344,6 +374,11 @@ try {
         Write-Result 'ERROR:install-incomplete'
         exit 1
     }
+    if (!(Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue)) {
+        Write-Result 'ERROR:service-missing'
+        exit 1
+    }
+    Restart-Clients
     Write-Result 'OK'
     exit 0
 }
@@ -363,10 +398,16 @@ function Write-Result([string]$text) {
     Set-Content -LiteralPath $result -Value $text -Encoding UTF8 -Force
 }
 try {
-    Get-Process DLPsimple.Client -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Seconds 1
+    $serviceName = 'DLPsimpleDeviceControl'
+    $program = 'C:\Program Files\DLPsimple'
+    $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+    if ($service) {
+        try { Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue } catch { }
+    }
+    Get-Process DLPsimple.Client -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 1000
     $removed = $false
-    $uninstaller = Get-ChildItem -LiteralPath 'C:\Program Files\DLPsimple' -Filter 'unins*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    $uninstaller = Get-ChildItem -LiteralPath $program -Filter 'unins*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($uninstaller) {
         $process = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
         if ($process.ExitCode -notin @(0, 3010)) {
@@ -389,11 +430,21 @@ try {
         }
         $removed = $true
     }
-    if (-not $removed) {
-        Write-Result 'ERROR:not-installed'
-        exit 1
+    if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
+        $removed = $true
+        try { Stop-Service -Name $serviceName -Force -ErrorAction SilentlyContinue } catch { }
+        & sc.exe delete $serviceName | Out-Null
+        Start-Sleep -Milliseconds 500
     }
+    if (Test-Path -LiteralPath $program) {
+        $removed = $true
+        Remove-Item -LiteralPath $program -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    $runKey = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name DLPsimple -ErrorAction SilentlyContinue
+    if ($null -ne $runKey) { $removed = $true }
+    Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name DLPsimple -ErrorAction SilentlyContinue
     foreach ($task in @('DLPsimple Agent Update', 'DLPsimple Auto Update')) {
+        if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) { $removed = $true }
         try { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction Stop } catch { }
         & cmd.exe /d /c "schtasks.exe /Delete /TN `"$task`" /F >nul 2>nul"
         & cmd.exe /d /c "schtasks.exe /Query /TN `"$task`" >nul 2>nul"
@@ -402,9 +453,16 @@ try {
             exit 1
         }
     }
-    Remove-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run' -Name DLPsimple -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath 'C:\Program Files\DLPsimple\DLPsimple.Client.exe') {
+    if (-not $removed) {
+        Write-Result 'ERROR:not-installed'
+        exit 1
+    }
+    if (Test-Path -LiteralPath (Join-Path $program 'DLPsimple.Client.exe')) {
         Write-Result 'ERROR:uninstall-incomplete'
+        exit 1
+    }
+    if (Get-Service -Name $serviceName -ErrorAction SilentlyContinue) {
+        Write-Result 'ERROR:service-remains'
         exit 1
     }
     Write-Result 'OK'
