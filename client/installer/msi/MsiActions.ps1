@@ -70,7 +70,7 @@ try {
         Start-Sleep -Milliseconds 1000
         foreach ($task in @($taskName, $legacyTaskName)) {
             try { Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction Stop } catch { }
-            & schtasks.exe /Delete /TN $task /F 2>$null | Out-Null
+            & cmd.exe /d /c "schtasks.exe /Delete /TN `"$task`" /F >nul 2>nul"
         }
         Write-ActionLog 'uninstall-ok'
         exit 0
