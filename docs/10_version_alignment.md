@@ -4,7 +4,7 @@
 
 ## Как устроено в DLPsimple
 
-- Единый источник версии — файл `VERSION` (сейчас `0.35.5`), синхронизированный с `<Version>` сервера, клиента, установщика-утилиты и `client/installer/DLPsimple.iss`.
+- Единый источник версии — файл `VERSION` (сейчас `0.35.6`), синхронизированный с `<Version>` сервера, клиента, установщика-утилиты и `client/installer/DLPsimple.iss`.
 - Workflow `Signed release` проверяет, что тег имеет вид `vX.Y.Z` и совпадает с `VERSION` в коммите тега; сборка Windows подписывает EXE/MSI/утилиту и публикует их вместе с `server-release.json` (версия, образ, schema).
 - Агент передаёт свою сборку в каждом heartbeat (`version`), сервер сохраняет её в `devices.version`; `GET /api/v1/fleet/devices` и `GET /api/v1/overview` показывают версию сервера и версии станций. Установленный EXE содержит `InformationalVersion` с версией и commit-хэшем сборки.
 - Автообновление `DLPsimple Agent Update` (действия `-Download` и `-Apply`) сверяет `FileVersion` установленного EXE с версией из `/api/v1/device/update`, сохраняет подписанный пакет в `%ProgramData%\DLPsimple\pending-update` и перезапускает агент после установки.
