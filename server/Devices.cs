@@ -375,8 +375,8 @@ internal static partial class Devices
         var version = Store.Require(input.Version, "Версия клиента", 48);
         var platform = string.IsNullOrEmpty(input.Platform) ? "windows" :
             Store.EnumValue(input.Platform, "Платформа", "windows", "linux", "macos");
+        var hostDomain = Store.Require(input.HostDomain, "Домен", 253, 0);
         var credential = Secrets.NewToken();
-        var id = Guid.NewGuid();
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         var digest = Secrets.Digest(token);
@@ -389,10 +389,41 @@ internal static partial class Devices
                 """, digest);
         if (group is null)
             throw new RequestError("Код регистрации недействителен, истёк или уже использован.", 401);
-        await Store.Execute(db, """
-            INSERT INTO devices (id,secret_digest,hostname,os,version,group_name,source_kind)
-            VALUES ($1,$2,$3,$4,$5,$6,$7)
-            """, id, Secrets.Digest(credential), hostname, os, version, group, platform);
+        await LockHost(db, hostname, platform);
+        var domains = await Store.Json(db, """
+            SELECT coalesce(jsonb_agg(DISTINCT lower(host_domain)), '[]'::jsonb)::text
+            FROM devices WHERE source_kind=$1 AND lower(hostname)=lower($2) AND NOT revoked AND host_domain<>''
+            """, platform, hostname);
+        var id = Guid.Empty;
+        if (hostDomain.Length > 0)
+            id = await Store.Scalar<Guid>(db, """
+                SELECT id FROM devices WHERE source_kind=$1 AND lower(hostname)=lower($2) AND NOT revoked
+                  AND (host_domain='' OR lower(host_domain)=lower($3))
+                ORDER BY registered_at, id LIMIT 1 FOR UPDATE
+                """, platform, hostname, hostDomain);
+        else if (domains.GetArrayLength() <= 1)
+            id = await Store.Scalar<Guid>(db, """
+                SELECT id FROM devices WHERE source_kind=$1 AND lower(hostname)=lower($2) AND NOT revoked
+                ORDER BY registered_at, id LIMIT 1 FOR UPDATE
+                """, platform, hostname);
+        if (id == Guid.Empty)
+        {
+            id = Guid.NewGuid();
+            await Store.Execute(db, """
+                INSERT INTO devices (id,secret_digest,hostname,os,version,group_name,source_kind,host_domain)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                """, id, Secrets.Digest(credential), hostname, os, version, group, platform, hostDomain);
+        }
+        else
+        {
+            await Store.Execute(db, """
+                UPDATE devices SET secret_digest=$2,os=$3,version=$4,
+                    group_name=CASE WHEN group_name='' THEN $5 ELSE group_name END,
+                    host_domain=CASE WHEN host_domain='' THEN $6 ELSE host_domain END
+                WHERE id=$1
+                """, id, Secrets.Digest(credential), os, version, group, hostDomain);
+            await MergeDuplicateDevices(db, id, platform, hostname, hostDomain, $"device:{id}");
+        }
         await Store.Audit(db, $"device:{id}", "enroll", id.ToString());
         await tx.CommitAsync();
         return Results.Ok(new { deviceId = id, deviceToken = credential });
@@ -502,6 +533,15 @@ internal static partial class Devices
                     """, id, item.Key, item.Value);
             }
         }
+        var identity = await Store.Json(db, """
+            SELECT jsonb_build_object('sourceKind',source_kind,'hostname',hostname,'hostDomain',host_domain)::text
+            FROM devices WHERE id=$1
+            """, id);
+        var sourceKind = identity.GetProperty("sourceKind").GetString() ?? "";
+        var deviceHostname = identity.GetProperty("hostname").GetString() ?? "";
+        if (sourceKind is "windows" or "linux" or "macos" && deviceHostname.Length > 0)
+            await MergeDuplicateDevices(db, id, sourceKind, deviceHostname,
+                identity.GetProperty("hostDomain").GetString() ?? "", $"device:{id}");
         await tx.CommitAsync();
         return Results.NoContent();
     }
@@ -1405,7 +1445,8 @@ internal static partial class Devices
     internal sealed record GroupInput(string? Group);
     internal sealed record TokenInput(int? Minutes, string? Group);
     internal sealed record KitInput(string? Package, int? Minutes, string? Group);
-    internal sealed record EnrollInput(string? Token, string? Hostname, string? Os, string? Version, string? Platform = null);
+    internal sealed record EnrollInput(string? Token, string? Hostname, string? Os, string? Version, string? Platform = null,
+        string? HostDomain = null);
     internal sealed record HeartbeatInput(string? Version, int PolicyVersion, int QueueDepth, string? Error,
         JsonElement SourceStatus, string? HostDomain = null, string[]? IpAddresses = null, string? ActiveAccount = null,
         string? Hostname = null, Dictionary<string, string>? Accounts = null);

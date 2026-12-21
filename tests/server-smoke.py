@@ -1696,6 +1696,69 @@ def verify_database_and_shares(call):
     call("POST", f"/shares/{host_id}/detach", actor="owner", status=409)
     call("DELETE", f"/shares/{host_id}", actor="owner", status=204)
 
+def verify_device_merge(call):
+    group = "Merge scope"
+    policy = call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["application", "screen"],
+        applications=["explorer.exe"], group=group, description="Synthetic device merge"))
+    host = "merge-host-1"
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
+    first = call("POST", "/enroll", data=dict(token=token, hostname=host, os="Windows test", version="0.37.0"))
+    sid = "S-1-5-21-1-2-3-2002"
+    item = dict(id=str(uuid.uuid4()), occurredAt=dt.datetime.now(dt.timezone.utc).isoformat(),
+                category="application", source="windows-session", account=sid, session="1",
+                action="foreground-entered", result="observed", context={"application": "explorer.exe"})
+    call("POST", "/device/events", key=first["deviceToken"], data={"events": [item]})
+    screenshot_id = uuid.uuid4()
+    jpeg = (pathlib.Path(__file__).with_name("fixtures") / "tiny.jpg").read_bytes()
+    call("POST", "/device/screenshots/" + str(screenshot_id), key=first["deviceToken"], status=204,
+         headers={"Content-Type": "image/jpeg", "X-DLP-Account": sid}, raw=jpeg)
+    call("POST", "/device/heartbeat", key=first["deviceToken"], status=204,
+         data=dict(version="0.37.0", policyVersion=policy["version"], queueDepth=0, error="", sourceStatus={},
+                   hostDomain="corp.example.test", accounts={sid: "CORP\\operator"}))
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5})["token"]
+    second = call("POST", "/enroll", data=dict(token=token, hostname=host + "-other", os="Windows test",
+                                                version="0.37.0"))
+    expect(second["deviceId"] != first["deviceId"], "different hostnames enroll separate devices")
+    call("POST", "/device/heartbeat", key=second["deviceToken"], status=204,
+         data=dict(version="0.37.0", policyVersion=0, queueDepth=0, error="", sourceStatus={},
+                   hostname=host.upper(), hostDomain="corp.example.test"))
+    fleet = call("GET", params("/fleet/devices", q=host), actor="admin")
+    expect(fleet["total"] == 1 and fleet["items"][0]["id"] == second["deviceId"] and
+           fleet["items"][0]["eventCount"] == 2 and fleet["items"][0]["screenshotCount"] == 1,
+           f"heartbeat merges duplicate device history: {fleet}")
+    call("POST", "/device/heartbeat", key=first["deviceToken"], status=401,
+         data=dict(version="0.37.0", policyVersion=0, queueDepth=0, error="", sourceStatus={}))
+    listed = call("GET", f"/fleet/devices/{second['deviceId']}/screenshots?page=1&size=50", actor="owner")
+    expect(any(row["id"] == str(screenshot_id) for row in listed["items"]), "merged duplicate keeps screenshot copies")
+    audit = call("GET", "/audit?action=merge_devices&q=" + second["deviceId"] + "&limit=1", actor="owner")
+    expect(len(audit) == 1 and audit[0]["target"].startswith(second["deviceId"] + ":" + first["deviceId"] + ":"),
+           "duplicate merge is audited")
+    call("PATCH", "/fleet/devices/group", actor="admin", status=200,
+         data=dict(ids=[second["deviceId"]], group=group))
+    token = call("POST", "/enrollment-tokens", actor="owner",
+                 data={"minutes": 5, "group": "New merge group"})["token"]
+    again = call("POST", "/enroll", data=dict(token=token, hostname=host, hostDomain="corp.example.test",
+                                                os="Windows test", version="0.37.1"))
+    expect(again["deviceId"] == second["deviceId"] and again["deviceToken"] != second["deviceToken"],
+           "re-enrollment reuses the existing workstation record and rotates its credential")
+    call("GET", "/device/policy", key=second["deviceToken"], status=401)
+    call("GET", "/device/policy", key=again["deviceToken"], status=200)
+    details = call("GET", "/fleet/devices/" + second["deviceId"], actor="admin")
+    expect(details["version"] == "0.37.1" and details["group"] == group,
+           "re-enrollment updates the version and keeps the assigned group")
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5})["token"]
+    other_domain = call("POST", "/enroll", data=dict(token=token, hostname=host, hostDomain="other.example.test",
+                                                      os="Windows test", version="0.37.1"))
+    expect(other_domain["deviceId"] != second["deviceId"],
+           "same hostname in another domain is not merged into the existing workstation")
+    call("DELETE", "/fleet/devices/" + other_domain["deviceId"], actor="admin", status=204)
+    call("POST", "/devices/" + second["deviceId"] + "/revoke", actor="admin", status=204)
+    token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5})["token"]
+    replacement = call("POST", "/enroll", data=dict(token=token, hostname=host, os="Windows test",
+                                                     version="0.37.1"))
+    expect(replacement["deviceId"] != second["deviceId"], "revoked workstation is replaced by a new record")
+
+
 def verify_screenshot_settings(call):
     settings = call("GET", "/settings", actor="admin")
     expect(settings.get("screenshotRetentionDays") == 14 and settings.get("aiRetentionDays") == 30 and
@@ -2994,6 +3057,7 @@ def smoke(config):
         verify_watermark_conference(call, enrollment)
         verify_usb_mass_copy(call, enrollment)
         verify_catalog(call)
+        verify_device_merge(call)
         verify_api_and_webhooks(call, enrollment, api.config.ca)
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 

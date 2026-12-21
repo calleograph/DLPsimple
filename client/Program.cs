@@ -674,7 +674,7 @@ internal sealed class AgentContext : ApplicationContext
     private async Task RequestEnrollmentAsync(Uri origin, string token)
     {
         using var server = new Server(origin);
-        var credentials = await server.EnrollAsync(token, Program.Version, stop.Token);
+        var credentials = await server.EnrollAsync(token, Program.Version, stop.Token, hostDomain);
         pendingRegistration = new RegisteredClient(credentials, origin);
         PersistEnrollment();
     }

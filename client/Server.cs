@@ -24,9 +24,11 @@ internal sealed class Server(Uri baseAddress) : IDisposable
         MaxResponseContentBufferSize = 1024 * 1024
     };
 
-    public async Task<Enrollment> EnrollAsync(string token, string version, CancellationToken cancellationToken)
+    public async Task<Enrollment> EnrollAsync(string token, string version, CancellationToken cancellationToken,
+        string? hostDomain = null)
     {
-        var request = new { token, hostname = Environment.MachineName, os = Environment.OSVersion.VersionString, version };
+        var request = new { token, hostname = Environment.MachineName, os = Environment.OSVersion.VersionString, version,
+            hostDomain = string.IsNullOrEmpty(hostDomain) ? null : hostDomain };
         var enrollment = await ExchangeAsync<Enrollment>(HttpMethod.Post, "/api/v1/enroll", null, request, cancellationToken);
         if (enrollment is null || enrollment.DeviceId == Guid.Empty ||
             string.IsNullOrWhiteSpace(enrollment.DeviceToken))
