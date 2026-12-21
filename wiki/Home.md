@@ -2,7 +2,7 @@
 
 DLPsimple помогает защитить документы компании от утечек. Система проверяет передачу файлов через подключённые сервисы, ограничивает использование USB-накопителей и собирает сведения о работе на компьютерах Windows. Если возникает подозрение на утечку, служба безопасности может восстановить последовательность действий и подготовить отчёт.
 
-Документация описывает [выпуск v0.36.0](https://github.com/calleograph/DLPsimple/releases/tag/v0.36.0). [Журнал изменений](https://github.com/calleograph/DLPsimple/blob/main/CHANGELOG.md) · [Архитектура](https://github.com/calleograph/DLPsimple/blob/main/ARCHITECTURE.md) · [Выпуски](https://github.com/calleograph/DLPsimple/releases)
+Документация описывает [выпуск v0.37.0](https://github.com/calleograph/DLPsimple/releases/tag/v0.37.0). [Журнал изменений](https://github.com/calleograph/DLPsimple/blob/main/CHANGELOG.md) · [Архитектура](https://github.com/calleograph/DLPsimple/blob/main/ARCHITECTURE.md) · [Выпуски](https://github.com/calleograph/DLPsimple/releases)
 
 ## С чего начать
 

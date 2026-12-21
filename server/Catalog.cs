@@ -45,7 +45,7 @@ internal static class Catalog
         return Results.Ok(new
         {
             version = Administration.Version,
-            schema = 51,
+            schema = 52,
             categories,
             actions,
             fileOperations = FileOperations,

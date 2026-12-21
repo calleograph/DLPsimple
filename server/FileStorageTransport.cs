@@ -152,7 +152,14 @@ internal static partial class FileStorageTransport
     {
         RequireLinux();
         var mounted = profile.Kind == "mounted";
-        var root = Store.Setting(mounted ? "DLP_FILE_STORAGE_MOUNT_PATH" : "DLP_FILE_STORAGE_ROOT");
+        string root;
+        if (mounted && profile.ShareId is Guid shareId)
+        {
+            var data = Store.Setting("DLP_DATA_DIR");
+            root = Path.Combine(data.Length == 0 ? "/var/lib/dlpsimple" : data, "shares", shareId.ToString("D"));
+        }
+        else
+            root = Store.Setting(mounted ? "DLP_FILE_STORAGE_MOUNT_PATH" : "DLP_FILE_STORAGE_ROOT");
         if (!mounted && root.Length == 0)
         {
             var data = Store.Setting("DLP_DATA_DIR");

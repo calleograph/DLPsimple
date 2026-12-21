@@ -40,6 +40,12 @@ services:
     secrets: [bootstrap_token, db_password, data_key]
     volumes:
       - app:/var/lib/dlpsimple
+      - type: bind
+        source: "${DLP_STATE_DIR:?run install.sh first}/shares"
+        target: /var/lib/dlpsimple/shares
+        bind:
+          create_host_path: true
+          propagation: rslave
       - operation_requests:/var/lib/dlpsimple/operations/requests
       - operation_reports:/var/lib/dlpsimple/operations/reports:ro
     ports:

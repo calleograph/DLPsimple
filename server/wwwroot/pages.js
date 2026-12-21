@@ -1341,6 +1341,10 @@ export async function audits(main, { refresh }) {
     queue_backup: 'Запуск резервного копирования', queue_update: 'Запуск обновления', queue_rollback: 'Запуск отката',
     queue_import_client_package: 'Постановка импорта пакета Windows', queue_install_windows: 'Постановка установки агента',
     queue_uninstall_windows: 'Постановка удаления агента',
+    queue_verify_backup: 'Проверка резервной копии', queue_rotate_backups: 'Ротация резервных копий',
+    queue_database_maintenance: 'Обслуживание базы данных', save_backup_settings: 'Сохранение расписания резервных копий',
+    create_share: 'Создание внешнего тома', update_share: 'Изменение внешнего тома', remove_share: 'Удаление внешнего тома',
+    queue_mount_share: 'Подключение внешнего тома', queue_unmount_share: 'Отключение внешнего тома',
     cancel_scheduled_update: 'Отмена обновления', schedule_update: 'Обновление по расписанию',
     schedule_windows_rollout: 'Назначение пакета Windows', stop_windows_rollout: 'Остановка развёртывания Windows',
     rotate_windows_deployment_key: 'Выдача ключа обновления Windows', view_software_inventory: 'Просмотр приложений Windows',
@@ -1767,20 +1771,27 @@ export async function skud(main, { refresh }) {
 }
 
 export async function operations(main) {
-  let snapshot = await api('/operations');
+  let [snapshot, database, sharesResponse] = await Promise.all([api('/operations'), api('/database'), api('/shares')]);
+  const shares = list(sharesResponse.items);
   let loading = false;
   const operationNames = { backup: 'Резервная копия', update: 'Обновление', rollback: 'Откат',
-    install_windows: 'Удалённая установка', uninstall_windows: 'Удалённое удаление агента' };
+    install_windows: 'Удалённая установка', uninstall_windows: 'Удалённое удаление агента',
+    verify_backup: 'Проверка резервной копии', rotate_backups: 'Ротация резервных копий',
+    database_maintenance: 'Обслуживание базы данных', mount_share: 'Подключение внешнего тома',
+    unmount_share: 'Отключение внешнего тома' };
   const states = { scheduled: ['Запланировано', 'info'], queued: ['В очереди', 'neutral'], running: ['Выполняется', 'info'],
     succeeded: ['Готово', 'good'], completed: ['Готово', 'good'], failed: ['Ошибка', 'bad'], cancelled: ['Отменено', 'warn'],
     cancellationRequested: ['Запрошена отмена', 'warn'] };
   const stages = { verifying: 'Проверка комплекта', backup: 'Резервное копирование', restoring: 'Восстановление тестовой копии',
     starting: 'Запуск и проверка версии', publishing: 'Переключение сервера', rollback: 'Откат сервера', recovering: 'Восстановление после сбоя',
-    validation: 'Проверка задания', completed: 'Завершено', cancelled: 'Отменено' };
+    validation: 'Проверка задания', completed: 'Завершено', cancelled: 'Отменено',
+    mounting: 'Подключение внешнего тома', database: 'Обслуживание базы данных', rotating: 'Ротация резервных копий',
+    verifying_backup: 'Проверка резервной копии' };
   const feedback = h('div', { role: 'status' });
   const connection = h('div', { role: 'status' });
   const history = h('div');
   const lastError = h('div', { role: 'status' });
+  const dbPanels = h('div', { class: 'stack' });
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
   const updateForm = form([field('Тег релиза', 'releaseId', { required: true, maxlength: 30, placeholder: 'v0.1.1' }),
     field('Начало обновления', 'scheduledAt', { type: 'datetime-local',
@@ -1828,11 +1839,74 @@ export async function operations(main) {
   const controls = panel('Управление сервером', h('div', { class: 'panel-body stack' }, h('div', { class: 'actions' },
     runButton('Создать резервную копию', 'backup', { symbol: 'document' }),
     runButton('Откатить версию', 'rollback', { tone: 'danger-text' })), updatePanel));
+
+  function drawDatabase() {
+    const info = database.info || {};
+    const tables = list(info.tables);
+    const backups = database.backups || {};
+    const items = list(backups.items);
+    const settings = database.settings || {};
+    const backupState = (status) => states[status]?.[0] || status || '—';
+    const shareChoices = { '': 'Только локальный архив помощника',
+      ...Object.fromEntries(shares.map(share => [share.id, `${share.name}${share.state === 'attached' ? '' : ' (не подключён)'}`])) };
+    dbPanels.replaceChildren(
+      panel('База данных PostgreSQL', h('div', { class: 'panel-body stack' },
+        listDetails([
+          ['Размер базы', capacityText(info.sizeBytes)],
+          ['Подключений', number(info.connections)],
+          ['Взаимные блокировки', number(info.deadlocks)],
+          ['Временные файлы', number(info.tempFiles)],
+          ['Сброс статистики', date(info.resetAt)]
+        ]),
+        h('div', { class: 'actions' },
+          button('ANALYZE', { symbol: 'check', onclick: () => void submitAction('database_maintenance', null, null, null, { maintenanceAction: 'analyze' }) }),
+          button('VACUUM (ANALYZE)', { tone: 'quiet', onclick: () => void submitAction('database_maintenance', null, null, null, { maintenanceAction: 'vacuum' }) })),
+        h('p', { class: 'subtle' }, 'ANALYZE обновляет статистику планировщика; VACUUM (ANALYZE) дополнительно очищает мёртвые строки. Данные не удаляются.'),
+        table('Крупнейшие таблицы', ['Таблица', 'Размер', 'Строк (оценка)'],
+          tables.map(t => [mono(t.name), capacityText(t.sizeBytes), number(t.rows)]),
+          'Статистика таблиц недоступна.', { sortable: false }))),
+      panel('Резервные копии и авторотация', h('div', { class: 'panel-body stack' },
+        h('p', { class: 'text-block' }, 'Архив шифруется локально и содержит базу, том приложения и ключ. При включённом расписании сервер ставит задание в очередь автоматически; после каждой новой копии архивы сверх числа «Хранить копий» удаляются.'),
+        listDetails([
+          ['Архивов в каталоге помощника', number(backups.archives)],
+          ['Общий размер', capacityText(backups.archiveBytes)],
+          ['Последний архив', date(backups.newestAt)],
+          ['Проверка помощника', backups.workerRecent ? 'На связи' : 'Нет свежего сигнала'],
+          ...(database.lastAuto ? [['Последняя автокопия', `${date(database.lastAuto.at)} · ${backupState(database.lastAuto.status)}`]] : [])
+        ]),
+        backups.sameFilesystem === true && h('p', { class: 'notice' }, 'Архивы и каталог состояния находятся на одной файловой системе. Настройте копирование на внешний том или отдельное хранилище.'),
+        h('div', { class: 'actions' },
+          button('Создать копию сейчас', { symbol: 'document', onclick: () => void submitAction('backup') }),
+          button('Проверить последнюю копию', { onclick: () => void submitAction('verify_backup', null, null, null, { backupName: null }) }),
+          button('Применить ротацию', { tone: 'quiet', onclick: () => void submitAction('rotate_backups') })),
+        form([
+          h('label', { class: 'checkbox' }, h('input', { type: 'checkbox', name: 'enabled', checked: settings.enabled === true }),
+            'Выполнять резервное копирование по расписанию'),
+          field('Время запуска', 'time', { type: 'time', required: true, value: settings.time || '02:00' }),
+          field('Раз в, дней', 'everyDays', { type: 'number', required: true, min: 1, max: 30, value: settings.everyDays ?? 1 }),
+          field('Хранить копий', 'keep', { type: 'number', required: true, min: 1, max: 365, value: settings.keep ?? 4,
+            hint: 'Авторотация: после успешной копии удаляются архивы сверх указанного числа последних.' }),
+          field('Дополнительная копия на внешний том', 'shareId', { choices: shareChoices, value: settings.shareId || '',
+            hint: 'Зашифрованный архив копируется в подпапку dlpsimple-backups выбранного внешнего тома.' })
+        ], 'Сохранить расписание', async (values) => {
+          const body = { enabled: values.has('enabled'), time: values.get('time'), everyDays: Number(values.get('everyDays')),
+            keep: Number(values.get('keep')), shareId: values.get('shareId') || null };
+          database = await api('/database/settings', { method: 'PUT', body });
+          drawDatabase();
+          feedback.replaceChildren(h('p', { class: 'notice success', role: 'status' }, 'Расписание и авторотация сохранены.'));
+        }),
+        table('Архивы резервных копий', ['Файл', 'Изменён', 'Размер', 'Проверка'], items.map(item => [
+          mono(item.name), date(item.modifiedAt), capacityText(item.size),
+          button('Проверить', { tone: 'quiet', onclick: () => void submitAction('verify_backup', null, null, null, { backupName: item.name }) })
+        ]), 'Архивов пока нет.', { sortable: false }))));
+  }
+
+  drawDatabase();
   main.replaceChildren(title('Обслуживание', 'Запланируйте обновление, следите за этапами и проверяйте результат.',
     button('Обновить состояние', { symbol: 'refresh', onclick: reload })), feedback, connection,
     panel('Обновление сервера', h('div', { class: 'panel-body stack' }, status, available, h('div', { class: 'actions' }, catalog))),
     snapshot.enabled ? controls : h('p', { class: 'notice' }, 'Помощник обслуживания отключён на сервере.'),
-
+    dbPanels,
     panel('Операции', [lastError, history]));
   draw();
   void loadCatalog();
@@ -1847,17 +1921,36 @@ export async function operations(main) {
       finally { control.disabled = false; }
     } });
   }
-  async function submit(operation, releaseId, scheduledAt, release) {
-    if (operation !== 'backup' && !await confirmAction(operation === 'update' ? 'Обновление сервера' : operationNames[operation], scheduledAt
-      ? `Релиз ${releaseId}. Запуск после ${date(scheduledAt)}. Сервер может быть временно недоступен.`
-      : operation === 'update' ? [
-          h('strong', {}, 'v' + snapshot.installed + ' → ' + releaseId),
-          h('br'), release?.prerelease && 'Тестовый выпуск. ',
-          'Помощник проверит подпись, создаст резервную копию и проверит запуск. Во время переключения связь может прерваться.',
-          !snapshot.workerRecent && ' Свежего сигнала помощника нет. Задание может остаться в очереди.']
-        : 'Сервер может быть временно недоступен. Продолжить запуск операции?',
-      scheduledAt ? 'Запланировать' : operation === 'update' ? 'Обновить' : 'Запустить', operation === 'update' ? 'primary' : 'danger')) return;
-    const result = await api('/operations', { method: 'POST', body: { operation, releaseId, scheduledAt } });
+  async function submitAction(...args) {
+    try { await submit(...args); }
+    catch (error) { feedback.replaceChildren(errorMessage(error)); }
+  }
+  async function submit(operation, releaseId, scheduledAt, release, extra) {
+    const silent = operation === 'backup' || operation === 'verify_backup';
+    if (!silent) {
+      const question = operation === 'update' ? 'Обновление сервера' : operationNames[operation] || 'Операция';
+      let description;
+      if (operation === 'database_maintenance') {
+        description = extra?.maintenanceAction === 'vacuum'
+          ? 'Будет выполнена очистка мёртвых строк и обновление статистики (VACUUM ANALYZE). Во время операции возможны краткие задержки запросов.'
+          : 'Будет обновлена статистика PostgreSQL (ANALYZE). Данные не изменяются.';
+      } else if (operation === 'rotate_backups') {
+        description = `Будут удалены старые резервные копии сверх ${database.settings?.keep ?? 4} последних. Текущие копии сохранятся.`;
+      } else if (operation === 'update') {
+        description = scheduledAt
+          ? `Релиз ${releaseId}. Запуск после ${date(scheduledAt)}. Сервер может быть временно недоступен.`
+          : [
+            h('strong', {}, 'v' + snapshot.installed + ' → ' + releaseId),
+            h('br'), release?.prerelease && 'Тестовый выпуск. ',
+            'Помощник проверит подпись, создаст резервную копию и проверит запуск. Во время переключения связь может прерваться.',
+            !snapshot.workerRecent && ' Свежего сигнала помощника нет. Задание может остаться в очереди.'];
+      } else {
+        description = 'Сервер может быть временно недоступен. Продолжить запуск операции?';
+      }
+      const actionLabel = scheduledAt ? 'Запланировать' : operation === 'update' ? 'Обновить' : 'Запустить';
+      if (!await confirmAction(question, description, actionLabel, operation === 'update' ? 'primary' : 'danger')) return;
+    }
+    const result = await api('/operations', { method: 'POST', body: { operation, releaseId, scheduledAt, ...(extra || {}) } });
     feedback.replaceChildren(h('p', { class: 'notice success' }, result.scheduledAt
       ? `Обновление запланировано на ${date(result.scheduledAt)}.` : 'Операция поставлена в очередь.'));
     await reload();
@@ -1910,14 +2003,17 @@ export async function operations(main) {
     if (loading) return;
     loading = true;
     try {
-      const next = await api('/operations');
+      const [next, nextDb] = await Promise.all([api('/operations'), api('/database')]);
       if (!main.isConnected) return;
       const changed = JSON.stringify(next) !== JSON.stringify(snapshot);
+      const dbChanged = JSON.stringify(nextDb) !== JSON.stringify(database);
       const upgraded = next.installed !== snapshot.installed;
       snapshot = next;
+      database = nextDb;
       if (upgraded) void loadCatalog();
       connection.replaceChildren();
       if (changed) draw();
+      if (dbChanged) drawDatabase();
     } catch (error) {
       if (!main.isConnected) return;
       connection.replaceChildren(error.status === 401 || error.status === 403 ? errorMessage(error) : h('p', { class: 'notice' },

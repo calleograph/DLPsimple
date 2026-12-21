@@ -68,14 +68,47 @@ if "$restart_failed"; then
     fail "Архив сохранён. Проверьте запуск сервисов в экземпляре $DLP_STATE_DIR."
 fi
 keep_backups=${DLP_KEEP_BACKUPS:-4}
-if [[ "$keep_backups" =~ ^[0-9]+$ ]] && (( keep_backups >= 2 )); then
-    archive_parent=$(dirname -- "$archive")
-    mapfile -t stale_backups < <(
-        find "$archive_parent" -maxdepth 1 -type f -name 'dlpsimple-*.gpg' -printf '%T@ %p\n' |
-            sort -rn | tail -n +$((keep_backups + 1)) | cut -d' ' -f2-
-    )
-    for stale in "${stale_backups[@]}"; do
-        [[ -n "$stale" && "$stale" != "$archive" ]] && rm -f -- "$stale"
-    done
+if [[ "$keep_backups" =~ ^[0-9]{1,3}$ ]]; then
+    keep_backups=$((10#$keep_backups))
+else
+    keep_backups=4
+fi
+if (( keep_backups < 1 || keep_backups > 365 )); then
+    keep_backups=4
+fi
+archive_parent=$(dirname -- "$archive")
+mapfile -t stale_backups < <(
+    find "$archive_parent" -maxdepth 1 -type f -name 'dlpsimple-*.gpg' -printf '%T@ %p\n' |
+        sort -rn | tail -n +$((keep_backups + 1)) | cut -d' ' -f2-
+)
+for stale in "${stale_backups[@]}"; do
+    if [[ -n "$stale" && "$stale" != "$archive" ]]; then
+        rm -f -- "$stale"
+    fi
+done
+copy_dir=${DLP_BACKUP_COPY_DIR:-}
+if [[ -n "$copy_dir" ]]; then
+    [[ "$copy_dir" == /* ]] || fail "Укажите абсолютный путь к внешнему тому в DLP_BACKUP_COPY_DIR."
+    copy_dir=$(realpath -m -- "$copy_dir")
+    if [[ "$copy_dir" != "$archive_parent" ]]; then
+        copy_name=${archive##*/}
+        copy_dest="$copy_dir/$copy_name"
+        copy_tmp="$copy_dir/.$copy_name.partial.$$"
+        mkdir -p -- "$copy_dir" || fail "Не удалось создать каталог внешнего тома: $copy_dir"
+        rm -f -- "$copy_tmp"
+        if ! cp -- "$archive" "$copy_tmp" || ! cmp -s -- "$archive" "$copy_tmp"; then
+            rm -f -- "$copy_tmp"
+            fail "Не удалось скопировать архив на внешний том: $copy_dir"
+        fi
+        if ! mv -T --no-clobber -- "$copy_tmp" "$copy_dest" || [[ -e "$copy_tmp" ]]; then
+            rm -f -- "$copy_tmp"
+            fail "Не удалось разместить копию архива на внешнем томе: $copy_dest"
+        fi
+        printf 'Копия архива на внешнем томе: %s\n' "$copy_dest"
+        if ! "$repo_root/scripts/rotate-backups.sh" "$copy_dir" "$keep_backups" "$copy_name"; then
+            printf 'Не удалось удалить старые копии на внешнем томе: %s\n' "$copy_dir" >&2
+            exit 1
+        fi
+    fi
 fi
 

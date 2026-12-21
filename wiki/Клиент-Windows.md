@@ -2,7 +2,7 @@
 
 Агент DLPsimple для Windows работает в интерактивном профиле с правами пользователя, применяет назначенную политику и передаёт события по HTTPS. Дополнительно установщик регистрирует системную службу `DLPsimpleDeviceControl`, которая управляет съёмными носителями по политике. Состояние мониторинга показывается значком в области уведомлений, если не включён управляемый режим без индикатора.
 
-Документация относится к [выпуску v0.36.0](https://github.com/calleograph/DLPsimple/releases/tag/v0.36.0). [Руководство клиента](https://github.com/calleograph/DLPsimple/blob/main/client/README.md) · [Политики и сбор данных](Политики-и-сбор-данных) · [Управление USB и ВНИ](Управление-USB-и-ВНИ)
+Документация относится к [выпуску v0.37.0](https://github.com/calleograph/DLPsimple/releases/tag/v0.37.0). [Руководство клиента](https://github.com/calleograph/DLPsimple/blob/main/client/README.md) · [Политики и сбор данных](Политики-и-сбор-данных) · [Управление USB и ВНИ](Управление-USB-и-ВНИ)
 
 ## Состав поставки
 
@@ -13,7 +13,7 @@
 | `DLPsimple-InstallerTool-win-x64.exe` | Портативная утилита установки и удаления агента по SMB с рабочей станции администратора Windows. Входит в комплект агента и каталог **Пакеты Windows** |
 | `DLPsimple-Agent-Package-vX.Y.Z-win-x64.zip` | Единый пакет агента с установщиком и `client.json` для текущего сервера. Формируется в разделе **Пакеты Windows** |
 
-Артефакты выпуска, SHA-256 и подписи приведены в [описании выпуска](https://github.com/calleograph/DLPsimple/releases/tag/v0.36.0) и [результатах испытаний](https://github.com/calleograph/DLPsimple/blob/main/docs/TESTING.md). Сверяйте версию, SHA-256 и подпись до установки.
+Артефакты выпуска, SHA-256 и подписи приведены в [описании выпуска](https://github.com/calleograph/DLPsimple/releases/tag/v0.37.0) и [результатах испытаний](https://github.com/calleograph/DLPsimple/blob/main/docs/TESTING.md). Сверяйте версию, SHA-256 и подпись до установки.
 
 ## Установка и регистрация
 

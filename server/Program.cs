@@ -38,6 +38,7 @@ builder.Services.AddHostedService<Retention>();
 builder.Services.AddHostedService<ScheduledReports>();
 builder.Services.AddHostedService<AlertMonitor>();
 builder.Services.AddHostedService<WebhookWorker>();
+builder.Services.AddHostedService<BackupScheduler>();
 builder.Services.Configure<Microsoft.AspNetCore.Http.Features.FormOptions>(options =>
 {
     options.MemoryBufferThreshold = 8 * 1024 * 1024;
@@ -186,7 +187,9 @@ WindowsRollouts.Map(api);
 SoftwareInventory.Map(api);
 Investigations.Map(api);
 FileStores.Map(api);
+Shares.Map(api);
 Administration.Map(api);
+DatabaseAdmin.Map(api);
 ManagementSummary.Map(api);
 ContentRules.Map(api);
 Notifications.Map(api);

@@ -48,7 +48,7 @@ internal static partial class Operations
         HostSample? sample = null;
         if (recent && tick.Length > 0)
         {
-            try { sample = Read<HostSample>(tick.FullName); }
+            try { sample = Read<HostSample>(tick.FullName, 32768); }
             catch (UnauthorizedAccessException) { }
         }
         return (true, checkedAt, recent, sample);
@@ -68,7 +68,8 @@ internal static partial class Operations
     {
         var directory = Directory() ?? throw new RequestError("Обработчик обслуживания не настроен.", 503);
         var operation = Store.EnumValue(input.Operation, "Операция", "backup", "update", "rollback",
-            "import_client_package", "install_windows", "uninstall_windows");
+            "import_client_package", "install_windows", "uninstall_windows", "verify_backup", "rotate_backups",
+            "database_maintenance");
         var now = DateTimeOffset.UtcNow;
         var releaseId = input.ReleaseId;
         if ((operation is "update" or "import_client_package") &&
@@ -85,6 +86,24 @@ internal static partial class Operations
             releaseId = null;
             payload = await BuildUninstallPayload(input, store, secrets);
         }
+        else if (operation is "backup" or "rotate_backups")
+        {
+            releaseId = null;
+            payload = await DatabaseAdmin.BackupPayload(store);
+        }
+        else if (operation == "verify_backup")
+        {
+            releaseId = null;
+            if (input.BackupName is not null && !BackupNamePattern().IsMatch(input.BackupName))
+                throw new RequestError("Укажите имя резервной копии вида dlpsimple-<идентификатор>.gpg.");
+            payload = JsonSerializer.Serialize(new VerifyBackupPayload(input.BackupName), JsonSerializerOptions.Web);
+        }
+        else if (operation == "database_maintenance")
+        {
+            releaseId = null;
+            var action = Store.EnumValue(input.MaintenanceAction, "Действие обслуживания базы данных", "analyze", "vacuum");
+            payload = JsonSerializer.Serialize(new MaintenancePayload(action), JsonSerializerOptions.Web);
+        }
         if (operation is not ("update" or "import_client_package" or "install_windows")) releaseId = null;
         DateTimeOffset? schedule = null;
         if (input.ScheduledAt is { } scheduledAt)
@@ -94,7 +113,17 @@ internal static partial class Operations
                 throw new RequestError("Для обновления укажите будущие дату и время ISO 8601 с часовым смещением.");
             schedule = time.ToUniversalTime();
         }
-        var request = new OperationRequest(Guid.NewGuid(), operation, now, releaseId, schedule, Accounts.Actor(http));
+        var request = await Enqueue(store, Accounts.Actor(http), operation, releaseId, schedule, payload, now);
+        return Results.Accepted($"/api/v1/operations", new { request.Id, request.Operation, request.CreatedAt,
+            request.ReleaseId, request.ScheduledAt, status = request.ScheduledAt is null ? "queued" : "scheduled" });
+    }
+
+    private static async Task<OperationRequest> Enqueue(Store store, string actor, string operation, string? releaseId,
+        DateTimeOffset? schedule, string? payload, DateTimeOffset? createdAt = null)
+    {
+        var directory = Directory() ?? throw new RequestError("Обработчик обслуживания не настроен.", 503);
+        var now = createdAt ?? DateTimeOffset.UtcNow;
+        var request = new OperationRequest(Guid.NewGuid(), operation, now, releaseId, schedule, actor);
         await using var db = await store.Open();
         await Store.Execute(db, "SELECT pg_advisory_lock(402185745)");
         try
@@ -120,16 +149,14 @@ internal static partial class Operations
             var pending = Path.Combine(path, $".{request.Id:D}.payload");
             try
             {
-                await File.WriteAllBytesAsync(temp, JsonSerializer.SerializeToUtf8Bytes(request, JsonSerializerOptions.Web),
-                    http.RequestAborted);
+                await File.WriteAllBytesAsync(temp, JsonSerializer.SerializeToUtf8Bytes(request, JsonSerializerOptions.Web));
                 if (payload is not null)
                 {
                     // One-time payload: the host worker deletes it when it claims the job.
                     await File.WriteAllBytesAsync(pending, JsonSerializer.SerializeToUtf8Bytes(
-                        JsonSerializer.Deserialize<JsonElement>(payload), JsonSerializerOptions.Web),
-                        http.RequestAborted);
+                        JsonSerializer.Deserialize<JsonElement>(payload), JsonSerializerOptions.Web));
                 }
-                await Store.Audit(db, Accounts.Actor(http), request.ScheduledAt is null ? "queue_" + operation : "schedule_update",
+                await Store.Audit(db, actor, request.ScheduledAt is null ? "queue_" + operation : "schedule_update",
                     request.ScheduledAt is null ? request.Id.ToString() : $"{request.Id:D}:{releaseId}");
                 File.Move(temp, target);
                 if (payload is not null)
@@ -156,8 +183,44 @@ internal static partial class Operations
         {
             await Store.Execute(db, "SELECT pg_advisory_unlock(402185745)");
         }
-        return Results.Accepted($"/api/v1/operations", new { request.Id, request.Operation, request.CreatedAt,
-            request.ReleaseId, request.ScheduledAt, status = request.ScheduledAt is null ? "queued" : "scheduled" });
+        return request;
+    }
+
+    internal static Task<OperationRequest> EnqueueOperation(Store store, string actor, string operation, string? payload)
+    {
+        if (operation is not ("mount_share" or "unmount_share"))
+            throw new InvalidOperationException("Операция не относится к внешним томам.");
+        return Enqueue(store, actor, operation, null, null, payload);
+    }
+
+    internal static async Task<bool> TryScheduleBackup(Store store, int keep, Guid? shareId)
+    {
+        try
+        {
+            var payload = JsonSerializer.Serialize(new { keep, shareId }, JsonSerializerOptions.Web);
+            _ = await Enqueue(store, "backup-scheduler", "backup", null, null, payload);
+            return true;
+        }
+        catch (RequestError error) when (error.Status is 409 or 503)
+        {
+            return false;
+        }
+    }
+
+    internal static string? OperationDirectory() => Directory();
+
+    internal static (DateTimeOffset At, string Status)? LastScheduledBackup()
+    {
+        var directory = Directory();
+        if (directory is null) return null;
+        var request = Recent(directory)
+            .Where(item => item.Operation == "backup" && item.Actor == "backup-scheduler")
+            .OrderByDescending(item => item.CreatedAt)
+            .FirstOrDefault();
+        if (request is null) return null;
+        var report = Report(directory, request.Id);
+        var at = report?.FinishedAt ?? report?.StartedAt ?? request.CreatedAt;
+        return (at, report?.Status ?? "queued");
     }
 
     private static async Task<string> ResolveInstallPackage(string? packageName)
@@ -344,12 +407,12 @@ internal static partial class Operations
             .OrderByDescending(item => item.LastWriteTimeUtc).Take(100)
             .Select(item => Read<OperationRequest>(item.FullName)).OfType<OperationRequest>().ToArray();
 
-    private static T? Read<T>(string file)
+    private static T? Read<T>(string file, int maximum = 65536)
     {
         try
         {
             var metadata = new FileInfo(file);
-            return metadata is { Exists: true, LinkTarget: null, Length: <= 4096 }
+            return metadata is { Exists: true, LinkTarget: null, Length: <= 65536 } && metadata.Length <= maximum
                 ? JsonSerializer.Deserialize<T>(File.ReadAllBytes(file), JsonSerializerOptions.Web)
                 : default;
         }
@@ -361,6 +424,8 @@ internal static partial class Operations
 
     [GeneratedRegex(@"^v[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$", RegexOptions.CultureInvariant)]
     private static partial Regex ReleasePattern();
+    [GeneratedRegex(@"^dlpsimple-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.gpg$", RegexOptions.CultureInvariant)]
+    private static partial Regex BackupNamePattern();
     [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9.-]{0,126}$", RegexOptions.CultureInvariant)]
     private static partial Regex TargetPattern();
     [GeneratedRegex(@"^(?:[\p{L}\p{N}._-]{1,59}\\)?[\p{L}\p{N}._$@-]{1,59}$", RegexOptions.CultureInvariant)]
@@ -369,12 +434,15 @@ internal static partial class Operations
     private static partial Regex SchedulePattern();
     internal sealed record OperationInput(string? Operation, string? ReleaseId, string? ScheduledAt,
         string[]? Targets = null, string? Username = null, string? Password = null, string? Group = null,
-        int? TokenMinutes = null, bool? UseSavedAccount = null);
+        int? TokenMinutes = null, bool? UseSavedAccount = null, string? BackupName = null,
+        string? MaintenanceAction = null);
     internal sealed record InstallAccountInput(string? Username, string? Password);
     internal sealed record InstallPayload(string PackageName, string[] Targets, string Username, string Password,
         string Group, string ServerOrigin, string[] Tokens);
     internal sealed record UninstallPayload(string[] Targets, string Username, string Password, string? ServerOrigin = null);
-    private sealed record OperationRequest(Guid Id, string Operation, DateTimeOffset CreatedAt, string? ReleaseId,
+    private sealed record VerifyBackupPayload(string? Name);
+    private sealed record MaintenancePayload(string Action);
+    internal sealed record OperationRequest(Guid Id, string Operation, DateTimeOffset CreatedAt, string? ReleaseId,
         DateTimeOffset? ScheduledAt, string? Actor = null);
     private sealed record OperationReport(Guid? Id, string Status, DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt,
         string? Message, string? BackupName, string? Stage, OperationLog[]? Log, string? Error);

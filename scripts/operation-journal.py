@@ -25,6 +25,10 @@ STAGES = {
     "completed": ("Операция завершена.", ""),
     "cancelled": ("Запланированное обновление отменено.", ""),
     "validation": ("Проверка формата задания.", "Linux-обработчик отклонил некорректное задание."),
+    "mounting": ("Подключение или отключение внешнего тома.", "Не удалось подключить или отключить внешний том."),
+    "database": ("Обслуживание базы данных.", "Не удалось выполнить обслуживание базы данных."),
+    "rotating": ("Ротация резервных копий.", "Не удалось выполнить ротацию резервных копий."),
+    "verifying_backup": ("Проверка резервной копии.", "Резервная копия не прошла проверку."),
 }
 ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 RELEASE = re.compile(r"v?[0-9]{1,9}(?:\.[0-9]{1,9}){2}")
@@ -91,10 +95,12 @@ def select():
             if not isinstance(data, dict) or set(data) - {"id", "operation", "createdAt", "releaseId", "scheduledAt", "actor"}:
                 raise ValueError("Unexpected job fields")
             operation = data["operation"]
-            if server_only and operation not in ("backup", "update", "rollback"):
+            if server_only and operation not in {"backup", "update", "rollback", "verify_backup", "rotate_backups",
+                    "database_maintenance", "mount_share", "unmount_share"}:
                 continue
-            if data["id"] != job_id or operation not in {"backup", "update", "rollback",
-                    "import_client_package", "install_windows", "uninstall_windows"}:
+            if data["id"] != job_id or operation not in {"backup", "update", "rollback", "verify_backup", "rotate_backups",
+                    "database_maintenance", "mount_share", "unmount_share", "import_client_package", "install_windows",
+                    "uninstall_windows"}:
                 raise ValueError("Unexpected job")
             created = timestamp(data["createdAt"])
             release = data.get("releaseId")
@@ -108,7 +114,8 @@ def select():
             elif operation == "install_windows":
                 if not isinstance(release, str) or not PACKAGE.fullmatch(release) or scheduled is not None:
                     raise ValueError("Unexpected package name")
-            elif operation == "uninstall_windows":
+            elif operation in ("uninstall_windows", "verify_backup", "rotate_backups", "database_maintenance",
+                                "mount_share", "unmount_share"):
                 if release is not None or scheduled is not None:
                     raise ValueError("Unexpected package or schedule")
             elif release is not None or scheduled is not None:
@@ -153,6 +160,14 @@ def report():
             at = dt.datetime.now(dt.timezone.utc).isoformat()
             for line in lines[-60:]:
                 log.append(dict(at=at, stage="installing", message=line))
+    if operation in ("backup", "verify_backup", "rotate_backups", "database_maintenance", "mount_share",
+                     "unmount_share") and status != "running":
+        job_log = events.with_suffix(".log")
+        if job_log.is_file():
+            lines = [line.strip()[:300] for line in job_log.read_text(errors="replace").splitlines() if line.strip()]
+            at = dt.datetime.now(dt.timezone.utc).isoformat()
+            for line in lines[-12:]:
+                log.append(dict(at=at, stage=stage, message=line))
     result = dict(id=job_id, operation=operation, status=status, startedAt=started,
                   stage=stage, log=log, message=note or STAGES[stage][0])
     if status != "running":
@@ -164,9 +179,67 @@ def report():
     print(json.dumps(result, separators=(",", ":"), ensure_ascii=False))
 
 
+def backups(archives):
+    items = []
+    try:
+        with os.scandir(archives) as entries:
+            for entry in entries:
+                if not re.fullmatch(r"dlpsimple-" + ID.pattern + r"\.gpg", entry.name):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+                if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
+                    continue
+                items.append(dict(name=entry.name, size=info.st_size,
+                                  modifiedAt=dt.datetime.fromtimestamp(info.st_mtime, dt.timezone.utc).isoformat()))
+    except OSError:
+        pass
+    items.sort(key=lambda item: item["modifiedAt"], reverse=True)
+    return {"ts": int(dt.datetime.now(dt.timezone.utc).timestamp()), "items": items[:50]}
+
+
+def payload(operation, path):
+    raw = pathlib.Path(path).read_bytes()
+    if len(raw) > 65536:
+        raise ValueError("Payload is too large")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError("Payload is not an object")
+    if operation in ("backup", "rotate_backups"):
+        keep = data.get("keep", 4)
+        share = data.get("shareId")
+        if type(keep) is not int or not 1 <= keep <= 365:
+            raise ValueError("Invalid keep")
+        if share is None:
+            share = "-"
+        elif not isinstance(share, str) or not ID.fullmatch(share):
+            raise ValueError("Invalid share id")
+        print(f"{keep}\t{share}")
+    elif operation == "verify_backup":
+        name = data.get("name") or "-"
+        if name != "-" and (not isinstance(name, str) or not re.fullmatch(r"dlpsimple-" + ID.pattern + r"\.gpg", name)):
+            raise ValueError("Invalid backup name")
+        print(name)
+    elif operation == "database_maintenance":
+        action = data.get("action")
+        if action not in ("analyze", "vacuum"):
+            raise ValueError("Invalid database action")
+        print(action)
+    elif operation == "unmount_share":
+        share = data.get("id")
+        if not isinstance(share, str) or not ID.fullmatch(share):
+            raise ValueError("Invalid share id")
+        print(share)
+    else:
+        raise ValueError("Unexpected payload operation")
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "health":
         print(json.dumps(health(sys.argv[2], sys.argv[3]), separators=(",", ":")))
+    elif sys.argv[1] == "backups":
+        print(json.dumps(backups(sys.argv[2]), separators=(",", ":"), ensure_ascii=False))
+    elif sys.argv[1] == "payload":
+        payload(sys.argv[2], sys.argv[3])
     elif sys.argv[1] == "select":
         select()
     else:

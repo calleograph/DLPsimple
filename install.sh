@@ -192,6 +192,8 @@ fi
 
 if ! "$prepare_only"; then
     load_instance "$state"
+    mkdir -p -- "$DLP_STATE_DIR/shares"
+    chmod 0755 -- "$DLP_STATE_DIR/shares"
     if [[ -f "$DLP_STATE_DIR/release.env" || -n "${DLP_INSTALL_IMAGE:-}" ]]; then
         compose up --pull never --no-build -d
     else

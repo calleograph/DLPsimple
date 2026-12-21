@@ -4,7 +4,7 @@ using Npgsql;
 
 internal static class FileStores
 {
-    private const string ProfileFields = "id,name,kind,address,credentials,revision";
+    private const string ProfileFields = "id,name,kind,address,credentials,revision,share_id";
 
     internal static void Map(RouteGroupBuilder api)
     {
@@ -25,9 +25,11 @@ internal static class FileStores
         var profiles = new List<ProfileItem>();
         await using (var command = Store.Command(db,
             $"""
-            SELECT {ProfileFields},checked_at,check_status,check_message,
-                   coalesce(originals,0),coalesce(bytes,0),coalesce(previous,0),coalesce(pending,0)
+            SELECT f.id,f.name,f.kind,f.address,f.credentials,f.revision,f.share_id,
+                   f.checked_at,f.check_status,f.check_message,
+                   coalesce(originals,0),coalesce(bytes,0),coalesce(previous,0),coalesce(pending,0),s.name
             FROM file_stores f
+            LEFT JOIN storage_shares s ON s.id=f.share_id
             LEFT JOIN (
                 SELECT storage_id,count(*) originals,sum(size) bytes
                 FROM materials WHERE storage_id IS NOT NULL GROUP BY storage_id
@@ -39,7 +41,7 @@ internal static class FileStores
             LEFT JOIN (
                 SELECT storage_id,count(*) pending FROM file_storage_cleanup GROUP BY storage_id
             ) q ON q.storage_id=f.id
-            ORDER BY name,id
+            ORDER BY f.name,f.id
             """))
         await using (var row = await command.ExecuteReaderAsync(token))
         {
@@ -47,9 +49,10 @@ internal static class FileStores
             {
                 var (profile, _) = Decode(row, secrets);
                 profiles.Add(new(profile.Id, profile.Name, profile.Kind, profile.Address, profile.Username, profile.Domain,
-                    row.IsDBNull(6) ? null : row.GetFieldValue<DateTimeOffset>(6),
-                    row.IsDBNull(7) ? null : row.GetString(7), row.IsDBNull(8) ? null : row.GetString(8),
-                    row.GetInt64(9), row.GetInt64(10), row.GetInt64(11), row.GetInt64(12)));
+                    profile.ShareId, row.IsDBNull(14) ? null : row.GetString(14),
+                    row.IsDBNull(7) ? null : row.GetFieldValue<DateTimeOffset>(7),
+                    row.IsDBNull(8) ? null : row.GetString(8), row.IsDBNull(9) ? null : row.GetString(9),
+                    row.GetInt64(10), row.GetInt64(11), row.GetInt64(12), row.GetInt64(13)));
             }
         }
         var assignments = await Store.Json(db, """
@@ -74,12 +77,24 @@ internal static class FileStores
         await Store.Execute(db, "SELECT pg_advisory_xact_lock(402185759)");
         if (await Store.Scalar<long>(db, "SELECT count(*) FROM file_stores") >= 64)
             throw new RequestError("Достигнут лимит файловых хранилищ.", 409);
+        Guid? shareId = null;
+        if (kind == "mounted")
+        {
+            if (input.ShareId is Guid sid)
+            {
+                if (!await Shares.Exists(db, sid))
+                    throw new RequestError("Выбранный внешний том не найден.", 400);
+                shareId = sid;
+            }
+        }
+        else if (input.ShareId is not null)
+            throw new RequestError("Внешний том выбирается только для типа «Смонтированный том».");
         try
         {
             await Store.Execute(db, """
-                INSERT INTO file_stores(id,name,kind,address,credentials)
-                VALUES($1,$2,$3,$4,$5)
-                """, id, name, kind, address, Seal(secrets, id, credentials));
+                INSERT INTO file_stores(id,name,kind,address,credentials,share_id)
+                VALUES($1,$2,$3,$4,$5,$6)
+                """, id, name, kind, address, Seal(secrets, id, credentials), shareId);
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
         {
@@ -98,6 +113,8 @@ internal static class FileStores
         var (current, _) = await ProfileRecord(db, secrets, id, "FOR UPDATE", token);
         if (input.Kind is not null || input.Address is not null)
             throw new RequestError("Для другого адреса или типа создайте новое хранилище и перенесите материалы.");
+        if (input.ShareId is Guid shareId && shareId != current.ShareId)
+            throw new RequestError("Для другого внешнего тома создайте новое хранилище и перенесите материалы.");
         var name = input.Name is null ? current.Name : Store.Require(input.Name, "Название хранилища", 120);
         var credentials = ValidateCredentials(current.Kind, input.Username ?? current.Username,
             string.IsNullOrEmpty(input.Password) ? current.Password : input.Password, input.Domain ?? current.Domain);
@@ -233,7 +250,7 @@ internal static class FileStores
             var credentials = JsonSerializer.Deserialize<Credentials>(
                 secrets.Unprotect(row.GetFieldValue<byte[]>(4), $"file-store:{id:D}"))!;
             return (new(id, row.GetString(1), row.GetString(2), row.GetString(3), credentials.Username,
-                credentials.Password, credentials.Domain), row.GetInt32(5));
+                credentials.Password, credentials.Domain, row.IsDBNull(6) ? null : row.GetGuid(6)), row.GetInt32(5));
         }
         catch (Exception ex) when (ex is CryptographicException or JsonException)
         {
@@ -260,12 +277,13 @@ internal static class FileStores
             Store.Require(domain, "Домен SMB", 128, 0));
     }
 
-    internal sealed record Profile(Guid Id, string Name, string Kind, string Address, string Username, string Password, string Domain);
+    internal sealed record Profile(Guid Id, string Name, string Kind, string Address, string Username, string Password, string Domain,
+        Guid? ShareId = null);
     private sealed record Credentials(string Username, string Password, string Domain);
     private sealed record ProfileItem(Guid Id, string Name, string Kind, string Address, string Username,
-        string Domain, DateTimeOffset? LastCheckedAt, string? LastCheckStatus, string? LastCheckMessage,
+        string Domain, Guid? ShareId, string? ShareName, DateTimeOffset? LastCheckedAt, string? LastCheckStatus, string? LastCheckMessage,
         long OriginalCount, long OriginalBytes, long PreviousCount, long PendingCleanup);
     private sealed record ProfileInput(string? Name, string? Kind, string? Address, string? Username,
-        string? Password, string? Domain);
+        string? Password, string? Domain, Guid? ShareId = null);
     private sealed record AssignmentInput(string? Format, Guid? StorageId);
 }

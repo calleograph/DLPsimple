@@ -1642,6 +1642,60 @@ def verify_operations_validation(call):
     expect(audit and audit[0]["target"] == ".\\Администратор" and "Synthetic" not in json.dumps(audit),
            "remote install account audit excludes password")
 
+def verify_database_and_shares(call):
+    call("GET", "/database", actor="analyst", status=403)
+    database = call("GET", "/database", actor="admin")
+    expect(database["info"]["sizeBytes"] > 0 and isinstance(database["info"]["tables"], list) and
+           database["settings"]["enabled"] is False and database["settings"]["time"] == "02:00" and
+           database["settings"]["keep"] == 4 and isinstance(database["backups"]["items"], list),
+           "database management overview")
+    for bad in (dict(time="25:00", everyDays=1, keep=4),
+                dict(time="03:00", everyDays=0, keep=4),
+                dict(time="03:00", everyDays=1, keep=0),
+                dict(time="03:00", everyDays=1, keep=4, shareId=str(uuid.uuid4()))):
+        call("PUT", "/database/settings", actor="admin", status=400, data=bad)
+    saved = call("PUT", "/database/settings", actor="admin",
+                 data=dict(enabled=False, time="03:30", everyDays=2, keep=3, shareId=None))
+    expect(saved["settings"]["time"] == "03:30" and saved["settings"]["everyDays"] == 2 and
+           saved["settings"]["keep"] == 3, "backup schedule settings")
+    call("POST", "/operations", actor="admin", status=400, data=dict(operation="verify_backup", backupName="../escape.gpg"))
+    call("POST", "/operations", actor="admin", status=400, data=dict(operation="database_maintenance", maintenanceAction="drop"))
+
+    call("GET", "/shares", actor="analyst", status=403)
+    expect(call("GET", "/shares", actor="admin") == {"items": []}, "shares start empty")
+    for bad in (dict(name="Bad kind", kind="ftp", address="/mnt/x"),
+                dict(name="Relative host", kind="host", address="mnt/x"),
+                dict(name="Bad host", kind="host", address="/mnt/../etc"),
+                dict(name="Bad smb", kind="smb", address="smb://nas.example.org/share", username="user", password=""),
+                dict(name="Bad nfs", kind="nfs", address="nas.example.org:relative")):
+        call("POST", "/shares", actor="owner", status=400, data=bad)
+    call("POST", "/shares", actor="admin", status=403, data=dict(name="Forbidden", kind="host", address="/mnt/x"))
+    host_id = call("POST", "/shares", actor="owner", status=201,
+                   data=dict(name="Synthetic host share", kind="host", address="/mnt/synthetic-share"))["id"]
+    smb_id = call("POST", "/shares", actor="owner", status=201,
+                  data=dict(name="Synthetic smb share", kind="smb", address="\\\\nas.example.org\\share\\sub",
+                            username="svc-demo", password="Synthetic share password", domain="CORP", smbVersion="3.0"))["id"]
+    shares = call("GET", "/shares", actor="owner")["items"]
+    by_id = {item["id"]: item for item in shares}
+    expect(by_id[host_id]["address"] == "/mnt/synthetic-share" and by_id[host_id]["state"] == "detached" and
+           by_id[smb_id]["address"] == "//nas.example.org/share/sub" and by_id[smb_id]["domain"] == "CORP" and
+           "Synthetic share password" not in json.dumps(shares), "share profiles are validated and private")
+    call("PATCH", f"/shares/{host_id}", actor="owner", status=400, data=dict(kind="smb"))
+    call("PATCH", f"/shares/{host_id}", actor="owner", status=204, data=dict(name="Synthetic host share renamed"))
+    configured = call("PUT", "/database/settings", actor="admin",
+                      data=dict(enabled=False, time="03:30", everyDays=2, keep=3, shareId=smb_id))
+    expect(configured["settings"]["shareId"] == smb_id and configured["settings"]["shareName"] == "Synthetic smb share",
+           "backup copy destination share")
+    call("PUT", "/database/settings", actor="admin",
+         data=dict(enabled=False, time="03:30", everyDays=2, keep=3, shareId=None))
+    call("DELETE", f"/shares/{smb_id}", actor="owner", status=204)
+    call("POST", f"/shares/{host_id}/mount", actor="owner", status=202)
+    operations = call("GET", "/operations", actor="admin")
+    expect(any(item["operation"] == "mount_share" and item["status"] == "queued" for item in operations["items"]),
+           "mount share action is queued for the host worker")
+    call("POST", f"/shares/{host_id}/detach", actor="owner", status=409)
+    call("DELETE", f"/shares/{host_id}", actor="owner", status=204)
+
 def verify_screenshot_settings(call):
     settings = call("GET", "/settings", actor="admin")
     expect(settings.get("screenshotRetentionDays") == 14 and settings.get("aiRetentionDays") == 30 and
@@ -2466,7 +2520,7 @@ def verify_catalog(call):
     call("GET", "/catalog", status=401)
     data = call("GET", "/catalog", actor="analyst")
     categories = {row["key"] for row in data["categories"]}
-    expect(data["schema"] == 51 and data["version"] and {"conference", "watermark", "usb", "clipboard"} <= categories and
+    expect(data["schema"] == 52 and data["version"] and {"conference", "watermark", "usb", "clipboard"} <= categories and
            {"conference-started", "conference-ended", "usb-mass-copy", "udp-endpoint-observed"} <= set(data["actions"]) and
            data["notificationKinds"] == ["incident", "device", "integration", "system"] and
            data["roles"] == ["owner", "admin", "analyst"] and
@@ -2474,7 +2528,7 @@ def verify_catalog(call):
            data["catalogs"]["usbDeviceClasses"] == ["flash", "external-disk", "cd-dvd", "mtp", "unknown"] and
            data["workCalendar"]["mode"] == "timezone", f"catalog dictionaries: {data}")
     owner = call("GET", "/catalog", actor="owner")
-    expect(owner["schema"] == 51 and any(row["label"] == "ВКС-контроль" for row in owner["categories"]),
+    expect(owner["schema"] == 52 and any(row["label"] == "ВКС-контроль" for row in owner["categories"]),
            "catalog available to owner with Russian category labels")
     html = call("GET", "/readonly/", binary=True).decode()
     expect('src="/readonly.js"' in html and 'href="/readonly.css"' in html and "<script>" not in html and
@@ -2524,6 +2578,7 @@ def smoke(config):
         verify_origin_check(call)
         verify_screenshot_settings(call)
         verify_operations_validation(call)
+        verify_database_and_shares(call)
         builtin_rules = call("GET", "/rules", actor="owner")
         expect(sum(1 for rule in builtin_rules if rule.get("builtin")) >= 6 and
                any(rule["id"] == "10000000-0000-4000-8000-000000000004" for rule in builtin_rules),

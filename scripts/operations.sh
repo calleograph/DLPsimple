@@ -6,7 +6,7 @@ umask 077
 source "$(dirname -- "${BASH_SOURCE[0]}")/deployment-common.sh"
 
 [[ $# == 3 || $# == 4 ]] ||
-    fail "Использование: $0 КАТАЛОГ_ЭКЗЕМПЛЯРА КАТАЛОГ_АРХИВОВ ФАЙЛ_ПАРОЛЬНОЙ_ФРАЗЫ [ПУБЛИЧНЫЙ_КЛЮЧ_РЕЛИЗОВ]"
+    fail "Использование: $0 КАТАЛОГ_ЭКЗЕМПЛЯРА КАТАЛОГ_АРХИВОВ ФАЙЛ_ПАРОЛЬНОЙ ФРАЗЫ [ПУБЛИЧНЫЙ_КЛЮЧ_РЕЛИЗОВ]"
 load_instance "$1"
 archive_dir=$(realpath -e -- "$2")
 [[ -d "$archive_dir" && -O "$archive_dir" && $(stat -c '%a' -- "$archive_dir") == 700 ]] ||
@@ -15,12 +15,23 @@ load_passphrase "$3"
 verification_key=${4:-}
 command -v python3 >/dev/null || fail "Установите Python 3."
 
+payload_dir=''
+cleanup_payload() {
+    [[ -z "$payload_dir" ]] || rm -rf -- "$payload_dir"
+}
+trap cleanup_payload EXIT
+
 ipc() {
     compose run --rm --no-deps -T operations "$@"
 }
 
+if [[ -x "$repo_root/scripts/shares.sh" && -s "$DLP_STATE_DIR/shares-meta/state.tsv" ]]; then
+    "$repo_root/scripts/shares.sh" reconcile "$DLP_STATE_DIR" quiet >/dev/null 2>&1 || true
+fi
+
 # Keep the heartbeat even when a host counter or archive directory is unavailable.
 snapshot=$(timeout 3 python3 "$repo_root/scripts/operation-journal.py" health "$DLP_STATE_DIR" "$archive_dir") || snapshot=''
+backups=$(timeout 3 python3 "$repo_root/scripts/operation-journal.py" backups "$archive_dir") || backups='{"ts":0,"items":[]}'
 # Pass only pending bounded files to the host parser.
 # shellcheck disable=SC2016
 job=$(ipc '
@@ -29,6 +40,10 @@ job=$(ipc '
     printf "%s" "$1" >"$marker"
     chmod 0644 "$marker"
     mv -fT -- "$marker" /reports/worker.tick
+    marker=$(mktemp /reports/.backups.XXXXXX)
+    printf "%s" "$2" >"$marker"
+    chmod 0644 "$marker"
+    mv -fT -- "$marker" /reports/backups.json
     for path in /requests/*.json; do
         [ -f "$path" ] && [ ! -L "$path" ] || continue
         name=${path##*/}
@@ -49,7 +64,7 @@ job=$(ipc '
         fi
         printf "\n"
     done
-' sh "$snapshot" | python3 "$repo_root/scripts/operation-journal.py" select)
+' sh "$snapshot" "$backups" | python3 "$repo_root/scripts/operation-journal.py" select)
 [[ -n "$job" ]] || exit 0
 read -r id job_status operation release_id scheduled started <<<"$job"
 [[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || fail "Некорректное имя задания."
@@ -88,6 +103,31 @@ record_stage() {
     printf '%s\t%s\n' "$(date -u +%FT%TZ)" "$1" >>"$events"
 }
 
+failure_note() {
+    tail -n 3 "$logs/$id.log" 2>/dev/null | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g; s/^ //; s/ $//' | cut -c1-400
+}
+
+read_payload() {
+    payload_dir=$(mktemp -d -- "$DLP_STATE_DIR/.operation.XXXXXX")
+    if ! compose run --rm --no-deps -T operations "cat /requests/$id.payload" >"$payload_dir/payload.json" 2>/dev/null; then
+        rm -rf -- "$payload_dir"
+        payload_dir=''
+        return 1
+    fi
+    compose exec -T web rm -f -- "/var/lib/dlpsimple/operations/requests/$id.payload" >/dev/null 2>&1 ||
+        compose run --rm --no-deps -T --entrypoint rm web -f "/var/lib/dlpsimple/operations/requests/$id.payload" >/dev/null 2>&1 || true
+    if [[ ! -s "$payload_dir/payload.json" ]]; then
+        rm -rf -- "$payload_dir"
+        payload_dir=''
+        return 1
+    fi
+    return 0
+}
+
+payload_value() {
+    python3 "$repo_root/scripts/operation-journal.py" payload "$operation" "$payload_dir/payload.json"
+}
+
 if [[ "$job_status" == invalid ]]; then
     record_stage validation
     report failed
@@ -117,9 +157,159 @@ if [[ "$job_status" == interrupted ]]; then
 fi
 
 : >"$logs/$id.log"
+
+if [[ "$operation" == mount_share || "$operation" == unmount_share || "$operation" == verify_backup ||
+    "$operation" == rotate_backups || "$operation" == database_maintenance ]]; then
+    if ! read_payload; then
+        record_stage validation
+        report failed 'Не удалось прочитать параметры задания.'
+        exit 1
+    fi
+    action_ok=1
+    action_note=''
+    case "$operation" in
+        mount_share)
+            record_stage mounting
+            report running
+            if ! "$repo_root/scripts/shares.sh" attach "$DLP_STATE_DIR" "$payload_dir/payload.json" >>"$logs/$id.log" 2>&1; then
+                action_ok=0
+            fi
+            ;;
+        unmount_share)
+            share_id=$(payload_value) || { record_stage validation; report failed 'Некорректный идентификатор внешнего тома.'; exit 1; }
+            record_stage mounting
+            report running
+            if ! "$repo_root/scripts/shares.sh" detach "$DLP_STATE_DIR" "$share_id" >>"$logs/$id.log" 2>&1; then
+                action_ok=0
+            fi
+            ;;
+        rotate_backups)
+            parsed=$(payload_value) || { record_stage validation; report failed 'Некорректные параметры ротации.'; exit 1; }
+            IFS=$'\t' read -r keep share_id <<<"$parsed"
+            record_stage rotating
+            report running
+            if ! "$repo_root/scripts/rotate-backups.sh" "$archive_dir" "$keep" >>"$logs/$id.log" 2>&1; then
+                action_ok=0
+            fi
+            if [[ "$share_id" != "-" ]]; then
+                share_root="$DLP_STATE_DIR/shares/$share_id"
+                if findmnt -nrUo TARGET --mountpoint "$share_root" >/dev/null 2>&1; then
+                    copy_dir="$share_root/dlpsimple-backups"
+                    if [[ -d "$copy_dir" ]]; then
+                        "$repo_root/scripts/rotate-backups.sh" "$copy_dir" "$keep" >>"$logs/$id.log" 2>&1 || action_ok=0
+                    else
+                        printf '%s\n' 'Каталог копий на внешнем томе ещё не создан.' >>"$logs/$id.log"
+                    fi
+                else
+                    printf '%s\n' 'Внешний том для копий не подключён.' >>"$logs/$id.log"
+                    action_ok=0
+                fi
+            fi
+            ;;
+        verify_backup)
+            name=$(payload_value) || { record_stage validation; report failed 'Некорректное имя резервной копии.'; exit 1; }
+            record_stage verifying_backup
+            report running
+            verify_stage=$(mktemp -d -- "$DLP_STATE_DIR/.verify.XXXXXX")
+            archive_path=''
+            if [[ "$name" == "-" ]]; then
+                archive_path=$(find "$archive_dir" -maxdepth 1 -type f -name 'dlpsimple-*.gpg' -printf '%T@ %p\n' 2>/dev/null |
+                    sort -rn | head -n 1 | cut -d' ' -f2- || true)
+            else
+                archive_path="$archive_dir/$name"
+            fi
+            if [[ -z "$archive_path" || ! -f "$archive_path" || -L "$archive_path" ]]; then
+                printf '%s\n' 'Резервная копия не найдена.' >>"$logs/$id.log"
+                action_ok=0
+            elif ! backup_gpg --decrypt -- "$archive_path" 2>>"$logs/$id.log" |
+                tar -xf - -C "$verify_stage" --no-same-owner --no-same-permissions format database.dump app-data.tar data_key SHA256SUMS 2>>"$logs/$id.log"; then
+                printf '%s\n' 'Не удалось расшифровать или распаковать архив.' >>"$logs/$id.log"
+                action_ok=0
+            fi
+            meta_version=''
+            if [[ "$action_ok" == 1 ]]; then
+                for member in format database.dump app-data.tar data_key SHA256SUMS; do
+                    if [[ ! -f "$verify_stage/$member" || -L "$verify_stage/$member" ]]; then
+                        printf 'В архиве отсутствует файл %s.\n' "$member" >>"$logs/$id.log"
+                        action_ok=0
+                    fi
+                done
+            fi
+            if [[ "$action_ok" == 1 ]] &&
+                ! (cd -- "$verify_stage" && sha256sum format database.dump app-data.tar data_key | cmp -s - SHA256SUMS); then
+                printf '%s\n' 'Контрольные суммы архива не совпали.' >>"$logs/$id.log"
+                action_ok=0
+            fi
+            if [[ "$action_ok" == 1 ]]; then
+                mapfile -t meta <"$verify_stage/format"
+                if [[ ${#meta[@]} != 2 || "${meta[0]}" != "dlpsimple-backup-v1" || ! "${meta[1]}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                    printf '%s\n' 'Неизвестный формат резервной копии.' >>"$logs/$id.log"
+                    action_ok=0
+                else
+                    meta_version=${meta[1]}
+                fi
+            fi
+            if [[ "$action_ok" == 1 && $(base64 -d "$verify_stage/data_key" | wc -c) != 32 ]]; then
+                printf '%s\n' 'Неверная длина ключа данных в архиве.' >>"$logs/$id.log"
+                action_ok=0
+            fi
+            if [[ "$action_ok" == 1 ]] &&
+                ! compose run --rm --no-deps -T --entrypoint pg_restore db --list <"$verify_stage/database.dump" >/dev/null 2>>"$logs/$id.log"; then
+                printf '%s\n' 'Дамп базы данных не читается pg_restore.' >>"$logs/$id.log"
+                action_ok=0
+            fi
+            if [[ "$action_ok" == 1 ]]; then
+                printf 'Копия цела: архив расшифрован, контрольные суммы и оглавление дампа проверены (версия %s).\n' \
+                    "$meta_version" >>"$logs/$id.log"
+            fi
+            rm -rf -- "$verify_stage"
+            ;;
+        database_maintenance)
+            action=$(payload_value) || { record_stage validation; report failed 'Некорректное действие обслуживания базы данных.'; exit 1; }
+            record_stage database
+            report running
+            case "$action" in
+                analyze) sql='ANALYZE' ;;
+                vacuum) sql='VACUUM (ANALYZE)' ;;
+                *) record_stage validation; report failed 'Некорректное действие обслуживания базы данных.'; exit 1 ;;
+            esac
+            if ! postgres_command psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -U dlpsimple -d dlpsimple -c "$sql" >>"$logs/$id.log" 2>&1; then
+                action_ok=0
+            fi
+            ;;
+    esac
+    if [[ "$action_ok" == 1 ]]; then
+        record_stage completed
+        report succeeded
+    else
+        action_note=$(failure_note)
+        report failed "$action_note"
+        exit 1
+    fi
+    exit 0
+fi
+
 if [[ "$operation" == backup ]]; then
+    if ! read_payload; then
+        payload_dir=$(mktemp -d -- "$DLP_STATE_DIR/.operation.XXXXXX")
+        printf '%s\n' '{"keep":4,"shareId":null}' >"$payload_dir/payload.json"
+    fi
+    parsed=$(payload_value) || { record_stage validation; report failed 'Некорректные параметры резервной копии.'; exit 1; }
+    IFS=$'\t' read -r keep share_id <<<"$parsed"
+    copy_dir=''
+    copy_missing=''
+    if [[ "$share_id" != "-" ]]; then
+        share_root="$DLP_STATE_DIR/shares/$share_id"
+        if findmnt -nrUo TARGET --mountpoint "$share_root" >/dev/null 2>&1; then
+            copy_dir="$share_root/dlpsimple-backups"
+        else
+            copy_missing=1
+        fi
+    fi
     record_stage backup
-    action=("$repo_root/scripts/backup.sh" "$DLP_STATE_DIR" "$archive" "$passphrase")
+    action=(env "DLP_KEEP_BACKUPS=$keep")
+    [[ -z "$copy_dir" ]] || action+=("DLP_BACKUP_COPY_DIR=$copy_dir")
+    action+=("$repo_root/scripts/backup.sh" "$DLP_STATE_DIR" "$archive" "$passphrase")
 elif [[ "$operation" == import_client_package ]]; then
     record_stage verifying
     action=("$repo_root/scripts/download-client-release.sh" "$DLP_STATE_DIR" "$release_id" "$verification_key")
@@ -157,23 +347,30 @@ if [[ "$scheduled" == yes ]]; then
     [[ "$claim" == ready ]] || fail "Неизвестный ответ канала обслуживания."
 fi
 
-if DLP_RECORD_OPERATION_STAGES=1 "${action[@]}" 2>&1 | while IFS= read -r line || [[ -n "$line" ]]; do
+action_ok=1
+if ! DLP_RECORD_OPERATION_STAGES=1 "${action[@]}" 2>&1 | while IFS= read -r line || [[ -n "$line" ]]; do
     case "$line" in
-        DLP_STAGE:backup|DLP_STAGE:restoring|DLP_STAGE:starting|DLP_STAGE:publishing|DLP_STAGE:rollback|DLP_STAGE:importing|DLP_STAGE:installing)
+        DLP_STAGE:backup|DLP_STAGE:restoring|DLP_STAGE:starting|DLP_STAGE:publishing|DLP_STAGE:rollback|DLP_STAGE:importing|DLP_STAGE:installing|DLP_STAGE:mounting|DLP_STAGE:database|DLP_STAGE:rotating|DLP_STAGE:verifying_backup)
             record_stage "${line#DLP_STAGE:}"
             report running || printf '%s\n' 'Не удалось сохранить промежуточный статус.' >&2 ;;
         *) printf '%s\n' "$line" >>"$logs/$id.log" ;;
     esac
 done; then
-    if [[ -f "$archive" ]]; then
-        backup_name=${archive##*/}
-    fi
+    action_ok=0
+fi
+if [[ -f "$archive" ]]; then
+    backup_name=${archive##*/}
+fi
+action_note=''
+if [[ "$operation" == backup && -n "$copy_missing" && "$action_ok" == 1 ]]; then
+    action_ok=0
+    action_note='Внешний том для копии не подключён; локальная копия сохранена.'
+fi
+if [[ "$action_ok" == 1 ]]; then
     record_stage completed
     report succeeded
 else
-    if [[ -f "$archive" ]]; then
-        backup_name=${archive##*/}
-    fi
-    report failed
+    [[ -n "$action_note" ]] || action_note=$(failure_note)
+    report failed "$action_note"
     exit 1
 fi
