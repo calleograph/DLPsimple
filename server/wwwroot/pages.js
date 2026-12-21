@@ -1,6 +1,6 @@
 import { api, apiPath, button, confirmAction, copy, date, disclosure, errorMessage, field, form, h, icon, inputTime,
   id, link, list, listDetails, metadata, mfaKey, mono, panel, pill, reportControl, roleNames, safeDownload, severityNames,
-  table, title, val, accountDisplay, applicationLabel, openScreenshotDialog, openRecordingDialog, personLabel } from './ui.js';
+  table, title, val, accountDisplay, applicationLabel, eventThumb, openScreenshotDialog, openRecordingDialog, personLabel } from './ui.js';
 import { calendarView, dayBounds, monthStart, timelineView } from './chronology.js';
 import { subjectSearch, timelineHref } from './subject-search.js';
 import { openAddToCaseDialog } from './case-link.js';
@@ -157,38 +157,81 @@ function openEventDetail(event, options) {
 
 const eventDescription = (event, options) => disclosure('Сведения о событии', eventDetail(event, options));
 
-export function eventsTable(items, options) {
-  const view = table('События', ['Время', 'Действие', 'Компьютер и доставка', 'Пользователь', 'Источник', 'Контекст'], items.map((item) => {
-    const shown = eventPerson(item);
-    return [
-      h('time', { datetime: item.occurredAt, class: 'tabular' }, date(item.occurredAt)),
-      h('div', { class: 'cell-stack' }, h('strong', {}, val(item.actionLabel || item.action)),
-        h('small', {}, [categoryName(item.category), item.resultLabel || item.result].filter(Boolean).join(' · '))),
-      h('div', { class: 'cell-stack' }, val(item.eventHostname),
-        item.deliveryHostname && item.deliveryHostname !== item.eventHostname && h('small', {}, item.deliveryHostname)),
-      item.configuredAccount && item.configuredAccount !== accountDisplay(item)
-        ? h('div', { class: 'cell-stack' }, shown, h('small', {}, `Назначено: ${item.configuredAccount}`)) : shown,
-      eventOrigins[item.origin] || val(item.source),
-      button('Подробнее', { tone: 'quiet', onclick: () => openEventDetail(item, options) }),
-    ];
-  }), 'События ещё не поступили или отсутствуют в выбранном диапазоне.', { stacked: true });
-  view.querySelectorAll('tbody tr').forEach((row, index) => {
-    const item = items[index];
-    if (!item) return;
-    row.classList.add('event-row-clickable');
-    row.tabIndex = 0;
-    row.addEventListener('click', event => {
-      if (event.target.closest('button,a,details,summary,input,select,textarea')) return;
-      openEventDetail(item, options);
+export function eventsTable(items, options = {}) {
+  const columns = [
+    { key: 'time', label: 'Время', sort: 'time' },
+    { key: 'action', label: 'Действие', sort: 'action' },
+    { key: 'host', label: 'Компьютер', sort: 'host' },
+    { key: 'user', label: 'Пользователь', sort: 'user' },
+    { key: 'source', label: 'Источник', sort: 'source' },
+    ...(options.canReadScreenshots ? [{ key: 'image', label: 'Снимок', sort: 'image' }] : []),
+    { key: 'details', label: 'Контекст' },
+  ];
+  let sort = { key: 'time', desc: true };
+  const root = h('div', { class: 'table-scroll table-responsive events-table-wrap' });
+  const value = (item, key) => ({
+    time: Date.parse(item.occurredAt) || 0,
+    action: item.actionLabel || item.action || '',
+    host: item.eventHostname || item.deliveryHostname || '',
+    user: eventPerson(item),
+    source: eventOrigins[item.origin] || item.source || '',
+    image: item.context?.screenshotId ? 1 : 0,
+  }[key] ?? '');
+  const cell = (label, content) => h('td', { role: 'cell' },
+    [h('span', { class: 'table-cell-label', 'aria-hidden': 'true' }, label), h('div', { class: 'table-cell-value' }, content)]);
+  function draw() {
+    const sorted = [...items].sort((a, b) => {
+      const left = value(a, sort.key), right = value(b, sort.key);
+      const order = typeof left === 'number' && typeof right === 'number'
+        ? left - right : String(left).localeCompare(String(right), 'ru', { numeric: true });
+      return sort.desc ? -order : order;
     });
-    row.addEventListener('keydown', event => {
-      if ((event.key === 'Enter' || event.key === ' ') && event.target === row) {
-        event.preventDefault();
+    const heads = columns.map(column => h('th', { scope: 'col', role: 'columnheader',
+      'aria-sort': column.sort && sort.key === column.sort ? (sort.desc ? 'descending' : 'ascending') : null },
+    column.sort ? h('button', { type: 'button', class: 'column-sort', 'data-sort': column.sort, onclick: () => {
+      sort = { key: column.sort, desc: sort.key === column.sort ? !sort.desc : column.sort === 'time' || column.sort === 'image' };
+      draw();
+      root.querySelector(`th button[data-sort="${column.sort}"]`)?.focus();
+    } }, column.label) : column.label));
+    const rows = sorted.map(item => {
+      const shown = eventPerson(item);
+      const thumb = options.canReadScreenshots
+        ? eventThumb(item, { canReadScreenshots: true, userName: shown, compact: true }) || h('span', { class: 'muted-dash' }, '—')
+        : null;
+      const cells = [
+        h('time', { datetime: item.occurredAt, class: 'tabular' }, date(item.occurredAt)),
+        h('div', { class: 'cell-stack' }, h('strong', {}, val(item.actionLabel || item.action)),
+          h('small', {}, [categoryName(item.category), item.resultLabel || item.result].filter(Boolean).join(' · '))),
+        h('div', { class: 'cell-stack' }, val(item.eventHostname),
+          item.deliveryHostname && item.deliveryHostname !== item.eventHostname && h('small', {}, item.deliveryHostname)),
+        item.configuredAccount && item.configuredAccount !== accountDisplay(item)
+          ? h('div', { class: 'cell-stack' }, shown, h('small', {}, `Назначено: ${item.configuredAccount}`)) : shown,
+        eventOrigins[item.origin] || val(item.source),
+        ...(options.canReadScreenshots ? [thumb] : []),
+        button('Подробнее', { tone: 'quiet', onclick: () => openEventDetail(item, options) }),
+      ];
+      const row = h('tr', { class: 'event-row-clickable', tabindex: '0' },
+        cells.map((content, index) => cell(columns[index].label, content)));
+      row.addEventListener('click', event => {
+        if (event.target.closest('button,a,details,summary,input,select,textarea')) return;
         openEventDetail(item, options);
-      }
+      });
+      row.addEventListener('keydown', event => {
+        if ((event.key === 'Enter' || event.key === ' ') && event.target === row) {
+          event.preventDefault();
+          openEventDetail(item, options);
+        }
+      });
+      return row;
     });
-  });
-  return view;
+    root.replaceChildren(h('table', { class: 'events-table', role: 'table' },
+      h('caption', { class: 'sr-only' }, 'События'),
+      h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' }, heads)),
+      h('tbody', { role: 'rowgroup' }, rows.length ? rows : h('tr', {}, h('td', { colspan: columns.length },
+        'События ещё не поступили или отсутствуют в выбранном диапазоне.')))));
+  }
+  draw();
+  return root;
 }
 
 function setupChecklist(setup) {
@@ -317,10 +360,15 @@ export async function events(main, { key, session }) {
   let state;
   let selected;
   let mode = 'table';
+  let calendarCollapsed = false;
+  try {
+    const saved = localStorage.getItem('dlp-chronology-calendar-collapsed');
+    calendarCollapsed = saved === null ? matchMedia('(max-width: 760px)').matches : saved === '1';
+  } catch { /* storage unavailable */ }
   let generation = 0;
   const modes = h('fieldset', { class: 'chronology-modes', onchange: (event) => { mode = event.target.value; render(); } },
     h('legend', { class: 'sr-only' }, 'Представление хронологии'),
-    Object.entries({ table: 'Таблица', timeline: 'Временная шкала', calendar: 'Календарь' }).map(([value, name]) =>
+    Object.entries({ table: 'Таблица', timeline: 'Карточки', calendar: 'Календарь' }).map(([value, name]) =>
       h('label', {}, h('input', { type: 'radio', name: 'chronology-view', value, checked: value === mode }), h('span', {}, name))));
   const localValue = (name) => {
     const value = params.get(name);
@@ -403,9 +451,13 @@ export async function events(main, { key, session }) {
   const extra = [coverage?.section, related?.section, workstation].filter(Boolean);
   const tools = h('div', { class: 'chronology-tools' }, filtersPanel,
     extra.length > 0 && disclosure('Сведения об объекте', extra));
+  const stickyControls = h('div', { class: 'chronology-sticky' }, quickBar, tools);
+  const syncSticky = () => stickyControls.classList.toggle('has-open-panel',
+    [...stickyControls.querySelectorAll('details')].some(item => item.open));
+  stickyControls.querySelectorAll('details').forEach(item => item.addEventListener('toggle', syncSticky));
   const eventsPanel = panel('События', [progress, rendered], count);
   eventsPanel.querySelector('.panel-header').insertBefore(modes, count);
-  main.replaceChildren(...[head, scope, userActivity?.section, subjectPanel, quickBar, tools, eventsPanel, activityPanel].filter(Boolean));
+  main.replaceChildren(...[head, scope, userActivity?.section, subjectPanel, stickyControls, eventsPanel, activityPanel].filter(Boolean));
 
   function updateFilters(values, start, end) {
     const labels = ['origin', 'category', 'material'].map(name => {
@@ -484,7 +536,7 @@ export async function events(main, { key, session }) {
     const options = { caseId, forSubject, canReadScreenshots: session?.role === 'owner' };
     const display = !current ? null : current.error ? errorMessage(current.error)
       : current.loading ? h('p', { class: 'loading', role: 'status' }, 'Загрузка событий…')
-      : mode === 'timeline' ? timelineView(items, categoryName, item => eventDescription(item, options)) : eventsTable(items, options);
+      : mode === 'timeline' ? timelineView(items, categoryName, item => eventDescription(item, options), options) : eventsTable(items, options);
     const pager = current?.pages && (current.pages.length > 1 || items.length === limit) && h('div', { class: 'fleet-pages events-pager' },
       button('К более новым', { symbol: 'back', disabled: current.pages.length < 2 || current.paging, onclick: () => {
         current.pages.pop(); current.atEnd = false; render(); rendered.querySelector('.events-pager button:not(:disabled)')?.focus();
@@ -495,7 +547,13 @@ export async function events(main, { key, session }) {
     if (mode === 'calendar') {
       const sample = state.pages[0];
       const calendar = calendarView({ month: state.month, range: state.range, events: sample, limited: sample.length === limit,
-        activeDay: selected?.day, chooseDay, changeMonth: month => {
+        activeDay: selected?.day, chooseDay, collapsible: true, collapsed: calendarCollapsed,
+        onToggle: () => {
+          calendarCollapsed = !calendarCollapsed;
+          try { localStorage.setItem('dlp-chronology-calendar-collapsed', calendarCollapsed ? '1' : '0'); } catch { /* storage unavailable */ }
+          render();
+        },
+        changeMonth: month => {
           state.month = month;
           render();
           rendered.querySelector('.calendar-month').focus();

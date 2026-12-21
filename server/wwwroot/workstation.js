@@ -805,6 +805,9 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
   let dayRequest = 0;
   let monthRequest = 0;
   let monthLoading = false;
+  let calendarPref = null;
+  try { calendarPref = localStorage.getItem('dlp-ws-calendar-collapsed'); } catch { /* storage unavailable */ }
+  let calendarCollapsed = calendarPref === null ? matchMedia('(max-width: 760px)').matches : calendarPref === '1';
 
   const calendarMount = h('div', { class: 'ws-calendar' });
   const dayTitle = h('h2', { id: 'ws-day-title' }, '');
@@ -875,7 +878,8 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
           'aria-label': `${capitalize(dayFormat.format(dateValue))}. Событий: ${total}${details ? '. ' + details : ''}`,
           title: `${capitalize(dayFormat.format(dateValue))}${total ? ` · ${total} событий` : ''}`,
           onclick: () => chooseDay(key) },
-          h('strong', {}, String(dayNumber)), total > 0 ? h('small', {}, number(total)) : null)));
+          h('strong', {}, String(dayNumber)),
+          total > 0 ? h('small', {}, total > 9999 ? `${Math.round(total / 1000)}т` : String(total)) : null)));
       }
       rows.push(h('tr', {}, cells));
     }
@@ -1395,26 +1399,50 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
   }
 
   const status = deviceState(device);
+  const moreActions = h('details', { class: 'action-menu ws-action-menu' },
+    h('summary', { class: 'button quiet ws-more-button', 'aria-label': 'Другие действия', title: 'Другие действия' }, icon('more', 18)),
+    h('div', { class: 'action-menu-panel', role: 'menu' },
+      canManage && button('Группа', { symbol: 'settings', tone: 'quiet', onclick: () => { moreActions.open = false; groupDialog(); } }),
+      h('a', { class: 'button quiet', href: timelineHref({ subjectDeviceId: device.id }), role: 'menuitem',
+        onclick: () => { moreActions.open = false; } }, icon('history', 16), 'Хронология'),
+      canManage && button('Снимки и очистка', { tone: 'quiet', symbol: 'image', onclick: () => { moreActions.open = false; void openScreenshotsDialog({ device, canViewScreenshots }); } }),
+      canManage && button('Видео и звук', { tone: 'quiet', symbol: 'monitor', onclick: () => { moreActions.open = false; void openRecordingsDialog({ device, canPlay: canInvestigate }); } }),
+      canManage && button('Удалить компьютер', { tone: 'danger-text', symbol: 'trash', onclick: async () => {
+        moreActions.open = false;
+        if (await deleteDevice(device, feedback)) location.hash = '#devices';
+      } })));
+  const closeMore = event => {
+    if (!moreActions.open) return;
+    if (event.type === 'keydown') {
+      if (event.key !== 'Escape') return;
+      moreActions.open = false;
+      moreActions.querySelector('summary')?.focus();
+      return;
+    }
+    if (!moreActions.contains(event.target)) moreActions.open = false;
+  };
+  moreActions.addEventListener('toggle', () => {
+    document.removeEventListener('pointerdown', closeMore, true);
+    document.removeEventListener('keydown', closeMore, true);
+    if (moreActions.open) {
+      document.addEventListener('pointerdown', closeMore, true);
+      document.addEventListener('keydown', closeMore, true);
+    }
+  });
   const actionButtons = h('div', { class: 'actions ws-actions' },
     button('Сведения о компьютере', { tone: 'primary', symbol: 'monitor', onclick: () => openInfoDialog() }),
     button('Обновить клиент', { symbol: 'releases', onclick: () => void openUpdateDialog({ device, refresh }) }),
-    button('Группа', { symbol: 'settings', tone: 'quiet', onclick: () => groupDialog() }),
-    link('Хронология', timelineHref({ subjectDeviceId: device.id }), { tone: 'quiet', symbol: 'history' }),
-    canManage && button('Снимки и очистка', { tone: 'quiet', symbol: 'image', onclick: () => void openScreenshotsDialog({ device, canViewScreenshots }) }),
-    canManage && button('Видео и звук', { tone: 'quiet', symbol: 'monitor', onclick: () => void openRecordingsDialog({ device, canPlay: canInvestigate }) }),
-    canManage && button('Удалить компьютер', { tone: 'danger-text', onclick: async () => {
-      if (await deleteDevice(device, feedback)) location.hash = '#devices';
-    } }),
+    moreActions,
     button('', { symbol: 'refresh', tone: 'quiet', title: 'Обновить сведения', 'aria-label': 'Обновить сведения',
       onclick: () => refresh ? refresh() : location.reload() }));
   const summaryCells = [
     ['Клиент', mono(device.version), 'Версия агента'],
     ['Последний сигнал', device.lastSeen ? date(device.lastSeen) : '—', status[0]],
-    ['Политика', `v${device.policyVersion ?? 0}`, device.group ? 'Группа: ' + device.group : 'Общая политика'],
+    ['Политика', `v${device.policyVersion ?? 0}`, device.group ? `Группа: ${device.group}` : 'Общая политика'],
     ['Очередь', number(device.queueDepth || 0), 'Событий к отправке'],
-    ['Снимки экрана', number(device.screenshotCount || 0), `${bytesText(device.screenshotBytes)}${device.caseScreenshotCount ? ` · в делах: ${number(device.caseScreenshotCount)}` : ''}`],
-    ['Видео, камера и звук', number(device.recordingCount || 0), `${bytesText(device.recordingBytes)}${device.caseRecordingCount ? ` · в делах: ${number(device.caseRecordingCount)}` : ''}`],
-    ['Зарегистрирован', date(device.registeredAt), device.revoked ? 'Регистрация отозвана' : 'Действующая регистрация'],
+    ['Снимки', number(device.screenshotCount || 0), `${bytesText(device.screenshotBytes)}${device.caseScreenshotCount ? ` · в делах: ${number(device.caseScreenshotCount)}` : ''}`],
+    ['Записи', number(device.recordingCount || 0), `${bytesText(device.recordingBytes)}${device.caseRecordingCount ? ` · в делах: ${number(device.caseRecordingCount)}` : ''}`],
+    ['Регистрация', device.registeredAt ? date(device.registeredAt) : '—', device.revoked ? 'Регистрация отозвана' : 'Действующая'],
   ];
   const hero = h('section', { class: 'ws-hero', 'aria-labelledby': 'ws-hostname' },
     h('div', { class: 'ws-hero-main' },
@@ -1431,13 +1459,21 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
   const metrics = h('dl', { class: 'ws-summary-grid' }, summaryCells.map(([label, value, hint]) =>
     h('div', { class: 'ws-summary-item' }, h('dt', {}, label), h('dd', {}, value), h('small', {}, hint))));
 
-  const telemetry = h('section', { class: 'panel ws-telemetry', 'aria-labelledby': 'ws-telemetry-title' },
+  const calendarPanel = h('aside', { class: 'ws-side', id: 'ws-calendar-panel' }, calendarMount);
+  const calendarToggleLabel = h('span', {}, calendarCollapsed ? 'Показать календарь' : 'Скрыть календарь');
+  const calendarToggle = h('button', { type: 'button', class: 'button quiet ws-calendar-toggle', 'aria-controls': 'ws-calendar-panel',
+    'aria-expanded': String(!calendarCollapsed), onclick: () => {
+      calendarCollapsed = !calendarCollapsed;
+      try { localStorage.setItem('dlp-ws-calendar-collapsed', calendarCollapsed ? '1' : '0'); } catch { /* storage unavailable */ }
+      syncCalendar();
+    } }, icon('calendar', 16), calendarToggleLabel);
+  const telemetry = h('section', { class: `panel ws-telemetry${calendarCollapsed ? ' is-calendar-collapsed' : ''}`, 'aria-labelledby': 'ws-telemetry-title' },
     h('header', { class: 'panel-header ws-telemetry-head' },
       h('div', {}, h('h2', { id: 'ws-telemetry-title' }, 'Телеметрия'),
         h('p', { class: 'ws-telemetry-sub' }, 'Ввод, снимки экрана, страницы и события — по дням.')),
-      h('div', { class: 'ws-telemetry-tools' }, viewToggle, h('span', { class: 'count' }, 'Время в вашем часовом поясе'))),
+      h('div', { class: 'ws-telemetry-tools' }, calendarToggle, viewToggle, h('span', { class: 'count' }, 'Время в вашем часовом поясе'))),
     h('div', { class: 'ws-telemetry-body' },
-      h('aside', { class: 'ws-side' }, calendarMount),
+      calendarPanel,
       h('div', { class: 'ws-main' },
         h('header', { class: 'ws-day-head' },
           h('div', { class: 'ws-day-title' }, dayTitle, daySummary),
@@ -1446,6 +1482,14 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
         feedback,
         feed,
         moreMount)));
+  function syncCalendar() {
+    calendarPanel.hidden = calendarCollapsed;
+    telemetry.classList.toggle('is-calendar-collapsed', calendarCollapsed);
+    calendarToggle.setAttribute('aria-expanded', String(!calendarCollapsed));
+    calendarToggle.title = calendarCollapsed ? 'Показать календарь' : 'Свернуть календарь';
+    calendarToggleLabel.textContent = calendarCollapsed ? 'Показать календарь' : 'Скрыть календарь';
+  }
+  syncCalendar();
 
   main.replaceChildren(hero, metrics, telemetry);
   renderCalendar();

@@ -1,4 +1,4 @@
-import { accountDisplay, button, h, val } from './ui.js';
+import { accountDisplay, button, eventThumb, h, val } from './ui.js';
 
 const DAY = 86_400_000;
 const monthLabel = new Intl.DateTimeFormat('ru-RU', { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -26,7 +26,8 @@ export function dayBounds(day, range) {
   return { start: start.toISOString(), end };
 }
 
-export function calendarView({ month, range, events, limited, activeDay, chooseDay, changeMonth }) {
+export function calendarView({ month, range, events, limited, activeDay, chooseDay, changeMonth, collapsible = false,
+    collapsed = false, onToggle = null }) {
   const firstDay = utcDay(range.start);
   const lastDay = utcDay(range.end);
   const previous = monthStart(month, -1);
@@ -62,19 +63,26 @@ export function calendarView({ month, range, events, limited, activeDay, chooseD
     }
     rows.push(h('tr', {}, cells));
   }
-  const previousButton = button('Предыдущий', { tone: 'quiet', symbol: 'back', onclick: () => changeMonth(previous) });
-  const nextButton = button('Следующий', { tone: 'quiet', symbol: 'arrow', onclick: () => changeMonth(following) });
+  const previousButton = button('', { tone: 'quiet', symbol: 'back', title: 'Предыдущий месяц', onclick: () => changeMonth(previous) });
+  const nextButton = button('', { tone: 'quiet', symbol: 'arrow', title: 'Следующий месяц', onclick: () => changeMonth(following) });
+  previousButton.setAttribute('aria-label', 'Предыдущий месяц');
+  nextButton.setAttribute('aria-label', 'Следующий месяц');
   previousButton.disabled = month.valueOf() <= monthStart(range.start).valueOf();
   nextButton.disabled = following.valueOf() > monthStart(range.end).valueOf();
-  return h('section', { class: 'calendar-view' }, h('header', { class: 'calendar-toolbar' },
-    previousButton, h('h3', { class: 'calendar-month', tabindex: '-1' }, monthLabel.format(month)), nextButton),
+  const toggle = collapsible && onToggle ? button(collapsed ? 'Показать' : 'Свернуть',
+    { tone: 'quiet', symbol: 'calendar', onclick: onToggle }) : null;
+  if (toggle) toggle.setAttribute('aria-expanded', String(!collapsed));
+  const header = h('header', { class: 'calendar-toolbar' },
+    previousButton, h('h3', { class: 'calendar-month', tabindex: '-1' }, monthLabel.format(month)), nextButton, toggle);
+  if (collapsed) return h('section', { class: 'calendar-view is-collapsed' }, header);
+  return h('section', { class: 'calendar-view' }, header,
   h('p', { class: 'calendar-note' }, 'Дни отмечены по UTC. Числа относятся к исходной выборке по фильтрам. Выберите день, чтобы запросить его события отдельно.',
     limited && ' Прочерк означает, что день не представлен в ограниченной выборке.'),
   h('table', { class: 'calendar-table' }, h('caption', { class: 'sr-only' }, `События по дням за ${monthLabel.format(month)} (UTC)`),
     h('thead', {}, h('tr', {}, weekdays.map((name, index) => h('th', { scope: 'col', 'aria-label': name }, weekdayAbbreviations[index])))), h('tbody', {}, rows)));
 }
 
-export function timelineView(events, categoryName, description) {
+export function timelineView(events, categoryName, description, options = {}) {
   if (!events.length) return h('p', { class: 'empty' }, 'За выбранный период события не найдены. Проверьте фильтры и доступность источников.');
   const groups = new Map();
   for (const event of events) {
@@ -83,12 +91,22 @@ export function timelineView(events, categoryName, description) {
     if (!groups.has(day)) groups.set(day, []);
     groups.get(day).push(event);
   }
-  return h('div', { class: 'timeline-view' }, [...groups].map(([day, items]) => h('section', {}, h('h3', {}, day),
-    h('ol', { class: 'timeline-events' }, items.map((item) => {
+  return h('div', { class: 'timeline-view event-cards-view' }, [...groups].map(([day, items]) =>
+    h('section', { class: 'timeline-day' }, h('h3', { class: 'timeline-day-title' }, day,
+      h('span', { class: 'count' }, `${items.length} событ.`)),
+    h('div', { class: 'event-card-grid' }, items.map((item) => {
       const timestamp = new Date(item.occurredAt);
-      return h('li', {}, h('time', { datetime: item.occurredAt }, Number.isNaN(timestamp.valueOf()) ? '—' : localTime.format(timestamp)),
-        h('div', { class: 'timeline-content' }, h('strong', {}, val(item.actionLabel || item.action)),
-          h('p', { class: 'timeline-meta' }, [categoryName(item.category), item.eventHostname, accountDisplay(item), item.resultLabel || item.result]
-            .filter(Boolean).join(' · ')), description(item)));
+      const thumb = eventThumb(item, { canReadScreenshots: options.canReadScreenshots === true,
+        userName: accountDisplay(item) || item.eventHostname || '', compact: false });
+      const meta = [categoryName(item.category), item.eventHostname, accountDisplay(item),
+        item.resultLabel || item.result].filter(Boolean);
+      return h('article', { class: 'event-card', 'data-category': item.category },
+        thumb && h('div', { class: 'event-card-thumb' }, thumb),
+        h('div', { class: 'event-card-body' },
+          h('header', { class: 'event-card-head' },
+            h('time', { datetime: item.occurredAt }, Number.isNaN(timestamp.valueOf()) ? '—' : localTime.format(timestamp)),
+            h('strong', { class: 'event-card-title' }, val(item.actionLabel || item.action))),
+          meta.length > 0 && h('p', { class: 'event-card-meta' }, meta.join(' · ')),
+          description(item)));
     })))));
 }

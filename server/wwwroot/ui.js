@@ -42,6 +42,7 @@ const icons = {
   reports: 'M4 4h16v16H4z M8 9h8 M8 13h8 M8 17h5',
   notifications: 'M6 17h12l-1-2V10a5 5 0 0 0-10 0v5z M10 20h4 M12 3v2',
   retention: 'M4 7h16v13H4z M4 7l2-3h12l2 3 M9 12h6',
+  more: 'M5 12h.01 M12 12h.01 M19 12h.01',
 };
 
 export function icon(name, size = 20) {
@@ -365,6 +366,26 @@ export function applicationLabel(value) {
   if (!raw) return 'Приложение не указано';
   const friendly = applicationNames[raw.toLowerCase()];
   return friendly ? `${friendly} (${raw})` : raw;
+}
+
+
+export function eventThumb(event, { canReadScreenshots = false, userName = '', compact = false } = {}) {
+  const screenshotId = event?.context?.screenshotId;
+  if (!canReadScreenshots || !screenshotId || !event.deviceId) return null;
+  const src = apiPath(`/fleet/devices/${id(event.deviceId)}/screenshots/${id(screenshotId)}`);
+  const image = h('img', { src, alt: '', loading: 'lazy', decoding: 'async' });
+  const control = h('button', { type: 'button', class: `event-thumb${compact ? ' is-compact' : ''}`,
+    title: 'Открыть снимок экрана', 'aria-label': 'Открыть снимок экрана',
+    onclick: eventClick => { eventClick.stopPropagation(); openScreenshotDialog({ src,
+      deviceName: event.eventHostname || event.deliveryHostname || event.hostname || '', userName,
+      occurredAt: event.occurredAt }); } }, image);
+  image.addEventListener('error', () => {
+    control.classList.add('is-failed');
+    control.replaceChildren(icon('image', compact ? 14 : 18));
+    control.disabled = true;
+    control.title = 'Снимок недоступен';
+  });
+  return control;
 }
 
 export function openScreenshotDialog({ src, deviceName = '', userName = '', occurredAt, alt = '' }) {

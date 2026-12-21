@@ -66,6 +66,12 @@ try {
   const saved = localStorage.getItem('dlp-theme');
   if (saved === 'dark' || saved === 'system') theme = saved;
 } catch { /* Use the default theme if storage is unavailable. */ }
+let density = 'compact';
+try {
+  const saved = localStorage.getItem('dlp-density');
+  if (saved === 'standard') density = saved;
+} catch { /* Use the compact default if storage is unavailable. */ }
+document.documentElement.dataset.density = density;
 
 function renderTheme(control = document.querySelector('.theme-control')) {
   const dark = theme === 'dark' || (theme === 'system' && systemTheme.matches);
@@ -77,6 +83,27 @@ function renderTheme(control = document.querySelector('.theme-control')) {
 }
 renderTheme();
 systemTheme.addEventListener('change', () => renderTheme());
+
+function renderDensity(control) {
+  document.documentElement.dataset.density = density;
+  if (!control) return;
+  const compact = density === 'compact';
+  const title = compact ? 'Компактный режим (нажмите для стандартного)' : 'Стандартный режим (нажмите для компактного)';
+  control.title = title;
+  control.setAttribute('aria-label', title);
+  control.setAttribute('aria-pressed', String(compact));
+  const label = control.querySelector('.density-label');
+  if (label) label.textContent = compact ? 'Плотно' : 'Обычно';
+}
+function densityControl() {
+  const control = h('button', { type: 'button', class: 'button quiet density-control', onclick: () => {
+    density = density === 'compact' ? 'standard' : 'compact';
+    renderDensity(control);
+    try { localStorage.setItem('dlp-density', density); } catch { /* Keep the mode for the current page. */ }
+  } }, icon('settings', 17), h('span', { class: 'density-label' }, 'Плотно'));
+  renderDensity(control);
+  return control;
+}
 
 function themeControl() {
   const control = h('button', { type: 'button', class: 'theme-control', onclick: () => {
@@ -188,7 +215,7 @@ function shell(active) {
   const toolbar = h('header', { class: 'toolbar' }, toggle,
     h('span', { class: 'toolbar-organization', title: session.organization }, session.organization || 'DLPsimple'),
     h('span', { class: 'toolbar-divider', 'aria-hidden': 'true' }), h('span', { class: 'toolbar-section' }, sectionName),
-    h('div', { class: 'toolbar-tools' }, button('Поиск', { tone: 'quiet', symbol: 'search', onclick: searchNav }), themeControl()));
+    h('div', { class: 'toolbar-tools' }, button('Поиск', { tone: 'quiet', symbol: 'search', onclick: searchNav }), densityControl(), themeControl()));
   root.replaceChildren(h('div', { class: 'layout' }, sidebar, h('div', { class: 'main-frame' }, toolbar, main)));
   if (available('notifications')) void api('/notifications?limit=1').then(data => {
     if (data?.unread > 0) { notificationBadge.textContent = String(data.unread); notificationBadge.hidden = false; }
