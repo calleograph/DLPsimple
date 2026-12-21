@@ -42,6 +42,7 @@ function installAgentPanel(item, feedback) {
 
 export async function devices(main, options) {
   if (options.key) return workstation(main, { deviceId: options.key, refresh: options.refresh, canInvestigate: options.canInvestigate, canManage: options.canManage, canViewScreenshots: options.session?.role === 'owner' });
+  main.classList.add('devices-page');
   const { refresh, canInvestigate } = options;
   const query = new URLSearchParams(location.hash.split('?')[1] || '');
   const [data, hierarchy] = await Promise.all([api(`/fleet/devices?${query}`), api('/fleet/groups')]);
@@ -62,7 +63,7 @@ export async function devices(main, options) {
     field('Имя устройства', 'q', { type: 'search', maxlength: 128, value: query.get('q') }),
     field('Группа', 'group', { choices: { '': 'Все группы', 'group:': 'Без группы',
       ...Object.fromEntries(groups.map(name => [`group:${name}`, groupPath(name)])) }, value: selectedGroup }),
-    field('Вложенные группы', 'includeDescendants', { choices: { '': 'Только выбранная группа', true: 'Включить дочерние' },
+    field('Вложенные группы', 'includeDescendants', { choices: { '': 'Только группа', true: 'С дочерними' },
       value: query.get('includeDescendants') }),
     field('Состояние', 'status', { choices: { '': 'Все состояния',
       ...Object.fromEntries(Object.entries(deviceStates).map(([key, value]) => [key, value[0]])) }, value: query.get('status') }),
@@ -148,7 +149,14 @@ export async function devices(main, options) {
       } });
     return [checkbox, h('div', { class: 'cell-stack' }, canInvestigate
       ? h('a', { class: 'table-link', href: `#devices/${id(item.id)}` }, val(item.hostname))
-      : h('strong', {}, val(item.hostname)), h('small', {}, val(item.os))),
+      : h('strong', {}, val(item.hostname)), h('small', {}, val(item.os)),
+      h('small', { class: 'device-mobile-meta' }, [
+        item.group ? groupPath(item.group) : 'Без группы',
+        `версия ${val(item.version)}`,
+        `сигнал ${item.lastSeen ? date(item.lastSeen) : '—'}`,
+        `политика ${val(item.policyVersion)}`,
+        `очередь ${val(item.queueDepth)}`,
+      ].join(' · '))),
       item.group ? groupPath(item.group) : 'Без группы', pill(...(deviceStates[item.status] || [val(item.status), 'neutral'])), mono(item.version),
       date(item.lastSeen), val(item.policyVersion), val(item.queueDepth),
       disclosure('Сведения', [listDetails([['Идентификатор', mono(item.id)], ['Зарегистрировано', date(item.registeredAt)],

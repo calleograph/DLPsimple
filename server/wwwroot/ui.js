@@ -148,7 +148,7 @@ const orderText = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' }
 
 function cellText(value) {
   if (value instanceof Element) {
-    if (value.matches('input,button,form,details,select,textarea,svg,[hidden],[aria-hidden=true]')) return '';
+    if (value.matches('input,button,form,details,select,textarea,svg,[hidden],[aria-hidden=true],.device-mobile-meta')) return '';
     return Array.from(value.childNodes, cellText).filter(Boolean).join(' ');
   }
   return value instanceof Node ? value.textContent.trim() : String(value ?? '');
@@ -198,13 +198,13 @@ export function reportControl(section, caption, labels, snapshot, exportUrl, not
   return h('div', { class: 'actions' }, download, feedback);
 }
 
-export function table(caption, heads, rows, emptyMessage, { stacked = false, report, columns = [], sortable = true, serverSort, exportUrl, exportRows, reportNote } = {}) {
+export function table(caption, heads, rows, emptyMessage, { report, columns = [], sortable = true, serverSort, exportUrl, exportRows, reportNote } = {}) {
   if (!rows.length) return h('p', { class: 'empty' }, emptyMessage);
   const headers = heads.map(label => h('th', { scope: 'col', role: 'columnheader' }, label));
   const body = h('tbody', { role: 'rowgroup' }, rows.map(row => h('tr', { role: 'row' }, row.map((cell, index) =>
-    h('td', { role: 'cell' }, stacked ? [h('span', { class: 'table-cell-label', 'aria-hidden': 'true' }, heads[index]),
-      h('div', { class: 'table-cell-value' }, cell)] : cell)))));
-  const scroll = h('div', { class: 'table-scroll' + (stacked ? ' table-responsive' : ''), role: 'region',
+    h('td', { role: 'cell' }, [h('span', { class: 'table-cell-label', 'aria-hidden': 'true' },
+      typeof heads[index] === 'string' ? heads[index] : ''), h('div', { class: 'table-cell-value' }, cell)])))));
+  const scroll = h('div', { class: 'table-scroll table-responsive', role: 'region',
     'aria-label': caption, tabindex: '0' }, h('table', { role: 'table' }, h('caption', { class: 'sr-only' }, caption),
     h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' }, headers)), body));
   if (!report) return scroll;
