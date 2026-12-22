@@ -107,6 +107,14 @@ Require(CommandLineRedaction.Redact("  ") is null &&
         CommandLineRedaction.Redact("safe\u0001command") == "safecommand",
     "command line cleaning or length bound failed");
 var policy = new ClientPolicy(2, true, ["process", "powershell", "administration", "session"], ["notepad.exe"], null, null);
+var firstCached = CachedPolicyTransition.Next(null, deviceId, policy, timestamp);
+var changedCached = CachedPolicyTransition.Next(firstCached, deviceId, policy with { Version = 3 }, timestamp.AddMinutes(5));
+var otherDeviceCached = CachedPolicyTransition.Next(firstCached, Guid.Parse("c07ede1a-92eb-4b9d-a6b2-bdb4c3b7d1b0"), policy,
+    timestamp.AddMinutes(5));
+Require(firstCached.Since == timestamp && firstCached.ReceivedAt == timestamp &&
+        changedCached.Since == timestamp && changedCached.ReceivedAt == timestamp.AddMinutes(5) &&
+        otherDeviceCached.Since == timestamp.AddMinutes(5) && otherDeviceCached.ReceivedAt == timestamp.AddMinutes(5),
+    "policy version change moved the event collection start or changed-device start was not reset");
 Require((policy with { Applications = ["*"] }).AllowsApplication("anything.exe") &&
         policy.AllowsApplication("notepad.exe") && !policy.AllowsApplication("other.exe"),
     "application wildcard or allowlist check failed");

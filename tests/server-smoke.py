@@ -88,6 +88,41 @@ class Api:
         return json.loads(body)
 
 
+def release_container(config):
+    port = None
+    if config.connect_to:
+        parts = config.connect_to.split(":")
+        if len(parts) >= 4:
+            port = parts[3]
+    if not port:
+        port = urllib.parse.urlparse(config.origin).port
+    expect(port, "catalog fixture needs the synthetic instance port")
+    result = subprocess.run(["docker", "ps", "--filter", f"publish={port}", "--format", "{{.ID}}"],
+                            capture_output=True, text=True)
+    ids = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    expect(len(ids) == 1,
+           f"catalog fixture needs one docker web container on port {port}: {result.stderr.strip()}")
+    return ids[0]
+
+
+def install_release_catalog(config, directory, entries):
+    stage = pathlib.Path(directory) / ("catalog-" + uuid.uuid4().hex)
+    stage.mkdir()
+    for entry, files in entries:
+        for name, content in files.items():
+            target = stage / name
+            target.write_bytes(content)
+            target.chmod(0o644)
+    catalog = stage / "client-releases.json"
+    catalog.write_text(json.dumps([entry for entry, _ in entries]))
+    catalog.chmod(0o644)
+    container = release_container(config)
+    subprocess.run(["docker", "exec", container, "sh", "-euc",
+                    "rm -f -- /var/lib/dlpsimple/releases/*"], check=True)
+    subprocess.run(["docker", "cp", str(stage) + "/.",
+                    f"{container}:/var/lib/dlpsimple/releases/"], check=True)
+
+
 def verify_timeline(call, device_id, device_key, item, portal_event, now):
     invitation = call("POST", "/enrollment-tokens", actor="admin", data={"minutes": 5})["token"]
     unobserved = call("POST", "/enroll", data=dict(token=invitation, hostname="trial-unobserved", os="Windows test",
@@ -2601,6 +2636,189 @@ def verify_catalog(call):
            "readonly static assets are served")
 
 
+def verify_client_releases(call, config, directory):
+    old_version, latest_version, future_version = "0.38.0", "0.39.0", "0.40.0"
+    old_exe = b"old-windows-installer-fixture"
+    latest_exe = b"latest-windows-installer-fixture"
+    future_exe = b"future-windows-installer-fixture"
+    linux_tar = b"latest-linux-agent-tar-gz-fixture"
+    linux_signature = base64.b64encode(bytes(range(64))).decode()
+
+    def digest(content):
+        return hashlib.sha256(content).hexdigest()
+
+    old_entry = {
+        "version": old_version,
+        "name": f"DLPsimple-Setup-v{old_version}-win-x64.exe",
+        "sha256": digest(old_exe),
+        "size": len(old_exe),
+        "releasedAt": "2030-01-01T00:00:00Z",
+        "notes": "old fixture",
+        "compatibleServer": "0.1.0",
+    }
+    latest_entry = {
+        "version": latest_version,
+        "name": f"DLPsimple-Setup-v{latest_version}-win-x64.exe",
+        "sha256": digest(latest_exe),
+        "size": len(latest_exe),
+        "releasedAt": "2020-01-01T00:00:00Z",
+        "notes": "latest fixture",
+        "compatibleServer": "0.1.0",
+        "linuxName": f"DLPsimple-Agent-v{latest_version}-linux-x64.tar.gz",
+        "linuxSha256": digest(linux_tar),
+        "linuxSize": len(linux_tar),
+        "linuxSignature": linux_signature,
+    }
+    future_entry = {
+        "version": future_version,
+        "name": f"DLPsimple-Setup-v{future_version}-win-x64.exe",
+        "sha256": digest(future_exe),
+        "size": len(future_exe),
+        "releasedAt": "2031-01-01T00:00:00Z",
+        "notes": "incompatible fixture",
+        "compatibleServer": "99.0.0",
+    }
+    install_release_catalog(config, directory, [
+        (old_entry, {old_entry["name"]: old_exe}),
+        (latest_entry, {latest_entry["name"]: latest_exe, latest_entry["linuxName"]: linux_tar}),
+        (future_entry, {future_entry["name"]: future_exe}),
+    ])
+
+    releases = call("GET", "/client-releases", actor="admin")
+    expect(len(releases) == 1 and releases[0]["version"] == latest_version and
+           releases[0]["name"] == latest_entry["name"] and
+           releases[0]["linuxName"] == latest_entry["linuxName"] and
+           releases[0]["linuxSha256"] == latest_entry["linuxSha256"] and
+           releases[0]["linuxSize"] == latest_entry["linuxSize"] and
+           releases[0]["linuxSignature"] == linux_signature and
+           releases[0]["downloadUrl"] == "/api/v1/client-releases/" + latest_entry["name"] and
+           releases[0]["linuxDownloadUrl"] == "/api/v1/client-releases/" + latest_entry["linuxName"],
+           f"client release catalog exposes only the latest compatible entry: {releases}")
+    expect(call("GET", releases[0]["downloadUrl"].removeprefix("/api/v1"), actor="admin", binary=True) == latest_exe,
+           "latest Windows release download")
+    expect(call("GET", releases[0]["linuxDownloadUrl"].removeprefix("/api/v1"), actor="admin", binary=True) == linux_tar,
+           "latest Linux release download")
+    call("GET", "/client-releases/" + old_entry["name"], actor="admin", status=404)
+    call("GET", "/client-releases/" + future_entry["name"], actor="admin", status=404)
+
+    bundle = call("POST", "/client-releases/kit", actor="admin", binary=True, data={})
+    with zipfile.ZipFile(io.BytesIO(bundle)) as kit:
+        expect(latest_entry["name"] in kit.namelist() and old_entry["name"] not in kit.namelist() and
+               kit.read(latest_entry["name"]) == latest_exe,
+               "client kit without a package selects the newest version, not the newest releasedAt")
+    call("POST", "/client-releases/kit", actor="admin", status=409, data={"package": old_entry["name"]})
+    call("POST", "/client-releases/kit", actor="admin", status=409, data={"package": future_entry["name"]})
+    call("POST", "/operations", actor="admin", status=409, data=dict(
+        operation="install_windows", releaseId=old_entry["name"], targets=["PC-01"],
+        username="DOMAIN\\user", password="Synthetic install password", group="", tokenMinutes=90))
+
+    group = "latest-agent-fixture"
+    policy = call("POST", "/policies", actor="owner", data=dict(
+        enabled=True,
+        categories=["application", "software-inventory", "hardware-inventory", "ai", "screen", "file"],
+        applications=["synthetic.exe"], description="Latest agent version fixture", group=group,
+        fileShadowCopyEnabled=True, shadowMaxBytes=2048,
+        aiControl={"clients": ["chatgpt.exe"], "detectSecrets": False, "captureOnFocus": False}))
+
+    def enroll(hostname, platform=None, version="0.1.0"):
+        token = call("POST", "/enrollment-tokens", actor="owner", data={"minutes": 5, "group": group})["token"]
+        payload = dict(token=token, hostname=hostname, os="Test OS", version=version)
+        if platform:
+            payload["platform"] = platform
+        return call("POST", "/enroll", data=payload)
+
+    windows = enroll("latest-windows", version="0.1.0")
+    linux = enroll("latest-linux", platform="linux", version="0.1.0")
+    macos = enroll("latest-macos", platform="macos", version=latest_version)
+    corporate = call("POST", "/sources", actor="owner", data={"name": "Latest corporate source", "kind": "corporate"})
+    windows_plan_url = "/api/v1/device/update/package"
+    linux_plan_url = f"/api/v1/device/update/package?version={latest_version}"
+
+    plan = call("GET", "/device/update", key=windows["deviceToken"])
+    expect(plan == {"version": latest_version, "sha256": digest(latest_exe), "size": len(latest_exe),
+                    "downloadUrl": windows_plan_url}, f"Windows update plan: {plan}")
+    expect(set(plan) == {"version", "sha256", "size", "downloadUrl"} and
+           plan["downloadUrl"] == "/api/v1/device/update/package" and "?" not in plan["downloadUrl"],
+           "Windows update plan keeps the legacy plain downloadUrl contract")
+    expect(call("GET", plan["downloadUrl"].removeprefix("/api/v1"), key=windows["deviceToken"], binary=True) == latest_exe,
+           "Windows update package matches the plan")
+    expect(call("GET", f"/device/update/package?version={latest_version}", key=windows["deviceToken"],
+                binary=True) == latest_exe,
+           "Windows update package with the current version returns the same package")
+    expect(call("GET", "/device/update/package", key=windows["deviceToken"], binary=True) == latest_exe,
+           "legacy package request without version still serves the latest Windows package")
+    call("GET", "/device/update/package?version=" + old_version, key=windows["deviceToken"], status=409)
+    audit = call("GET", "/audit?action=download_client_update&limit=5", actor="owner")
+    expect(any(row["target"] == latest_version for row in audit), "client update download is audited")
+
+    linux_plan = call("GET", "/device/update", key=linux["deviceToken"])
+    expect(linux_plan == {"version": latest_version, "sha256": digest(linux_tar), "size": len(linux_tar),
+                          "downloadUrl": linux_plan_url, "signature": linux_signature},
+           f"Linux update plan: {linux_plan}")
+    expect(call("GET", linux_plan["downloadUrl"].removeprefix("/api/v1"), key=linux["deviceToken"], binary=True) == linux_tar,
+           "Linux update package serves the signed tarball")
+    expect(call("GET", "/device/update/package", key=linux["deviceToken"], binary=True) == linux_tar,
+           "Linux package request without version still serves the latest Linux package")
+    call("GET", "/device/update/package?version=" + old_version, key=linux["deviceToken"], status=409)
+    expect(call("GET", "/device/update/package", key=windows["deviceToken"], binary=True) == latest_exe,
+           "Windows agent never receives the Linux package")
+    for key in (macos["deviceToken"], corporate["deviceToken"]):
+        call("GET", "/device/update", key=key, status=403)
+        call("GET", "/device/update/package", key=key, status=403)
+
+    now = dt.datetime.now(dt.timezone.utc)
+    sid = "S-1-5-21-1-2-3-5001"
+
+    def app_event():
+        return dict(id=str(uuid.uuid4()), occurredAt=now.isoformat(), category="application",
+                    source="windows-session", account=sid, session="1", action="foreground-entered",
+                    result="observed", context={"application": "synthetic.exe"})
+
+    call("POST", "/device/heartbeat", key=windows["deviceToken"], status=204,
+         data=dict(version="0.1.0", policyVersion=policy["version"], queueDepth=0, error="", sourceStatus={}))
+    call("POST", "/device/events", key=windows["deviceToken"], data={"events": [app_event()]}, status=426)
+    jpeg = (pathlib.Path(__file__).with_name("fixtures") / "tiny.jpg").read_bytes()
+    call("POST", "/device/screenshots/" + str(uuid.uuid4()), key=windows["deviceToken"], status=426,
+         headers={"Content-Type": "image/jpeg", "X-DLP-Account": sid}, raw=jpeg)
+    shadow_query = urllib.parse.urlencode({"eventId": str(uuid.uuid4()), "category": "file",
+                                           "filename": "example.txt", "mediaType": "text/plain",
+                                           "truncated": "false"})
+    call("POST", f"/device/shadow-copies/{uuid.uuid4()}?{shadow_query}", key=windows["deviceToken"], status=426,
+         headers={"Content-Type": "application/octet-stream"}, raw=b"x")
+    call("POST", f"/device/recordings/{uuid.uuid4()}?eventId={uuid.uuid4()}", key=windows["deviceToken"],
+         status=426, headers={"Content-Type": "application/octet-stream"}, raw=b"x")
+    software = dict(snapshotId=str(uuid.uuid4()), collectedAt=now.isoformat(),
+                    items=[dict(name="Synthetic App", publisher="Test", version="1.0")])
+    hardware = dict(snapshotId=str(uuid.uuid4()), collectedAt=now.isoformat(), architecture="x64",
+                    logicalCpuCount=4, memoryBytes=8 * 1024**3)
+    ai_snapshot = dict(snapshotId=str(uuid.uuid4()), collectedAt=now.isoformat(),
+                       items=[dict(kind="desktop", name="Synthetic AI", version="1.0")])
+    call("POST", "/device/software-inventory", key=windows["deviceToken"], data=software, status=426)
+    call("POST", "/device/hardware-inventory", key=windows["deviceToken"], data=hardware, status=426)
+    call("POST", "/device/ai-inventory", key=windows["deviceToken"], data=ai_snapshot, status=426)
+
+    call("POST", "/device/heartbeat", key=windows["deviceToken"], status=204,
+         data=dict(version=latest_version, policyVersion=policy["version"], queueDepth=0, error="", sourceStatus={}))
+    accepted = call("POST", "/device/events", key=windows["deviceToken"], data={"events": [app_event()]})
+    expect(accepted == {"accepted": 1, "discarded": 0, "duplicates": 0},
+           f"latest Windows agent event accepted: {accepted}")
+    good = app_event()
+    bad = dict(good, id=str(uuid.uuid4()), category="invalid-category")
+    result = call("POST", "/device/events", key=windows["deviceToken"], data={"events": [bad, good]})
+    expect(result == {"accepted": 1, "discarded": 1, "duplicates": 0},
+           f"invalid event element is discarded without rejecting the batch: {result}")
+
+    linux_event = dict(id=str(uuid.uuid4()), occurredAt=now.isoformat(), category="application",
+                       source="linux-window", account="alice", session="1", action="foreground-observed",
+                       result="observed", context={"application": "synthetic.exe", "wmClass": "Synthetic"})
+    call("POST", "/device/events", key=linux["deviceToken"], data={"events": [linux_event]}, status=426)
+    call("POST", "/device/heartbeat", key=linux["deviceToken"], status=204,
+         data=dict(version=latest_version, policyVersion=policy["version"], queueDepth=0, error="", sourceStatus={}))
+    expect(call("POST", "/device/events", key=linux["deviceToken"],
+                data={"events": [linux_event]})["accepted"] == 1,
+           "latest Linux agent event accepted after heartbeat")
+
+
 def smoke(config):
     with tempfile.TemporaryDirectory(prefix="dlpsimple-api-test-") as directory:
         api = Api(config, directory)
@@ -3059,6 +3277,7 @@ def smoke(config):
         verify_catalog(call)
         verify_device_merge(call)
         verify_api_and_webhooks(call, enrollment, api.config.ca)
+        verify_client_releases(call, api.config, directory)
         print("DLPsimple API: setup/MFA, registration, policy, subject lookup, timeline paging, case materials, OCR and exports passed.")
 
 

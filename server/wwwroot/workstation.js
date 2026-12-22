@@ -7,7 +7,7 @@ import { openAddToCaseDialog } from './case-link.js';
 
 const number = (value) => Number(value || 0).toLocaleString('ru-RU');
 const bytesText = (value) => `${(Number(value || 0) / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`;
-const PAGE = 60;
+const pageSize = () => (matchMedia('(max-width: 760px)').matches ? 30 : 60);
 const pad = (value) => String(value).padStart(2, '0');
 const dayKey = (value) => `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
 const parseDay = (key) => {
@@ -138,6 +138,8 @@ const eventPerson = (item) => formatAccount(item);
 function safeUrlParts(value) {
   try {
     const url = new URL(value);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:')
+      return { href: null, host: value || '—', path: '' };
     const path = (url.pathname || '/') + (url.search || '') + (url.hash || '');
     return { href: url.href, host: url.host, path: path.length > 120 ? path.slice(0, 117) + '…' : path };
   } catch {
@@ -1021,9 +1023,10 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
     ];
     const rows = [...dayEvents].sort((a, b) => compareTable(a, b, tableSort.key));
     const heads = columns.map(([key, label]) => h('th', { scope: 'col', 'aria-sort': tableSort.key === key ? (tableSort.desc ? 'descending' : 'ascending') : null },
-      h('button', { type: 'button', class: 'ws-sort-button', onclick: () => {
+      h('button', { type: 'button', class: 'ws-sort-button', 'data-sort': key, onclick: () => {
         tableSort = { key, desc: tableSort.key === key ? !tableSort.desc : false };
         renderFeed();
+        feed.querySelector(`.ws-sort-button[data-sort="${key}"]`)?.focus();
       } }, label, h('span', { 'aria-hidden': 'true' }, tableSort.key === key ? (tableSort.desc ? ' ↓' : ' ↑') : ' ↕'))));
     const body = rows.map(item => {
       const at = new Date(item.occurredAt);
@@ -1108,13 +1111,14 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
   }
 
   async function loadDay(reset) {
-    if (dayLoadingMore) return;
+    if (!reset && dayLoadingMore) return;
     const request = ++dayRequest;
     if (reset) {
       dayEvents = [];
       dayEnd = false;
       dayError = null;
       dayLoading = true;
+      dayLoadingMore = false;
     } else {
       dayLoadingMore = true;
       renderMore(selectedCategory ? (dayCategoryMap(selectedDay).get(selectedCategory) || 0) : dayTotalMap(selectedDay));
@@ -1124,9 +1128,10 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
       renderFeed();
     }
     syncMoreButton();
+    const limit = pageSize();
     try {
       const query = new URLSearchParams({ subjectDeviceId: device.id,
-        from: startOfDay(selectedDay).toISOString(), to: endOfDay(selectedDay).toISOString(), limit: String(PAGE) });
+        from: startOfDay(selectedDay).toISOString(), to: endOfDay(selectedDay).toISOString(), limit: String(limit) });
       if (selectedCategory) query.set('category', selectedCategory);
       if (!reset && dayEvents.length) query.set('before', dayEvents.at(-1).id);
       const items = list(await api(`/events?${query}`));
@@ -1136,7 +1141,7 @@ export async function workstation(main, { deviceId, refresh, canViewScreenshots 
         const known = new Set(dayEvents.map(item => item.id));
         dayEvents = [...dayEvents, ...items.filter(item => !known.has(item.id))];
       }
-      dayEnd = items.length < PAGE;
+      dayEnd = items.length < limit;
       dayLoading = false;
       dayLoadingMore = false;
       renderFeed();

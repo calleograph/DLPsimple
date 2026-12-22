@@ -105,12 +105,27 @@ export async function summary(main, { session, refresh }) {
           }
         }
       }
+      const report = table(name + ' · ' + (fixed ? 'Состояние на момент выгрузки' : period), heads, rows,
+        'Нет данных для отчёта.', { report: 'summary', columns: heads.map((_, i) => i), stacked: true,
+          exportUrl, exportRows: read, reportNote: note });
+      if (id === 'totals') {
+        for (const row of report.querySelectorAll('tbody tr')) {
+          const cells = [...row.children];
+          if (cells.length !== 5) continue;
+          const basis = cells[2].querySelector('.table-cell-value')?.textContent.trim();
+          if (basis !== 'Сейчас') continue;
+          const merged = cells[3];
+          merged.colSpan = 2;
+          merged.replaceChildren(
+            h('span', { class: 'table-cell-label', 'aria-hidden': 'true' }, 'Сравнение'),
+            h('div', { class: 'table-cell-value subtle' }, 'Текущее состояние'));
+          cells[4].remove();
+        }
+      }
       return panel(name, [
         h('div', { class: 'panel-body summary-note' },
           h('p', { class: 'subtle' }, note, ' · ', fixed ? 'Состояние на момент выгрузки' : period)),
-        table(name + ' · ' + (fixed ? 'Состояние на момент выгрузки' : period), heads, rows,
-          'Нет данных для отчёта.', { report: 'summary', columns: heads.map((_, i) => i), stacked: true,
-            exportUrl, exportRows: read, reportNote: note })]);
+        report]);
     } });
   }
   add('totals', 'Сводные показатели', ['Показатель', 'Значение', 'Основа', 'Ранее', 'Разница'], totals,

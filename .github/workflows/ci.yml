@@ -78,6 +78,14 @@ jobs:
           python3 tests/test-nextcloud-operations.py
           python3 tests/test-postfix-delivery.py
           python3 tests/test-maintenance-health.py
+      - name: Test Unix agent and build the Linux package
+        run: |
+          python3 -m unittest discover -s agent/unix/tests -v
+          package_dir=$(mktemp -d)
+          trap 'rm -rf -- "$package_dir"' EXIT
+          bash scripts/release/build-linux-agent-package.sh "$package_dir"
+          tar -tzf "$package_dir/DLPsimple-Agent-linux-x64.tar.gz"
+          test "$(tar -xOzf "$package_dir/DLPsimple-Agent-linux-x64.tar.gz" dlpsimple-agent/VERSION)" = "$(tr -d '[:space:]' < VERSION)"
       - name: Build and verify the Linux image
         run: |
           docker build --file server/Dockerfile --tag dlpsimple-server:ci \

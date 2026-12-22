@@ -102,6 +102,7 @@ internal static partial class Recordings
         var kind = await Store.Scalar<string>(db, "SELECT source_kind FROM devices WHERE id=$1", device);
         if (kind != "windows")
             throw new RequestError("Записи принимает только клиент Windows.", 403);
+        await Devices.RequireLatestAgentVersion(db, device, kind);
         var group = await Store.Scalar<string>(db, "SELECT group_name FROM devices WHERE id=$1", device) ?? "";
         var policy = await Administration.DevicePolicy(db, group, kind);
         var eventData = await Store.Json(db, """

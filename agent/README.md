@@ -7,8 +7,13 @@
 Linux (от root):
 
 ```sh
-sudo bash agent/linux/agent-install.sh https://server.example <enrollment-token> [--ca ca.pem]
+# из релизного пакета DLPsimple-Agent-linux-x64.tar.gz
+tar -xzf DLPsimple-Agent-linux-x64.tar.gz
+sudo bash dlpsimple-agent/agent-install.sh https://server.example <enrollment-token> \
+  --ca ca.pem --release-key release-public.pem
 ```
+
+Пакет сохраняет конфиг и данные при переустановке и при наличии `--release-key` ставит `dlpsimple-agent-update.timer` (каждые 15 минут). Обновление проверяет подпись `/etc/dlpsimple/release-public.pem` и безопасно заменяет `/opt/dlpsimple` с откатом; журнал — `/var/lib/dlpsimple/agent-update.log`, ручной запуск — `sudo dlpsimple-agent update`. Старые агенты 0.26.0 требуют однократной ручной установки пакета.
 
 macOS (от root):
 

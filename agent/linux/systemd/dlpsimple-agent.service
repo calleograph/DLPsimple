@@ -1,0 +1,17 @@
+[Unit]
+Description=DLPsimple Unix Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/dlpsimple/dlpsimple_agent.py --config /etc/dlpsimple/agent.json run
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=yes
+ProtectSystem=full
+ReadWritePaths=/var/lib/dlpsimple /etc/dlpsimple
+
+[Install]
+WantedBy=multi-user.target

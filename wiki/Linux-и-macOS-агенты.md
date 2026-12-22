@@ -1,6 +1,6 @@
 # Linux- и macOS-агенты
 
-Агент для Linux и macOS собирает файловые операции, изменения лог-файлов, активные окна, команды оболочки, буфер обмена и сеансы по политике группы. Агент прозрачный: не скрывается, не перехватывает пароли и не обходит ограничения ОС. Документация относится к [выпуску v0.38.0](https://github.com/calleograph/DLPsimple/releases/tag/v0.38.0). [Политики и сбор данных](Политики-и-сбор-данных) · [Ограничения и испытания](Границы-проверки)
+Агент для Linux и macOS собирает файловые операции, изменения лог-файлов, активные окна, команды оболочки, буфер обмена и сеансы по политике группы. Агент прозрачный: не скрывается, не перехватывает пароли и не обходит ограничения ОС. Документация относится к [выпуску v0.39.0](https://github.com/calleograph/DLPsimple/releases/tag/v0.39.0). [Политики и сбор данных](Политики-и-сбор-данных) · [Ограничения и испытания](Границы-проверки)
 
 ![Карточка рабочей станции Linux в веб-консоли: телеметрия с событиями активного окна, лог-файла и файловых операций](images/linux-agent-workstation.png)
 
@@ -12,19 +12,24 @@
 | --- | --- |
 | `agent/unix/dlpsimple_agent.py` | Общий агент Linux/macOS на Python 3 (стандартная библиотека): регистрация, политика, heartbeat, очередь JSONL (0600), резервные серверы |
 | `agent/linux/preload.c` | Прозрачный `LD_PRELOAD`-preloader: перехват `open/openat/creat/unlink/rename` и запись JSON-строк в `/var/run/dlpsimple/preload.log` |
-| `agent/linux/agent-install.sh` | Установка Linux-агента: preloader, `/etc/ld.so.preload`, конфиг `/etc/dlpsimple/agent.json` (0600), systemd-юнит `dlpsimple-agent.service`, `/usr/local/bin/dlpsimple-agent` |
+| `agent/linux/agent-install.sh` | Установка Linux-агента из пакета или репозитория: preloader, `/etc/ld.so.preload`, конфиг `/etc/dlpsimple/agent.json` (0600), ключ подписи, systemd-юниты агента и автообновления, `/usr/local/bin/dlpsimple-agent` |
+| `agent/linux/dlpsimple_update.py` | Root-обновлятор: план `/device/update`, SHA-256, подпись OpenSSL, безопасная распаковка tar, атомарная замена с откатом, журнал |
+| `DLPsimple-Agent-linux-x64.tar.gz` (`+ .sig`) | Релизный пакет: `VERSION`, агент, обновлятор, `preload.c`, установщик и unit-файлы `systemd/` |
 | `agent/macos/agent-macos.sh` | Установка и управление macOS-агентом: `/Library/Application Support/DLPsimple`, LaunchDaemon `com.dlpsimple.agent`, команды `start`, `stop`, `restart`, `status`, `logs`, `backup-server`, `server`, `version`, `uninstall` |
 
 ## Установка
 
 Linux:
 
+Скачайте `DLPsimple-Agent-linux-x64.tar.gz` в панели **Пакеты Windows → Агент Linux** (или из релиза вместе с публичным ключом подписи), распакуйте и установите:
+
 ```bash
-sudo bash agent/linux/agent-install.sh https://dlp.example.org <ключ-регистрации> \
-  --ca ca.pem --state-dir /var/lib/dlpsimple
+tar -xzf DLPsimple-Agent-linux-x64.tar.gz
+sudo bash dlpsimple-agent/agent-install.sh https://dlp.example.org <ключ-регистрации> \
+  --ca ca.pem --release-key release-public.pem --state-dir /var/lib/dlpsimple
 ```
 
-Ключ регистрации выпускается в консоли в **Устройства → Регистрация устройства**; группы Linux и macOS используют общую или групповую политику. После установки `dlpsimple-agent status` показывает версию, устройство, политику, очередь и статусы источников, `dlpsimple-agent logs 50` — журнал агента.
+Ключ регистрации выпускается в консоли в **Устройства → Регистрация устройства**; группы Linux и macOS используют общую или групповую политику. Пакет сохраняет конфиг и данные при переустановке, ставит `dlpsimple-agent.service` и при наличии `--release-key` — `dlpsimple-agent-update.service` с таймером каждые 15 минут. Обновление проверяет план `/device/update` для Linux, SHA-256, подпись `/etc/dlpsimple/release-public.pem`, безопасно распаковывает tar и заменяет `/opt/dlpsimple` и unit-файлы с откатом при сбое, не меняя `agent.json`, CA, очередь и `credentials.json`; журнал — `/var/lib/dlpsimple/agent-update.log`, ручной запуск — `sudo dlpsimple-agent update`. Legacy-агентам 0.26.0 нужна однократная ручная установка пакета (сервер отвечает им `426` на сбор до обновления). После установки `dlpsimple-agent status` показывает версию, устройство, политику, очередь и статусы источников, `dlpsimple-agent logs 50` — журнал агента.
 
 macOS:
 

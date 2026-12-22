@@ -7,6 +7,15 @@ import { deleteDevice, openScreenshotsDialog, openUpdateDialog, workstation } fr
 const deviceStates = { online: ['На связи', 'good'], offline: ['Вне сети', 'warn'],
   pending: ['Ожидает первого сигнала', 'neutral'], revoked: ['Отозвано', 'bad'] };
 const number = (value) => value.toLocaleString('ru-RU');
+function compareVersions(left, right) {
+  const parts = value => String(value || '').replace(/^v/i, '').split(/[.+-]/).slice(0, 3).map(part => Number(part) || 0);
+  const a = parts(left), b = parts(right);
+  for (let index = 0; index < 3; index++) {
+    const diff = (a[index] || 0) - (b[index] || 0);
+    if (diff) return diff;
+  }
+  return 0;
+}
 async function downloadAgentPackage(item, feedback, trigger) {
   if (trigger) trigger.disabled = true;
   try {
@@ -23,8 +32,42 @@ async function downloadAgentPackage(item, feedback, trigger) {
   }
 }
 
+function sourceStatusView(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return val(value);
+  const entries = Object.entries(value);
+  if (!entries.length) return '—';
+  return h('div', { class: 'source-status-list' }, entries.map(([key, status]) => {
+    const text = typeof status === 'string' ? status : (JSON.stringify(status) ?? '—');
+    const tone = /^(ready|healthy|ok)$/i.test(String(status)) ? 'good'
+      : /(?:unavailable|denied|error|missing|failed|disabled|throttled|gap)/i.test(String(status)) ? 'warn' : 'neutral';
+    return h('span', { class: 'source-status-pair' }, h('code', {}, key), pill(text, tone));
+  }));
+}
+
+function linuxAgentUrl(item) {
+  return safeDownload(item?.linuxDownloadUrl);
+}
+
+function linuxAgentPanel(item) {
+  const url = linuxAgentUrl(item);
+  if (!url) return null;
+  const size = Number(item.linuxSize);
+  return panel('Агент Linux', h('div', { class: 'panel-body stack install-hub' },
+    h('p', { class: 'text-block' }, 'Пакет агента для Linux x64. Установка выполняется с ',
+      h('code', {}, '--release-key'), '; systemd-таймер обновляет агент автоматически.'),
+    listDetails([
+      ['Версия', mono(item.version)],
+      ['Файл', mono(item.linuxName || 'DLPsimple-Agent-linux-x64.tar.gz')],
+      ['Размер', Number.isFinite(size) && size > 0 ? `${(size / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ` : '—'],
+      ['SHA-256', mono(item.linuxSha256)],
+    ]),
+    h('div', { class: 'actions' },
+      link('Скачать tar.gz', url, { tone: 'primary', symbol: 'releases', download: true }))));
+}
+
 function installAgentPanel(item, feedback) {
   const toolUrl = item && safeDownload(item.toolDownloadUrl);
+  const linuxUrl = item && linuxAgentUrl(item);
   return panel('Установка и удаление агента на компьютеры', h('div', { class: 'panel-body stack install-hub' },
     h('p', { class: 'text-block' }, 'Один пакет подходит для всех компьютеров. Утилита ставит и удаляет агент напрямую на Windows-хостах под локальным администратором — входить в сервер и выпускать ключи не нужно.'),
     h('ol', { class: 'install-steps' },
@@ -37,7 +80,40 @@ function installAgentPanel(item, feedback) {
         : h('span', { class: 'subtle' }, 'Утилита появится после импорта обновлённого пакета.'),
       link('Пакеты Windows и версии', '#releases', { tone: 'quiet', symbol: 'arrow' }))
     : h('p', { class: 'notice' }, 'На сервере ещё нет подготовленного пакета Windows. ',
-      link('Сформировать пакет в разделе «Пакеты Windows»', '#releases'))));
+      link('Сформировать пакет в разделе «Пакеты Windows»', '#releases')),
+    linuxUrl && h('p', { class: 'subtle' }, 'Агент Linux: ',
+      link('скачать tar.gz', linuxUrl, { tone: 'quiet', symbol: 'releases', download: true }),
+      ' · установка с ', h('code', {}, '--release-key'), ' · обновление systemd-таймером.')));
+}
+
+function latestPackagePanel(item, feedback) {
+  if (!item) return panel('Последний пакет Windows',
+    h('div', { class: 'panel-body' }, h('p', { class: 'empty' }, 'На сервере нет подготовленных пакетов Windows.')));
+  const exeUrl = safeDownload(item.downloadUrl);
+  const msiUrl = safeDownload(item.msiDownloadUrl);
+  const toolUrl = safeDownload(item.toolDownloadUrl);
+  const size = value => Number.isFinite(Number(value)) && Number(value) > 0
+    ? `${(Number(value) / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ` : '—';
+  const secondary = [];
+  if (msiUrl) secondary.push(h('div', { class: 'stack' },
+    listDetails([['Размер MSI', size(item.msiSize)], ['SHA-256 MSI', mono(item.msiSha256)]]),
+    h('div', { class: 'actions' }, link('Скачать MSI', msiUrl, { symbol: 'releases', download: true }))));
+  if (toolUrl) secondary.push(h('div', { class: 'stack' },
+    listDetails([['Размер утилиты', size(item.toolSize)], ['SHA-256 утилиты', mono(item.toolSha256)]]),
+    h('div', { class: 'actions' }, link('Скачать утилиту установки', toolUrl, { symbol: 'releases', download: true }))));
+  return panel('Последний пакет Windows', h('div', { class: 'panel-body stack' },
+    listDetails([
+      ['Версия', mono(item.version)],
+      ['Совместимый сервер', mono(item.compatibleServer)],
+      ['Размер EXE', size(item.size)],
+      ['SHA-256 EXE', mono(item.sha256)],
+      ['Подготовлен', date(item.releasedAt)],
+    ]),
+    h('div', { class: 'actions' },
+      exeUrl && link('Скачать EXE', exeUrl, { tone: 'primary', symbol: 'releases', download: true }),
+      button('Скачать пакет агента', { symbol: 'releases', onclick: event => downloadAgentPackage(item, feedback, event.currentTarget) }),
+      !exeUrl && h('small', { class: 'subtle' }, 'EXE недоступен в доверенном каталоге.')),
+    secondary.length > 0 && disclosure('Другие форматы', secondary)));
 }
 
 export async function devices(main, options) {
@@ -163,7 +239,7 @@ export async function devices(main, options) {
         ['Событий', number(item.eventCount ?? 0)],
         ['Снимки экрана', `${number(item.screenshotCount ?? 0)} · ${(Number(item.screenshotBytes || 0) / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ${item.caseScreenshotCount ? ` · в делах: ${number(item.caseScreenshotCount)}` : ''}`],
         ['Видео, камера и звук', `${number(item.recordingCount ?? 0)} · ${(Number(item.recordingBytes || 0) / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ${item.caseRecordingCount ? ` · в делах: ${number(item.caseRecordingCount)}` : ''}`],
-        ['Источник', item.sourceStatus && metadata(item.sourceStatus)], ['Ошибка', item.error]]),
+        ['Источники', sourceStatusView(item.sourceStatus)], ['Ошибка', item.error]]),
       !item.revoked && hardwareDetails(item.id),
       !item.revoked && deviceGroupForm(item, refresh), !item.revoked && item.group && deploymentKey(item), revoke,
       !item.revoked && /windows/i.test(String(item.os || '')) && button('Удалить агент', { tone: 'danger-text', onclick: async () => {
@@ -197,13 +273,16 @@ export async function devices(main, options) {
     const item = items[index];
     if (!item) return;
     row.tabIndex = 0;
-    row.setAttribute('aria-label', `${item.hostname || item.id}. Правый клик или Shift+F10 — действия.`);
+    row.setAttribute('aria-label', `${item.hostname || item.id}. Enter, правый клик или Shift+F10 — действия.`);
     row.addEventListener('contextmenu', event => {
       event.preventDefault();
       openDeviceMenu(item, event.clientX, event.clientY);
     });
     row.addEventListener('keydown', event => {
-      if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+      if (event.target !== row) return;
+      const menuKey = event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10');
+      const activate = event.key === 'Enter' || event.key === ' ';
+      if (!menuKey && !activate) return;
       event.preventDefault();
       const rect = row.getBoundingClientRect();
       openDeviceMenu(item, rect.left + 32, rect.top + 32);
@@ -373,9 +452,13 @@ export async function releases(main) {
   });
 
   const latestPackage = [...packages].sort((a, b) => new Date(b.releasedAt || 0) - new Date(a.releasedAt || 0))[0] || null;
-  main.replaceChildren(title('Пакеты Windows', 'Пакет агента, версии клиентов и развёртывание DLPsimple по группам.',
-    link('Устройства', '#devices', { tone: 'quiet', symbol: 'devices' }), button('Обновить задания', { symbol: 'refresh', onclick: reload })), feedback,
-    installAgentPanel(latestPackage, feedback),
+  const linuxPanel = linuxAgentPanel(latestPackage);
+  const content = [
+    title('Пакеты Windows', 'Пакет агента, версии клиентов и развёртывание DLPsimple по группам.',
+      link('Устройства', '#devices', { tone: 'quiet', symbol: 'devices' }), button('Обновить задания', { symbol: 'refresh', onclick: reload })),
+    feedback,
+    latestPackagePanel(latestPackage, feedback),
+    linuxPanel,
     panel('Развёртывание DLPsimple', h('div', { class: 'panel-body stack' },
       h('p', { class: 'text-block' }, 'Компьютеры забирают задания через задачу Windows, установленную ИТ. Итоговая версия в таблице подтверждается сигналом агента.'),
       !groupNames.length ? h('p', { class: 'notice' }, 'Назначьте действующим устройствам именованную группу.') : [
@@ -388,14 +471,14 @@ export async function releases(main) {
       'Пока нет действующих устройств Windows.')),
     panel('Получить из GitHub', h('div', { class: 'panel-body stack' }, available, catalogMessage), refreshCatalog),
     panel('Подготовленные пакеты', [h('div', { class: 'panel-body' }, h('p', { class: 'text-block' },
-      '«Пакет агента» — один ZIP-архив с установщиком и настройкой подключения к этому серверу. Он подходит для всех компьютеров без персональных ключей: выберите архив в утилите удалённой установки или распакуйте на рабочей станции и запустите установщик — агент сам подключится к серверу, а имя устройства возьмёт из имени хоста Windows.')),
-    table('Пакеты Windows', ['Пакет', 'Версия', 'Совместимый сервер', 'Подготовлен', 'Размер', 'SHA-256', 'Скачать'],
+      '«Пакет агента» — один ZIP-архив с установщиком и настройкой подключения к этому серверу. Скачивание и форматы собраны в панели «Последний пакет Windows» выше.')),
+    table('Пакеты Windows', ['Пакет', 'Версия', 'Совместимый сервер', 'Подготовлен', 'Размер', 'SHA-256'],
       packages.map(item => {
         const exeUrl = safeDownload(item.downloadUrl);
         const msiUrl = safeDownload(item.msiDownloadUrl);
         const toolUrl = safeDownload(item.toolDownloadUrl);
         return [h('div', { class: 'cell-stack' }, h('strong', {}, val(item.name)),
-            h('small', {}, [msiUrl ? 'EXE для ручной установки' : 'EXE для ручной установки',
+            h('small', {}, [exeUrl && 'EXE для ручной установки',
               msiUrl && 'MSI для GPO/SCCM', toolUrl && 'портативная утилита удалённой установки'].filter(Boolean).join(' · ')),
             item.notes && disclosure('Примечания', metadata(item.notes))),
           mono(item.version), mono(item.compatibleServer), date(item.releasedAt),
@@ -403,13 +486,10 @@ export async function releases(main) {
             item.msiSize && h('small', {}, `MSI ${(item.msiSize / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`),
             item.toolSize && h('small', {}, `Утилита ${(item.toolSize / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`)),
           h('div', { class: 'cell-stack' }, mono(item.sha256), item.msiSha256 && h('small', {}, `MSI ${item.msiSha256}`),
-            item.toolSha256 && h('small', {}, `Утилита ${item.toolSha256}`)),
-          exeUrl ? h('div', { class: 'cell-stack' },
-            link('Скачать EXE', exeUrl, { symbol: 'releases', download: true }),
-            msiUrl && link('Скачать MSI', msiUrl, { symbol: 'releases', download: true }),
-            toolUrl && link('Скачать утилиту установки', toolUrl, { symbol: 'releases', download: true }),
-            button('Скачать пакет агента', { symbol: 'releases', onclick: event => downloadAgentPackage(item, feedback, event.currentTarget) })) : 'Файл недоступен'];
-      }), 'На сервере нет опубликованных установочных пакетов Windows.')]));
+            item.toolSha256 && h('small', {}, `Утилита ${item.toolSha256}`))];
+      }), 'На сервере нет опубликованных установочных пакетов Windows.')]),
+  ].filter(Boolean);
+  main.replaceChildren(...content);
   draw();
   loadCatalog();
   if (main.isConnected) setTimeout(tick, 10_000);
@@ -447,13 +527,23 @@ export async function releases(main) {
     try {
       const catalog = await api('/server-releases');
       if (!main.isConnected) return;
-      const rows = list(catalog.releases).slice(0, 10).map(item => {
-        const current = item.version === catalog.installed;
-        const action = item.hasWindowsPackage
+      const installed = String(catalog.installed || '');
+      const sorted = [...list(catalog.releases)].sort((left, right) =>
+        compareVersions(right.version, left.version) || new Date(right.publishedAt || 0) - new Date(left.publishedAt || 0));
+      const newest = sorted[0] || null;
+      const releases = newest ? sorted.filter(item => item === newest || compareVersions(item.version, installed) > 0) : [];
+      const rows = releases.map(item => {
+        const newer = !installed || compareVersions(item.version, installed) > 0;
+        const current = item.version === installed;
+        const importable = item.hasWindowsPackage && newer && item.upgrade !== false;
+        const action = importable
           ? h('div', { class: 'cell-stack' },
               current ? h('small', {}, 'Текущая версия') : null,
               button('Сформировать пакет', { onclick: event => importPackage(item, event.currentTarget) }))
-          : current ? h('small', {}, 'Текущая версия') : '—';
+          : h('div', { class: 'cell-stack' },
+              current ? h('small', {}, 'Текущая версия')
+                : !newer ? h('small', {}, 'Не новее установленной')
+                : !item.hasWindowsPackage ? h('small', {}, 'Пакет Windows не опубликован') : null);
         return [mono(item.version), item.prerelease ? pill('предрелиз', 'warn') : 'Основной',
           date(item.publishedAt), action];
       });
@@ -733,7 +823,7 @@ export async function remoteInstalls(main) {
         ...(latest.toolSize ? [['Размер утилиты', `${(latest.toolSize / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ`]] : []),
         ['Форматы', formats],
       ]),
-      h('p', { class: 'subtle' }, 'Пакет агента — ZIP с установщиком и автоматической настройкой сервера; один и тот же пакет ставится на все компьютеры через утилиту удалённой установки, персональные ключи не выдаются. Утилита подключается к ПК напрямую по SMB под локальным администратором, без входа в сервер: клиент при первом запуске сам связывается с сервером. EXE — ручная установка, MSI — GPO/SCCM/Intune, утилита — пакетная установка и удаление с рабочей станции администратора без сохранения пароля. На сервере хранится один последний пакет: импорт нового заменяет файлы каталога.'),
+      h('p', { class: 'subtle' }, 'Этот же последний пакет используют задания сервера. ZIP — для всех ПК без ключей, EXE — ручная установка, MSI — GPO/SCCM/Intune, утилита — удалённая установка с рабочей станции администратора.'),
       h('div', { class: 'actions' }, link('Импортировать новый пакет', '#releases', { tone: 'quiet', symbol: 'upload' })));
   }
 

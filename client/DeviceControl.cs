@@ -1113,11 +1113,17 @@ internal sealed class DeviceControlEngine
             return;
         try
         {
-            var batch = store.PeekEvents(50);
-            if (batch.Count == 0)
-                return;
-            await server.SendAsync(registration.Credentials, batch.Select(item => item.Event).ToArray(), cancellationToken);
-            store.AcknowledgeEvents(batch.Select(item => item.Path));
+            var budget = System.Diagnostics.Stopwatch.StartNew();
+            for (var batches = 0; batches < 3 && budget.Elapsed < TimeSpan.FromSeconds(3); batches++)
+            {
+                var batch = store.PeekEvents(100);
+                if (batch.Count == 0)
+                    return;
+                await server.SendAsync(registration.Credentials, batch.Select(item => item.Event).ToArray(), cancellationToken);
+                store.AcknowledgeEvents(batch.Select(item => item.Path));
+                if (batch.Count < 100)
+                    return;
+            }
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or IOException or
             InvalidDataException or JsonException)
@@ -1148,7 +1154,14 @@ internal sealed class DeviceControlEngine
                     store.AcknowledgeShadows([(path, shadow)]);
                     continue;
                 }
-                await server.SendShadowCopyAsync(registration.Credentials, shadow, cancellationToken);
+                try
+                {
+                    await server.SendShadowCopyAsync(registration.Credentials, shadow, cancellationToken);
+                }
+                catch (MediaRejectedException)
+                {
+                    // Permanently rejected shadow is dropped so it does not block the remaining queue.
+                }
                 store.AcknowledgeShadows([(path, shadow)]);
             }
         }

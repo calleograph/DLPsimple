@@ -47,6 +47,8 @@ internal static class VisualMaterials
         var digest = Secrets.Digest(ticket);
         await using var db = await store.Open();
         var source = await Devices.Authenticate(db, http);
+        var sourceKind = await Store.Scalar<string>(db, "SELECT source_kind FROM devices WHERE id=$1", source);
+        await Devices.RequireLatestAgentVersion(db, source, sourceKind);
         var permission = await ReadPermission(db, digest, source, false);
         if (http.Request.Headers.TryGetValue("X-DLP-Visual-Event", out var eventHeader) &&
             (!Guid.TryParseExact(eventHeader.ToString(), "D", out var eventId) || eventId != permission.EventId))

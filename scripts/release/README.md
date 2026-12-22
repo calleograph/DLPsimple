@@ -36,6 +36,7 @@
 - `server-image.tar.gz` содержит протестированный Linux-образ для автономной установки. После `docker load` он доступен под тегом `ghcr.io/calleograph/dlpsimple-server:X.Y.Z`.
 - `install-release.sh` проверяет и устанавливает опубликованный комплект. Получите скрипт и публичный ключ из доверенного источника.
 - `server-release.json` содержит версию, ссылку `ghcr.io/calleograph/dlpsimple-server@sha256:…`, число SQL-миграций из тега и минимальную серверную версию `0.1.0`. Его подпись — `server-release.json.sig`.
+- `DLPsimple-Agent-linux-x64.tar.gz` и `.sig` содержат Linux-агента (`dlpsimple-agent/{VERSION,dlpsimple_agent.py,dlpsimple_update.py,preload.c,agent-install.sh,systemd/*}`); подписываются тем же ключом, что и `SHA256SUMS`, а импорт проверяет подпись и сохраняет поля `linuxName/linuxSha256/linuxSize/linuxSignature` для автообновления `/device/update`. Пакет собирается `scripts/release/build-linux-agent-package.sh` из того же тега; версия внутри равна `VERSION`.
 - `DLPsimple-Setup-win-x64.exe` содержит автономный Windows-клиент. `DLPsimple-Agent-win-x64.msi` — нативный MSI для GPO/SCCM/Intune, собирается WiX 3.14 и подписывается тем же сертификатом. `DLPsimple-InstallerTool-win-x64.exe` — портативная однофайловая утилита удалённой установки без сохранения секретов. В режимах Authenticode подписываются все три пакета и собственные исполняемые файлы клиента.
 - `server.spdx.json` и `windows.spdx.json` содержат спецификации компонентов. `SHA256SUMS` включает хеши комплекта и подписан отдельным файлом `SHA256SUMS.sig`.
 

@@ -60,8 +60,6 @@ internal static class Program
     }
 }
 
-internal sealed record CachedPolicy(Guid DeviceId, ClientPolicy Policy, DateTime Since, DateTime ReceivedAt);
-
 internal sealed class AgentContext : ApplicationContext
 {
     internal static readonly string ConfigurationPath = Path.Combine(
@@ -298,7 +296,7 @@ internal sealed class AgentContext : ApplicationContext
                     session.Boundary(flush: ActivePolicy is not null);
                     keyboard.Boundary(flush: ActivePolicy is not null);
                     screenStatus = "waiting-for-sample";
-                    cachedPolicy = new CachedPolicy(registered.Credentials.DeviceId, policy, now, now);
+                    cachedPolicy = CachedPolicyTransition.Next(cachedPolicy, registered.Credentials.DeviceId, policy, now);
                 }
                 credentialRejected = false;
                 if (!CaptureAllowed)
@@ -334,12 +332,18 @@ internal sealed class AgentContext : ApplicationContext
                 var pendingRecordings = ActivePolicy is not null ? storage.PeekRecordings(10) : [];
                 try
                 {
-                    var batch = storage.Peek(50);
-                    if (batch.Count != 0)
+                    var budget = System.Diagnostics.Stopwatch.StartNew();
+                    for (var batches = 0; batches < 50 && budget.Elapsed < TimeSpan.FromSeconds(4); batches++)
                     {
+                        if (storage.Count == 0)
+                            break;
+                        var batch = storage.Peek(100);
+                        if (batch.Count == 0)
+                            break;
                         await server.SendAsync(registered.Credentials, batch.Select(item => item.Event).ToArray(), stop.Token);
                         storage.Acknowledge(batch);
                     }
+                    queueFault = null;
                 }
                 catch (Exception exception) when (NetworkFailure(exception) && !Rejected(exception) && !stop.IsCancellationRequested)
                 {
@@ -352,8 +356,17 @@ internal sealed class AgentContext : ApplicationContext
                     {
                         var captures = storage.PeekCaptures(50);
                         foreach (var capture in captures)
-                            await server.SendScreenCaptureAsync(registered.Credentials, capture.Capture, stop.Token);
-                        storage.Acknowledge(captures);
+                        {
+                            try
+                            {
+                                await server.SendScreenCaptureAsync(registered.Credentials, capture.Capture, stop.Token);
+                            }
+                            catch (MediaRejectedException)
+                            {
+                                // Permanently rejected media is dropped so one bad capture does not block the queue.
+                            }
+                            storage.Acknowledge([capture]);
+                        }
                     }
                     catch (Exception exception) when (NetworkFailure(exception) && !Rejected(exception) && !stop.IsCancellationRequested)
                     {
@@ -390,13 +403,23 @@ internal sealed class AgentContext : ApplicationContext
                     try
                     {
                         var shadows = storage.PeekShadows(20);
-                        if (shadows.Count != 0)
+                        foreach (var shadow in shadows)
                         {
-                            foreach (var shadow in shadows.Where(item => item.Shadow.Category == "file"
+                            var allowed = shadow.Shadow.Category == "file"
                                 ? shadowPolicy.Allows("file") && shadowPolicy.FileShadowCopyEnabled
-                                : shadowPolicy.Allows("print") && shadowPolicy.PrintShadowEnabled))
-                                await server.SendShadowCopyAsync(registered.Credentials, shadow.Shadow, stop.Token);
-                            storage.AcknowledgeShadows(shadows);
+                                : shadowPolicy.Allows("print") && shadowPolicy.PrintShadowEnabled;
+                            if (allowed)
+                            {
+                                try
+                                {
+                                    await server.SendShadowCopyAsync(registered.Credentials, shadow.Shadow, stop.Token);
+                                }
+                                catch (MediaRejectedException)
+                                {
+                                    // Permanently rejected media is dropped so one bad shadow does not block the queue.
+                                }
+                            }
+                            storage.AcknowledgeShadows([shadow]);
                         }
                     }
                     catch (Exception exception) when (NetworkFailure(exception) && !Rejected(exception) && !stop.IsCancellationRequested)

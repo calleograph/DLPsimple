@@ -1697,7 +1697,7 @@ td { line-height: 1.32; }
 .event-card .actions { gap: 4px; }
 .event-card .actions .button { min-height: 30px; padding: 3px 7px; font-size: .78rem; }
 
-.chronology-sticky { position: sticky; top: 44px; z-index: 15; display: grid; gap: 4px; margin-inline: -4px; padding: 4px; border-radius: 8px; background: color-mix(in srgb, var(--ground) 92%, transparent); backdrop-filter: blur(6px); }
+.chronology-sticky { position: sticky; top: 0; z-index: 15; display: grid; gap: 4px; margin-inline: -4px; padding: 4px; border-radius: 8px; background: color-mix(in srgb, var(--ground) 92%, transparent); backdrop-filter: blur(6px); }
 .chronology-sticky.has-open-panel { box-shadow: 0 8px 22px #10202e1f; }
 .chronology-sticky .events-quick-bar { padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
 .chronology-sticky .chronology-tools > details { background: var(--surface); border-radius: 8px; }
@@ -1747,7 +1747,7 @@ td { line-height: 1.32; }
 :root[data-density='standard'] .ws-day { min-height: 38px; }
 @media (max-width: 760px) {
   .density-control .density-label { display: none; }
-  .chronology-sticky { top: 40px; }
+  .chronology-sticky { top: 0; }
   .action-menu-panel { position: fixed; left: 10px; right: 10px; top: auto; bottom: 10px; max-width: none; }
   .event-card-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 6px; }
   .calendar-view { max-width: 360px; padding: 6px; }
@@ -1780,4 +1780,137 @@ td { line-height: 1.32; }
   .event-thumb.is-compact { width: 70px; }
   .chronology-modes label span { display: flex; align-items: center; justify-content: center; min-height: 40px; }
   .context-menu a, .action-menu-panel .button { min-height: 40px; }
+}
+
+/* Chronology pagination, operations filter, compact source status and safe grid sizing */
+.ws-telemetry-body > *, .ws-main > *, .ws-feed, .ws-table-view { min-width: 0; max-width: 100%; }
+.ws-table-view .table-scroll { width: 100%; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.events-table-wrap { min-width: 0; }
+.events-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 8px 12px; border-top: 1px solid var(--border); }
+.events-more:empty { display: none; }
+.events-more .button { flex: none; }
+.events-pager { justify-content: flex-start; }
+.events-pager.is-top { border-top: 0; border-bottom: 1px solid var(--border); }
+.timeline-view .events-more { padding: 8px 0 0; }
+.operations-filter { padding-top: 0; }
+.operations-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; padding: 8px 12px; border-top: 1px solid var(--border); }
+.source-status-list { display: flex; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.source-status-pair { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.source-status-pair code { color: var(--muted); font-size: .78rem; overflow-wrap: anywhere; }
+.source-status-pair .pill { font-size: .74rem; }
+
+@media (max-width: 760px) {
+  .chronology-sticky { margin-inline: 0; padding: 3px; gap: 3px; }
+  .chronology-sticky .events-quick-bar { padding: 4px 6px; gap: 4px 6px; }
+  .chronology-sticky .chronology-tools { gap: 4px; }
+  .chronology-sticky .chronology-tools > details { flex: 1 1 140px; }
+  .chronology-sticky .chronology-tools > details > summary { padding: 4px 7px; }
+}
+
+@media (max-width: 560px) {
+  /* Readable floor for labels (12px) and metadata/explanations (11px) */
+  .button { font-size: max(12px, .78rem); }
+  .toolbar .button { font-size: max(12px, .76rem); }
+  .page-header .actions .button { font-size: max(12px, .76rem); }
+  .toolbar-organization { font-size: max(12px, .78rem); }
+  .page-header p { font-size: max(11px, .78rem); }
+  .disclosure > summary { font-size: max(12px, .8rem); }
+  .field > label, legend { font-size: max(12px, .76rem); }
+  .field small { font-size: max(11px, .7rem); }
+  .checkbox { font-size: max(12px, .78rem); }
+  .nav-link { font-size: max(12px, .8rem); }
+  .nav-group > p { font-size: max(11px, .68rem); }
+  .sidebar-account small { font-size: max(11px, .7rem); }
+  .text-block { font-size: max(12px, .8rem); }
+  .notice { font-size: max(11px, .78rem); }
+  .empty { font-size: max(11px, .8rem); }
+  .count { font-size: max(11px, .74rem); }
+  .pill { font-size: max(11px, .68rem); }
+  table { font-size: max(12px, .76rem); }
+  th { font-size: max(12px, .68rem); }
+  .table-responsive .table-cell-label { font-size: max(12px, .72rem); }
+  .table-responsive .table-cell-value { font-size: max(12px, .8rem); }
+  .key-values dt { font-size: max(12px, .74rem); }
+  .key-values dd { font-size: max(12px, .78rem); }
+  .operation-log { font-size: max(11px, .78rem); }
+  .user-event-meta { font-size: max(11px, .78rem); }
+  .install-hub .text-block, .install-steps { font-size: max(11px, .78rem); }
+  .remote-step-number { font-size: max(11px, .72rem); }
+  .remote-method h3 { font-size: max(12px, .78rem); }
+  .remote-target-results li { font-size: max(11px, .78rem); }
+
+  .overview-metrics .metric dt { font-size: max(12px, .72rem); }
+  .overview-metrics .metric small { font-size: max(11px, .66rem); }
+  .overview-shortcuts strong, .overview-checks strong { font-size: max(12px, .78rem); }
+  .overview-shortcuts small, .overview-checks small { font-size: max(11px, .68rem); }
+  .recent-events time, .recent-events small, .recent-events .disclosure > summary { font-size: max(11px, .7rem); }
+  .recent-events strong { font-size: max(12px, .8rem); }
+
+  .events-presets .button { font-size: max(12px, .72rem); }
+  .chronology-page .chronology-modes label span { font-size: max(12px, .74rem); }
+  .chronology-page .chronology-note { font-size: max(11px, .72rem); }
+  .chronology-page .event-scope { font-size: max(11px, .76rem); }
+  .calendar-note { font-size: max(11px, .76rem); }
+  .calendar-day strong { font-size: max(12px, .8rem); }
+  .calendar-day small { font-size: max(11px, .62rem); }
+  .event-card-head time, .event-card-meta { font-size: max(11px, .74rem); }
+  .event-card-title { font-size: max(12px, .86rem); }
+  .event-card .key-values div { font-size: max(11px, .76rem); }
+  .event-card .key-values dt { font-size: max(12px, .74rem); }
+  .event-card .key-values dd { font-size: max(11px, .78rem); }
+  .event-card .disclosure > summary { font-size: max(12px, .76rem); }
+  .event-card .metadata { font-size: max(11px, .72rem); }
+  .event-card .actions .button { font-size: max(12px, .78rem); }
+  .calendar-toolbar .button { font-size: max(12px, .78rem); }
+
+  .summary-controls .field > label { font-size: max(12px, .7rem); }
+  .summary-controls .form-actions .button { font-size: max(12px, .72rem); }
+  .summary-controls > .subtle { font-size: max(11px, .74rem); }
+  .summary-period-label { font-size: max(11px, .76rem); }
+  .summary-kpi-label { font-size: max(12px, .68rem); }
+  .summary-kpi small { font-size: max(11px, .64rem); }
+  .summary-tab { font-size: max(12px, .7rem); }
+  .summary-note .subtle { font-size: max(11px, .78rem); }
+
+  .ws-crumb .button { font-size: max(12px, .72rem); }
+  .ws-hero-sub { font-size: max(11px, .74rem); }
+  .ws-identity { font-size: max(11px, .7rem); }
+  .ws-actions .button { font-size: max(12px, .72rem); }
+  .ws-view-button { font-size: max(12px, .7rem); }
+  .ws-summary-item dt { font-size: max(12px, .62rem); }
+  .ws-summary-item dd { font-size: max(12px, .78rem); }
+  .ws-summary-item small { font-size: max(11px, .6rem); }
+  .ws-telemetry-sub { font-size: max(11px, .68rem); }
+  .ws-cal-title { font-size: max(12px, .82rem); }
+  .ws-cal-table th { font-size: max(11px, .7rem); }
+  .ws-cal-note { font-size: max(11px, .64rem); }
+  .ws-day strong { font-size: max(12px, .72rem); }
+  .ws-day small { font-size: max(11px, .56rem); }
+  .ws-day-summary { font-size: max(11px, .72rem); }
+  .ws-chip { font-size: max(12px, .68rem); }
+  .ws-chip small { font-size: max(11px, .62rem); }
+  .ws-card-head { font-size: max(11px, .68rem); }
+  .ws-card-title { font-size: max(12px, .82rem); }
+  .ws-card-meta { font-size: max(11px, .72rem); }
+  .ws-card-meta code { font-size: max(11px, .7rem); }
+  .ws-tag { font-size: max(11px, .7rem); }
+  .ws-shot-meta { font-size: max(11px, .72rem); }
+  .ws-shot-fail { font-size: max(11px, .78rem); }
+  .ws-card .disclosure > summary { font-size: max(12px, .75rem); }
+  .ws-card .metadata { font-size: max(11px, .72rem); }
+  .ws-card .key-values div { font-size: max(11px, .8rem); }
+  .ws-card .key-values dt { font-size: max(11px, .78rem); }
+  .ws-error-line, .ws-muted { font-size: max(11px, .78rem); }
+  .ws-line { font-size: max(11px, .8rem); }
+  .ws-typed { font-size: max(11px, .78rem); }
+  .ws-url { font-size: max(11px, .76rem); }
+  .ws-app-ver { font-size: max(11px, .74rem); }
+  .ws-dialog-sub { font-size: max(11px, .72rem); }
+  .ws-tab { font-size: max(12px, .7rem); }
+  .user-activity-summary { font-size: max(11px, .78rem); }
+  .user-shot span { font-size: max(11px, .68rem); }
+  .devices-page .cell-stack > small.device-mobile-meta { font-size: max(11px, .72rem); }
+  .devices-page .table-scroll .disclosure > summary { font-size: max(12px, .74rem); }
+  .source-status-pair code { font-size: max(11px, .78rem); }
+  .source-status-pair .pill { font-size: max(11px, .74rem); }
 }

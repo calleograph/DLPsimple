@@ -54,10 +54,13 @@ internal sealed class ReleaseCatalog
                     item.TryGetProperty("prerelease", out var prerelease) && prerelease.ValueKind == JsonValueKind.True,
                     item.TryGetProperty("published_at", out var published) && published.TryGetDateTimeOffset(out var stamp)
                         ? stamp : null, notes[..Math.Min(notes.Length, 8000)], $"https://github.com/calleograph/DLPsimple/releases/tag/{tag}",
-                    names.Contains("DLPsimple-Setup-win-x64.exe") && names.Contains("SHA256SUMS") && names.Contains("SHA256SUMS.sig")));
+                    names.Contains("DLPsimple-Setup-win-x64.exe") && names.Contains("SHA256SUMS") && names.Contains("SHA256SUMS.sig"),
+                    names.Contains("DLPsimple-Agent-linux-x64.tar.gz") &&
+                    names.Contains("DLPsimple-Agent-linux-x64.tar.gz.sig") &&
+                    names.Contains("SHA256SUMS") && names.Contains("SHA256SUMS.sig")));
             }
             cache = new Catalog(Administration.Version, DateTimeOffset.UtcNow,
-                releases.OrderByDescending(r => Version.Parse(r.Version)).ToArray());
+                releases.OrderByDescending(r => Version.Parse(r.Version)).Take(1).ToArray());
             return Results.Ok(cache);
         }
         catch (Exception ex) when (ex is HttpRequestException or JsonException ||
@@ -73,5 +76,5 @@ internal sealed class ReleaseCatalog
 
     private sealed record Catalog(string Installed, DateTimeOffset CheckedAt, Release[] Releases);
     private sealed record Release(string Tag, string Version, bool Upgrade, bool Prerelease, DateTimeOffset? PublishedAt,
-        string Notes, string Url, bool HasWindowsPackage);
+        string Notes, string Url, bool HasWindowsPackage, bool HasLinuxPackage);
 }

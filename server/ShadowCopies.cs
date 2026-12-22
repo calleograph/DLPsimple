@@ -25,8 +25,9 @@ internal static partial class ShadowCopies
         await using var tx = await db.BeginTransactionAsync(http.RequestAborted);
         var device = await Devices.Authenticate(db, http, lockRow: true);
         var registration = await Store.Json(db, """
-            SELECT jsonb_build_object('group',group_name)::text FROM devices WHERE id=$1
+            SELECT jsonb_build_object('group',group_name,'kind',source_kind)::text FROM devices WHERE id=$1
             """, device);
+        await Devices.RequireLatestAgentVersion(db, device, registration.GetProperty("kind").GetString());
         var policy = await Administration.DevicePolicy(db, registration.GetProperty("group").GetString()!, "windows");
         var allowed = policy.GetProperty("enabled").GetBoolean() &&
             policy.GetProperty("categories").EnumerateArray().Any(item => item.GetString() == kind) &&

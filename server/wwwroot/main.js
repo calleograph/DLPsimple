@@ -100,7 +100,7 @@ function densityControl() {
     density = density === 'compact' ? 'standard' : 'compact';
     renderDensity(control);
     try { localStorage.setItem('dlp-density', density); } catch { /* Keep the mode for the current page. */ }
-  } }, icon('settings', 17), h('span', { class: 'density-label' }, 'Плотно'));
+  } }, icon('density', 17), h('span', { class: 'density-label' }, 'Плотно'));
   renderDensity(control);
   return control;
 }

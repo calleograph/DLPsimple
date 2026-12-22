@@ -130,6 +130,7 @@ class HttpClientTests(unittest.TestCase):
                                          {"version": "0.24.0"}, token="secret-token"))
         self.assertEqual(seen["method"], "POST")
         self.assertEqual(seen["headers"]["Authorization"], "Bearer secret-token")
+        self.assertEqual(seen["headers"]["X-DLP-Agent-Version"], agent_mod.VERSION)
         self.assertEqual(json.loads(seen["data"].decode()), {"version": "0.24.0"})
 
 

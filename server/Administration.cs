@@ -940,7 +940,8 @@ internal static class Administration
 
     private static async Task<IResult> Releases()
     {
-        var items = await ReadReleases();
+        var latest = await LatestRelease();
+        ClientRelease[] items = latest is null ? [] : [latest];
         return Results.Ok(items.Select(x => new
         {
             x.Version, x.Name, x.Sha256, x.Size, x.ReleasedAt, x.Notes, x.CompatibleServer,
@@ -948,14 +949,18 @@ internal static class Administration
             x.MsiName, x.MsiSha256, x.MsiSize,
             msiDownloadUrl = x.MsiName is null ? null : "/api/v1/client-releases/" + Uri.EscapeDataString(x.MsiName),
             x.ToolName, x.ToolSha256, x.ToolSize,
-            toolDownloadUrl = x.ToolName is null ? null : "/api/v1/client-releases/" + Uri.EscapeDataString(x.ToolName)
+            toolDownloadUrl = x.ToolName is null ? null : "/api/v1/client-releases/" + Uri.EscapeDataString(x.ToolName),
+            x.LinuxName, x.LinuxSha256, x.LinuxSize, x.LinuxSignature,
+            linuxDownloadUrl = x.LinuxName is null ? null : "/api/v1/client-releases/" + Uri.EscapeDataString(x.LinuxName)
         }));
     }
 
     private static async Task<IResult> Download(string filename, HttpContext http, Store store)
     {
-        var item = (await ReadReleases()).SingleOrDefault(x => x.Name == filename || x.MsiName == filename || x.ToolName == filename)
-            ?? throw new RequestError("Пакет не найден в локальном доверенном каталоге.", 404);
+        var item = await LatestRelease();
+        if (item is null || filename != item.Name && filename != item.MsiName && filename != item.ToolName &&
+            filename != item.LinuxName)
+            throw new RequestError("Пакет не найден в локальном доверенном каталоге.", 404);
         await using var db = await store.Open();
         return await Package(item, http.RequestAborted, () => Store.Audit(db, Accounts.Actor(http), "download_client", filename), filename);
     }
@@ -966,9 +971,10 @@ internal static class Administration
         var name = filename ?? item.Name;
         var isMsi = name == item.MsiName;
         var isTool = name == item.ToolName;
-        var sha256 = isTool ? item.ToolSha256 : isMsi ? item.MsiSha256 : item.Sha256;
-        var size = isTool ? item.ToolSize : isMsi ? item.MsiSize : item.Size;
-        if ((name != item.Name && !isMsi && !isTool) || sha256 is null || size is null)
+        var isLinux = name == item.LinuxName;
+        var sha256 = isLinux ? item.LinuxSha256 : isTool ? item.ToolSha256 : isMsi ? item.MsiSha256 : item.Sha256;
+        var size = isLinux ? item.LinuxSize : isTool ? item.ToolSize : isMsi ? item.MsiSize : item.Size;
+        if ((name != item.Name && !isMsi && !isTool && !isLinux) || sha256 is null || size is null)
             throw new RequestError("Пакет не найден в локальном доверенном каталоге.", 404);
         var path = Path.Combine(ReleaseDir(), name);
         var stream = File.OpenRead(path);
@@ -1017,8 +1023,69 @@ internal static class Administration
                 item.ToolName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && item.ToolName.All(ch =>
                     char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_') &&
                 item.ToolSha256 is { Length: 64 } && item.ToolSha256.All(Uri.IsHexDigit) && item.ToolSize > 0 &&
-                new FileInfo(Path.Combine(directory, item.ToolName)) is { Exists: true, LinkTarget: null }))
+                new FileInfo(Path.Combine(directory, item.ToolName)) is { Exists: true, LinkTarget: null }) &&
+            ValidLinuxEntry(item, directory))
             .DistinctBy(x => x.Name).ToArray();
+    }
+
+    private static bool ValidLinuxEntry(ClientRelease item, string directory)
+    {
+        if (item.LinuxName is null && item.LinuxSha256 is null && item.LinuxSize is null && item.LinuxSignature is null)
+            return true;
+        if (item.LinuxName is not { Length: > 4 and <= 128 } linuxName ||
+            linuxName != $"DLPsimple-Agent-v{item.Version}-linux-x64.tar.gz" ||
+            !linuxName.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_') ||
+            item.LinuxSha256 is not { Length: 64 } linuxSha || !linuxSha.All(Uri.IsHexDigit) ||
+            item.LinuxSize is not (> 0 and <= 64 * 1024 * 1024) ||
+            item.LinuxSignature is not { Length: >= 32 and <= 2048 } linuxSignature ||
+            !linuxSignature.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '+' or '/' or '='))
+            return false;
+        return new FileInfo(Path.Combine(directory, linuxName)) is { Exists: true, LinkTarget: null };
+    }
+
+    internal static bool IsCompatible(ClientRelease item) =>
+        System.Version.TryParse(item.Version, out _) &&
+        System.Version.TryParse(item.CompatibleServer, out var minimum) &&
+        System.Version.Parse(Version) >= minimum;
+
+    internal static bool IsWindowsPackage(ClientRelease item)
+    {
+        if (!System.Version.TryParse(item.Version, out var version) || version.Build < 0 || version.Revision >= 0 ||
+            version.ToString(3) != item.Version ||
+            item.Name != $"DLPsimple-Setup-v{item.Version}-win-x64.exe" ||
+            item.Sha256 is not { Length: 64 } sha || !sha.All(Uri.IsHexDigit) ||
+            item.Size is not (> 0 and <= 256 * 1024 * 1024))
+            return false;
+        return true;
+    }
+
+    internal static bool IsLinuxPackage(ClientRelease item)
+    {
+        if (!System.Version.TryParse(item.Version, out var version) || version.Build < 0 || version.Revision >= 0 ||
+            version.ToString(3) != item.Version ||
+            item.LinuxName != $"DLPsimple-Agent-v{item.Version}-linux-x64.tar.gz" ||
+            item.LinuxSha256 is not { Length: 64 } sha || !sha.All(Uri.IsHexDigit) ||
+            item.LinuxSize is not (> 0 and <= 64 * 1024 * 1024) ||
+            item.LinuxSignature is not { Length: >= 32 and <= 2048 } signature ||
+            !signature.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '+' or '/' or '='))
+            return false;
+        return true;
+    }
+
+    internal static async Task<ClientRelease?> LatestRelease()
+    {
+        var releases = (await ReadReleases()).Where(item => IsCompatible(item) && IsWindowsPackage(item));
+        return releases.OrderByDescending(item => System.Version.Parse(item.Version))
+            .ThenByDescending(item => item.ReleasedAt).FirstOrDefault();
+    }
+
+    internal static Task<ClientRelease?> LatestWindowsRelease() => LatestRelease();
+
+    internal static async Task<ClientRelease?> LatestLinuxRelease()
+    {
+        var releases = (await ReadReleases()).Where(item => IsCompatible(item) && IsLinuxPackage(item));
+        return releases.OrderByDescending(item => System.Version.Parse(item.Version))
+            .ThenByDescending(item => item.ReleasedAt).FirstOrDefault();
     }
 
     internal sealed record SettingInput(string? Organization, string? Timezone, int RetentionDays, string? PublicOrigin,
@@ -1060,5 +1127,6 @@ internal static class Administration
     internal sealed record ClientRelease(string Version, string Name, string Sha256, long Size,
         DateTimeOffset ReleasedAt, string Notes, string CompatibleServer,
         string? MsiName = null, string? MsiSha256 = null, long? MsiSize = null,
-        string? ToolName = null, string? ToolSha256 = null, long? ToolSize = null);
+        string? ToolName = null, string? ToolSha256 = null, long? ToolSize = null,
+        string? LinuxName = null, string? LinuxSha256 = null, long? LinuxSize = null, string? LinuxSignature = null);
 }

@@ -101,8 +101,8 @@ function Invoke-Download {
 
     $current = Get-ClientVersion
     $currentSignature = Get-AuthenticodeSignature -LiteralPath $client
-    if (!$currentSignature.SignerCertificate) {
-        Write-AutoUpdateLog 'skipped-unsigned-client'
+    if ($currentSignature.Status -ne 'Valid' -or !$currentSignature.SignerCertificate) {
+        Write-AutoUpdateLog 'skipped-invalid-client-signature'
         return
     }
     $signer = $currentSignature.SignerCertificate.Thumbprint
@@ -127,9 +127,26 @@ function Invoke-Download {
     if ("$($plan.version)" -notmatch '^[0-9]{1,6}(\.[0-9]{1,6}){2}$' -or
         ![Version]::TryParse($plan.version, [ref]$target) -or
         "$($plan.sha256)" -notmatch '^[0-9A-Fa-f]{64}$' -or
-        $plan.size -isnot [ValueType] -or $plan.size -lt 1 -or $plan.size -gt 256MB -or
-        "$($plan.downloadUrl)" -ne '/api/v1/device/update/package') {
-        throw 'invalid-plan'
+        $plan.size -isnot [ValueType] -or $plan.size -lt 1 -or $plan.size -gt 256MB) {
+        Clear-PendingUpdate
+        Write-AutoUpdateLog 'plan-invalid: pending update cleared'
+        return
+    }
+    $expectedDownloadUrl = '/api/v1/device/update/package?version=' + $target.ToString(3)
+    $planDownloadUrl = [string]$plan.downloadUrl
+    if ($planDownloadUrl -ne '/api/v1/device/update/package' -and $planDownloadUrl -ne $expectedDownloadUrl) {
+        Clear-PendingUpdate
+        Write-AutoUpdateLog 'plan-mismatch: pending update cleared'
+        return
+    }
+    $packageUri = [Uri]::new($registration.Origin, $planDownloadUrl)
+    if ($packageUri.Scheme -ne 'https' -or
+        $packageUri.GetLeftPart([UriPartial]::Authority) -ne $registration.Origin.GetLeftPart([UriPartial]::Authority) -or
+        $packageUri.AbsolutePath -ne '/api/v1/device/update/package' -or
+        ($packageUri.Query -ne '' -and $packageUri.Query -ne ('?version=' + $target.ToString(3)))) {
+        Clear-PendingUpdate
+        Write-AutoUpdateLog 'plan-origin-mismatch: pending update cleared'
+        return
     }
     if ($target -le $current) {
         Clear-PendingUpdate
@@ -144,9 +161,15 @@ function Invoke-Download {
     $script:staging = $staging
     Remove-Item -LiteralPath $pendingManifest, $staging -Force -ErrorAction SilentlyContinue
 
-    $response = $script:http.GetAsync([Uri]::new($registration.Origin, '/api/v1/device/update/package'),
+    $response = $script:http.GetAsync($packageUri,
         [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $script:deadline.Token).GetAwaiter().GetResult()
     try {
+        if ($response.StatusCode -eq [Net.HttpStatusCode]::Conflict) {
+            Clear-PendingUpdate
+            $script:staging = $null
+            Write-AutoUpdateLog 'package-changed: server returned 409, retry on next run'
+            return
+        }
         $null = $response.EnsureSuccessStatusCode()
         if ($response.Content.Headers.ContentLength -ne $plan.size) { throw 'unexpected-size' }
         $incoming = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
@@ -166,8 +189,8 @@ function Invoke-Download {
     $actualHash = (Get-FileHash -LiteralPath $staging -Algorithm SHA256).Hash
     if ($actualHash -ne ([string]$plan.sha256).ToUpperInvariant()) { throw 'hash-mismatch' }
     $signature = Get-AuthenticodeSignature -LiteralPath $staging
-    if (!$signature.SignerCertificate -or $signature.SignerCertificate.Thumbprint -ne $signer -or
-        $signature.Status -in @('NotSigned', 'HashMismatch', 'NotSupportedFileFormat')) {
+    if ($signature.Status -ne 'Valid' -or !$signature.SignerCertificate -or
+        $signature.SignerCertificate.Thumbprint -ne $signer) {
         throw 'signature-mismatch'
     }
     $packageInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($staging)
@@ -212,9 +235,9 @@ function Invoke-Apply {
     if ($actualHash -ne ([string]$manifest.sha256).ToUpperInvariant()) { throw 'pending-hash-mismatch' }
     $currentSignature = Get-AuthenticodeSignature -LiteralPath $client
     $signature = Get-AuthenticodeSignature -LiteralPath $pendingPackage
-    if (!$currentSignature.SignerCertificate -or !$signature.SignerCertificate -or
-        $signature.SignerCertificate.Thumbprint -ne $currentSignature.SignerCertificate.Thumbprint -or
-        $signature.Status -in @('NotSigned', 'HashMismatch', 'NotSupportedFileFormat')) {
+    if ($currentSignature.Status -ne 'Valid' -or $signature.Status -ne 'Valid' -or
+        !$currentSignature.SignerCertificate -or !$signature.SignerCertificate -or
+        $signature.SignerCertificate.Thumbprint -ne $currentSignature.SignerCertificate.Thumbprint) {
         throw 'pending-signature-mismatch'
     }
     $packageInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($pendingPackage)
@@ -257,7 +280,7 @@ if ($Install) {
         (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($commonArgs + ' -Download')),
         (New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ($commonArgs + ' -Apply'))
     )
-    $trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(5)) -RepetitionInterval (New-TimeSpan -Minutes 30) `
+    $trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddMinutes(1)) -RepetitionInterval (New-TimeSpan -Minutes 5) `
         -RepetitionDuration (New-TimeSpan -Days 3650)
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `

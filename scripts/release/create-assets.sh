@@ -31,10 +31,15 @@ git archive --format=tar HEAD -- \
 git show HEAD:scripts/install-release.sh >"$out/install-release.sh"
 chmod 0755 "$out/install-release.sh"
 
+linux_agent="DLPsimple-Agent-linux-x64.tar.gz"
+scripts/release/build-linux-agent-package.sh "$out"
+[[ "$(tar -xOzf "$out/$linux_agent" dlpsimple-agent/VERSION)" == "$version" ]]
+openssl dgst -sha256 -sign "$key" -passin pass: -out "$out/$linux_agent.sig" "$out/$linux_agent"
+
 (
     cd -- "$out"
     files=("$bundle" server-image.tar.gz install-release.sh server-release.json server-release.json.sig DLPsimple-Setup-win-x64.exe
-        server.spdx.json windows.spdx.json)
+        "$linux_agent" "$linux_agent.sig" server.spdx.json windows.spdx.json)
     if [[ -f DLPsimple-Agent-win-x64.msi ]]; then
         files+=(DLPsimple-Agent-win-x64.msi)
     fi
@@ -50,4 +55,5 @@ chmod 0755 "$out/install-release.sh"
     openssl pkey -in "$key" -passin pass: -pubout -out "$key.pub"
     openssl dgst -sha256 -verify "$key.pub" -signature server-release.json.sig server-release.json
     openssl dgst -sha256 -verify "$key.pub" -signature SHA256SUMS.sig SHA256SUMS
+    openssl dgst -sha256 -verify "$key.pub" -signature "$linux_agent.sig" "$linux_agent"
 )

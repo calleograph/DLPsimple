@@ -297,11 +297,10 @@ internal static partial class Devices
         if (input.Minutes is { } supplied && (supplied is < 1 or > 120))
             throw new RequestError("Срок действия кода должен составлять от 1 до 120 минут.");
         var group = Store.Require(input.Group, "Группа", 80, 0);
-        var releases = (await Administration.ReadReleases()).Where(item =>
-            Version.TryParse(item.CompatibleServer, out var minimum) && Version.Parse(Administration.Version) >= minimum).ToArray();
+        var latest = await Administration.LatestWindowsRelease();
         var item = input.Package is { Length: > 0 } name
-            ? releases.SingleOrDefault(release => release.Name == name)
-            : releases.OrderByDescending(release => release.ReleasedAt).FirstOrDefault();
+            ? latest is not null && latest.Name == name ? latest : null
+            : latest;
         if (item is null)
             throw new RequestError("Нужный установочный пакет Windows не найден в локальном каталоге. Сформируйте пакет в разделе «Пакеты Windows».", 409);
         var path = Path.Combine(Administration.ReleaseDir(), item.Name);
@@ -590,6 +589,20 @@ internal static partial class Devices
         return names;
     }
 
+    internal static async Task RequireLatestAgentVersion(NpgsqlConnection db, Guid deviceId, string? sourceKind)
+    {
+        Administration.ClientRelease? latest = sourceKind switch
+        {
+            "windows" => await Administration.LatestWindowsRelease(),
+            "linux" => await Administration.LatestLinuxRelease(),
+            _ => null
+        };
+        if (latest is null) return;
+        var version = await Store.Scalar<string>(db, "SELECT version FROM devices WHERE id=$1", deviceId);
+        if (version != latest.Version)
+            throw new RequestError($"Версия агента {version} устарела. Обновите агент до {latest.Version}.", 426);
+    }
+
     private static async Task<IResult> Ingest(Batch input, HttpContext http, Store store, Secrets secrets,
         StorageLimits limits)
     {
@@ -600,6 +613,7 @@ internal static partial class Devices
         var device = await Authenticate(db, http, lockRow: true);
         await limits.Check(db, http.RequestAborted);
         var sourceKind = await Store.Scalar<string>(db, "SELECT source_kind FROM devices WHERE id=$1", device);
+        await RequireLatestAgentVersion(db, device, sourceKind);
         var deviceHostname = await Store.Scalar<string>(db, "SELECT hostname FROM devices WHERE id=$1", device) ?? "";
         var browserBinding = sourceKind == "browser" ? await ReadBrowserBinding(db, device) : null;
         var exchangeScope = sourceKind == "exchange" ? await Store.Scalar<string>(db,
@@ -621,6 +635,8 @@ internal static partial class Devices
         var accountNames = await LoadAccountNames(db, device);
         foreach (var entry in input.Events)
         {
+            try
+            {
             if (entry is null || entry.Id == Guid.Empty || entry.OccurredAt < DateTimeOffset.UtcNow.AddYears(-10) ||
                 entry.OccurredAt > DateTimeOffset.UtcNow.AddMinutes(10))
                 throw new RequestError("Событие содержит неверный идентификатор или время.");
@@ -867,6 +883,11 @@ internal static partial class Devices
             }
             else
                 duplicates++;
+            }
+            catch (RequestError error) when (error.Status == 400)
+            {
+                discarded++;
+            }
         }
         await Store.Execute(db, """
             UPDATE devices SET last_seen=now(), last_event_received_at=CASE WHEN $2 > 0 THEN now() ELSE last_event_received_at END

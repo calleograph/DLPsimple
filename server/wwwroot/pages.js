@@ -168,7 +168,10 @@ export function eventsTable(items, options = {}) {
     { key: 'details', label: 'Контекст' },
   ];
   let sort = { key: 'time', desc: true };
-  const root = h('div', { class: 'table-scroll table-responsive events-table-wrap' });
+  let visible = matchMedia('(max-width: 760px)').matches ? 25 : 50;
+  const root = h('div', { class: 'events-table-wrap' });
+  const scroll = h('div', { class: 'table-scroll table-responsive' });
+  const footer = h('div', { class: 'events-more' });
   const value = (item, key) => ({
     time: Date.parse(item.occurredAt) || 0,
     action: item.actionLabel || item.action || '',
@@ -179,7 +182,7 @@ export function eventsTable(items, options = {}) {
   }[key] ?? '');
   const cell = (label, content) => h('td', { role: 'cell' },
     [h('span', { class: 'table-cell-label', 'aria-hidden': 'true' }, label), h('div', { class: 'table-cell-value' }, content)]);
-  function draw() {
+  function draw(focusMore = false) {
     const sorted = [...items].sort((a, b) => {
       const left = value(a, sort.key), right = value(b, sort.key);
       const order = typeof left === 'number' && typeof right === 'number'
@@ -191,12 +194,13 @@ export function eventsTable(items, options = {}) {
     column.sort ? h('button', { type: 'button', class: 'column-sort', 'data-sort': column.sort, onclick: () => {
       sort = { key: column.sort, desc: sort.key === column.sort ? !sort.desc : column.sort === 'time' || column.sort === 'image' };
       draw();
-      root.querySelector(`th button[data-sort="${column.sort}"]`)?.focus();
+      scroll.querySelector(`th button[data-sort="${column.sort}"]`)?.focus();
     } }, column.label) : column.label));
-    const rows = sorted.map(item => {
-      const shown = eventPerson(item);
+    const shown = sorted.slice(0, visible);
+    const rows = shown.map(item => {
+      const shownPerson = eventPerson(item);
       const thumb = options.canReadScreenshots
-        ? eventThumb(item, { canReadScreenshots: true, userName: shown, compact: true }) || h('span', { class: 'muted-dash' }, '—')
+        ? eventThumb(item, { canReadScreenshots: true, userName: shownPerson, compact: true }) || h('span', { class: 'muted-dash' }, '—')
         : null;
       const cells = [
         h('time', { datetime: item.occurredAt, class: 'tabular' }, date(item.occurredAt)),
@@ -205,31 +209,39 @@ export function eventsTable(items, options = {}) {
         h('div', { class: 'cell-stack' }, val(item.eventHostname),
           item.deliveryHostname && item.deliveryHostname !== item.eventHostname && h('small', {}, item.deliveryHostname)),
         item.configuredAccount && item.configuredAccount !== accountDisplay(item)
-          ? h('div', { class: 'cell-stack' }, shown, h('small', {}, `Назначено: ${item.configuredAccount}`)) : shown,
+          ? h('div', { class: 'cell-stack' }, shownPerson, h('small', {}, `Назначено: ${item.configuredAccount}`)) : shownPerson,
         eventOrigins[item.origin] || val(item.source),
         ...(options.canReadScreenshots ? [thumb] : []),
         button('Подробнее', { tone: 'quiet', onclick: () => openEventDetail(item, options) }),
       ];
-      const row = h('tr', { class: 'event-row-clickable', tabindex: '0' },
+      const row = h('tr', { class: 'event-row-clickable' },
         cells.map((content, index) => cell(columns[index].label, content)));
       row.addEventListener('click', event => {
         if (event.target.closest('button,a,details,summary,input,select,textarea')) return;
         openEventDetail(item, options);
       });
-      row.addEventListener('keydown', event => {
-        if ((event.key === 'Enter' || event.key === ' ') && event.target === row) {
-          event.preventDefault();
-          openEventDetail(item, options);
-        }
-      });
       return row;
     });
-    root.replaceChildren(h('table', { class: 'events-table', role: 'table' },
+    scroll.replaceChildren(h('table', { class: 'events-table', role: 'table' },
       h('caption', { class: 'sr-only' }, 'События'),
       h('thead', { role: 'rowgroup' }, h('tr', { role: 'row' }, heads)),
       h('tbody', { role: 'rowgroup' }, rows.length ? rows : h('tr', {}, h('td', { colspan: columns.length },
         'События ещё не поступили или отсутствуют в выбранном диапазоне.')))));
+    const remaining = sorted.length - shown.length;
+    if (remaining > 0) {
+      const step = matchMedia('(max-width: 760px)').matches ? 25 : 50;
+      footer.replaceChildren(
+        h('span', { class: 'subtle' }, `Показано ${number(shown.length)} из ${number(sorted.length)} · осталось ${number(remaining)}`),
+        button(`Показать ещё ${number(Math.min(step, remaining))}`, { symbol: 'arrow', onclick: () => {
+          visible += matchMedia('(max-width: 760px)').matches ? 25 : 50;
+          draw(true);
+        } }));
+    } else if (sorted.length > 50) {
+      footer.replaceChildren(h('span', { class: 'subtle' }, `Показано ${number(shown.length)} из ${number(sorted.length)}`));
+    } else footer.replaceChildren();
+    if (focusMore) footer.querySelector('button')?.focus();
   }
+  root.append(scroll, footer);
   draw();
   return root;
 }
@@ -263,7 +275,7 @@ export async function overview(main, { session, canInvestigate, canManage, refre
   const [data, recent] = await Promise.all([api('/overview'), canInvestigate ? api('/events?limit=7').then(list).catch(() => null) : []]);
   const statistics = [
     ['Устройства и источники', data.devices, 'devices', 'Активные регистрации', canManage ? '#devices' : null],
-    ['На связи', data.online, 'diagnostics', 'По последнему сигналу', canManage ? '#diagnostics' : null],
+    ['На связи', data.online, 'diagnostics', 'По последнему сигналу', canManage ? '#devices?status=online' : null],
     ['События', data.events, 'events', 'Принято за 24 часа', canInvestigate ? '#events' : null],
     ['Расследования', data.cases, 'cases', 'Дела с вашим участием', canInvestigate ? '#cases' : null],
     ...(canInvestigate ? [['Открытые инциденты', data.incidents, 'incidents', 'Новые и на рассмотрении', '#incidents']] : []),
@@ -273,42 +285,22 @@ export async function overview(main, { session, canInvestigate, canManage, refre
       const content = [h('dt', {}, icon(symbol, 18), label), h('dd', {}, number(amount), h('small', {}, note))];
       return href ? h('a', { class: 'metric', href, title: 'Открыть раздел' }, ...content) : h('div', { class: 'metric' }, ...content);
     }));
-  const links = canManage ? [
-    ['Установка агента', '#remote-install', 'Пакет, утилита и установка на ПК', 'releases'],
-    ['Устройства', '#devices', 'Связь, группы и регистрация', 'devices'],
-    ...(canInvestigate ? [
-      ['Хронология', '#events', 'Поиск и просмотр событий', 'events'],
-      ['Инциденты', '#incidents', 'Срабатывания правил', 'incidents'],
-      ['Расследования', '#cases', 'Дела, материалы и отчёты', 'cases'],
-    ] : []),
-    ['Центр отчётов', '#summary', 'Сводки и динамика за период', 'summary'],
-    ['Политики', '#policies', 'Правила сбора и контроль ИИ', 'policies'],
-    ['Обслуживание', '#operations', 'Обновления, копии и журнал', 'operations'],
-  ] : [
-    ['Хронология', '#events', 'Просмотр и поиск событий', 'events'],
-    ['Инциденты', '#incidents', 'Срабатывания правил', 'incidents'],
-    ['Расследования', '#cases', 'Материалы и отчёты по делам', 'cases'],
-    ['Центр отчётов', '#summary', 'Сводки и динамика за период', 'summary'],
-  ];
-  const shortcuts = h('div', { class: 'quick-links overview-shortcuts' }, links.map(([name, href, detail, symbol]) =>
-    h('a', { href }, h('span', { class: 'quick-icon' }, icon(symbol, 18)),
-      h('span', {}, h('strong', {}, name), h('small', {}, detail)), icon('arrow', 16))));
   const recentStream = recent === null ? h('p', { class: 'notice' }, 'Последние события не загрузились. Повторите запрос.')
     : recent.length ? h('ul', { class: 'recent-events' }, recent.map(item => h('li', {},
       h('time', { datetime: item.occurredAt }, date(item.occurredAt)), h('div', {},
         h('strong', {}, val(item.actionLabel || item.action)),
-        h('small', {}, [categoryName(item.category), item.hostname, item.account].filter(Boolean).join(' · '))),
+        h('small', {}, [categoryName(item.category), item.eventHostname || item.deliveryHostname || item.hostname,
+          accountDisplay(item)].filter(Boolean).join(' · '))),
       eventDescription(item)))) : h('p', { class: 'empty' }, 'Ожидаются первые события от зарегистрированных источников.');
   const details = listDetails([['Версия', mono(data.version)], ['Коммит', mono(data.commit)]]);
   const eventsPanel = canInvestigate && panel('Последние события', recentStream,
     link('Открыть хронологию', '#events', { tone: 'quiet', symbol: 'arrow' }));
-  const quick = panel('Быстрый доступ', shortcuts);
   const version = panel('Сервер', h('div', { class: 'panel-body overview-version' }, details));
-  const heading = title('Обзор системы', `Версия ${data.version} · ${location.host}`,
+  const heading = title('Обзор системы', location.host,
     button('Обновить', { symbol: 'refresh', onclick: refresh }));
   if (!canManage) {
     main.replaceChildren(heading, metrics, h('div', { class: 'overview-layout' },
-      h('div', { class: 'stack overview-main' }, eventsPanel, quick),
+      h('div', { class: 'stack overview-main' }, eventsPanel),
       h('div', { class: 'stack overview-side' }, version)));
     return;
   }
@@ -332,7 +324,7 @@ export async function overview(main, { session, canInvestigate, canManage, refre
       h('strong', { class: 'quick-icon' }, i + 1), h('span', {}, h('strong', {}, label),
         typeof note === 'string' ? h('small', {}, note) : note), icon('arrow', 16)))));
   main.replaceChildren(heading, metrics, h('div', { class: 'overview-layout' },
-    h('div', { class: 'stack overview-main' }, eventsPanel, quick),
+    h('div', { class: 'stack overview-main' }, eventsPanel),
     h('div', { class: 'stack overview-side' }, checklist, version,
       data.setup && disclosure('Подробная проверка и отчёт', setupChecklist(data.setup)))));
   void api('/settings').then(settings => {
@@ -417,7 +409,7 @@ export async function events(main, { key, session }) {
   const presetButtons = [['За сутки', 1], ['7 дней', 7], ['30 дней', 30]].map(([label, days]) => button(label, {
     tone: 'quiet', onclick: async () => {
       const end = new Date();
-      const start = new Date(end.valueOf() - (days - 1) * 86_400_000);
+      const start = new Date(end.valueOf() - days * 86_400_000);
       controls.elements.namedItem('from').value = inputTime(start);
       controls.elements.namedItem('to').value = inputTime(end);
       editedDates.add('from'); editedDates.add('to');
@@ -432,10 +424,13 @@ export async function events(main, { key, session }) {
   activityPanel.addEventListener('toggle', async () => {
     if (activityPanel.open && !activity.hasChildNodes()) await loadActivity(state);
   });
-  const subjectPanel = !caseId && h('section', { class: 'surface filters', id: 'timeline-subject-search',
-    hidden: hasSubject, 'aria-label': 'Поиск компьютера или пользователя' }, subjectSearch({
+  const subjectPanel = !caseId && disclosure('Компьютер или пользователь', subjectSearch({
     period: () => currentPeriod(), destination: forSubject,
   }));
+  if (subjectPanel) {
+    subjectPanel.id = 'timeline-subject-search';
+    subjectPanel.setAttribute('aria-label', 'Поиск компьютера или пользователя');
+  }
   const head = caseId ? title('Хронология дела', 'Связанные события и подтверждающие материалы.',
     link('К расследованию', `#cases/${id(caseId)}`, { tone: 'quiet', symbol: 'back' }))
     : title('Хронология', hasSubject ? '' : 'События рабочих станций и подключённых источников аудита.');
@@ -450,14 +445,18 @@ export async function events(main, { key, session }) {
   const filtersPanel = disclosure(filterLabel, controls);
   const extra = [coverage?.section, related?.section, workstation].filter(Boolean);
   const tools = h('div', { class: 'chronology-tools' }, filtersPanel,
-    extra.length > 0 && disclosure('Сведения об объекте', extra));
+    subjectPanel, extra.length > 0 && disclosure('Сведения об объекте', extra));
   const stickyControls = h('div', { class: 'chronology-sticky' }, quickBar, tools);
-  const syncSticky = () => stickyControls.classList.toggle('has-open-panel',
-    [...stickyControls.querySelectorAll('details')].some(item => item.open));
+  const syncSticky = () => {
+    stickyControls.classList.toggle('has-open-panel',
+      [...stickyControls.querySelectorAll('details')].some(item => item.open));
+    if (subjectPanel) scope.querySelectorAll('[data-subject-toggle]').forEach(item =>
+      item.setAttribute('aria-expanded', String(subjectPanel.open)));
+  };
   stickyControls.querySelectorAll('details').forEach(item => item.addEventListener('toggle', syncSticky));
   const eventsPanel = panel('События', [progress, rendered], count);
   eventsPanel.querySelector('.panel-header').insertBefore(modes, count);
-  main.replaceChildren(...[head, scope, userActivity?.section, subjectPanel, stickyControls, eventsPanel, activityPanel].filter(Boolean));
+  main.replaceChildren(...[head, scope, userActivity?.section, stickyControls, eventsPanel, activityPanel].filter(Boolean));
 
   function updateFilters(values, start, end) {
     const labels = ['origin', 'category', 'material'].map(name => {
@@ -505,13 +504,16 @@ export async function events(main, { key, session }) {
       subject.configuredAccount && subject.configuredAccount !== personSubject ? `Назначено: ${subject.configuredAccount}` : '']
       .filter(Boolean).join(' · ');
     const change = subjectPanel && button('Выбрать другой объект', { tone: 'quiet', onclick: () => {
-      subjectPanel.hidden = !subjectPanel.hidden;
-      change.setAttribute('aria-expanded', String(!subjectPanel.hidden));
-      if (!subjectPanel.hidden) subjectPanel.querySelector('input[type="search"]').focus();
+      subjectPanel.open = true;
+      change.setAttribute('aria-expanded', 'true');
+      syncSticky();
+      const input = subjectPanel.querySelector('input[type="search"]');
+      input?.focus();
     } });
     if (change) {
+      change.dataset.subjectToggle = '';
       change.setAttribute('aria-controls', subjectPanel.id);
-      change.setAttribute('aria-expanded', String(!subjectPanel.hidden));
+      change.setAttribute('aria-expanded', String(subjectPanel.open));
     }
     const filters = { '': 'Вся хронология', application: 'Приложения', process: 'Запуск и завершение процессов',
       session: 'Сеансы Windows', browser: 'Корпоративные ресурсы', administration: 'Администрирование',
@@ -529,7 +531,7 @@ export async function events(main, { key, session }) {
     if (!state) return;
     const current = mode === 'calendar' ? selected : state;
     const items = current?.pages?.at(-1) || [];
-    const selection = selected && h('section', { class: 'chronology-day' }, h('h3', { tabindex: '-1' }, `Выбран день ${selected.day} (UTC)`),
+    const selection = selected && h('section', { class: 'chronology-day' }, h('h3', { tabindex: '-1' }, `Выбран день ${selected.day} (${zone})`),
       button('Снять фильтр дня', { tone: 'quiet', onclick: () => { ++generation; selected = null; render(); modes.querySelector('input:checked').focus(); } }));
     count.textContent = current?.loading ? 'Загрузка событий' : current ? `${number(items.length)} на странице` : 'Выберите день';
     const note = h('p', { class: 'chronology-note' }, `Время событий · ${zone}`);
@@ -537,7 +539,8 @@ export async function events(main, { key, session }) {
     const display = !current ? null : current.error ? errorMessage(current.error)
       : current.loading ? h('p', { class: 'loading', role: 'status' }, 'Загрузка событий…')
       : mode === 'timeline' ? timelineView(items, categoryName, item => eventDescription(item, options), options) : eventsTable(items, options);
-    const pager = current?.pages && (current.pages.length > 1 || items.length === limit) && h('div', { class: 'fleet-pages events-pager' },
+    const pager = (top = false) => current?.pages && (current.pages.length > 1 || items.length === limit) && h('div', {
+      class: `fleet-pages events-pager${top ? ' is-top' : ''}` },
       button('К более новым', { symbol: 'back', disabled: current.pages.length < 2 || current.paging, onclick: () => {
         current.pages.pop(); current.atEnd = false; render(); rendered.querySelector('.events-pager button:not(:disabled)')?.focus();
       } }),
@@ -552,15 +555,16 @@ export async function events(main, { key, session }) {
           calendarCollapsed = !calendarCollapsed;
           try { localStorage.setItem('dlp-chronology-calendar-collapsed', calendarCollapsed ? '1' : '0'); } catch { /* storage unavailable */ }
           render();
+          rendered.querySelector('.calendar-view .calendar-toolbar button[aria-expanded]')?.focus();
         },
         changeMonth: month => {
           state.month = month;
           render();
           rendered.querySelector('.calendar-month').focus();
         } });
-      const details = selected ? [selection, note, display, pager] : [h('p', { class: 'chronology-note' }, 'Выберите день для просмотра событий.')];
+      const details = selected ? [selection, note, pager(true), display, pager()] : [h('p', { class: 'chronology-note' }, 'Выберите день для просмотра событий.')];
       rendered.replaceChildren(calendar, ...details.filter(Boolean));
-    } else rendered.replaceChildren(...[note, display, pager].filter(Boolean));
+    } else rendered.replaceChildren(...[note, pager(true), display, pager()].filter(Boolean));
   }
   async function earlier(current, before) {
     if (!before || current.paging) return;
@@ -1851,6 +1855,23 @@ export async function operations(main) {
   const lastError = h('div', { role: 'status' });
   const dbPanels = h('div', { class: 'stack' });
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  let operationVisible = 20;
+  const operationFilter = { type: '', status: '' };
+  const operationTypeField = field('Тип операции', 'operationType', { choices: { '': 'Все типы', ...operationNames } });
+  const operationStatusField = field('Статус операции', 'operationStatus', {
+    choices: { '': 'Все статусы', ...Object.fromEntries(Object.entries(states).map(([key, value]) => [key, value[0]])) } });
+  operationTypeField.querySelector('select').addEventListener('change', event => {
+    operationFilter.type = event.target.value;
+    operationVisible = 20;
+    draw();
+  });
+  operationStatusField.querySelector('select').addEventListener('change', event => {
+    operationFilter.status = event.target.value;
+    operationVisible = 20;
+    draw();
+  });
+  const operationFilters = h('div', { class: 'panel-body operations-filter' },
+    h('div', { class: 'filter-grid' }, operationTypeField, operationStatusField));
   const updateForm = form([field('Тег релиза', 'releaseId', { required: true, maxlength: 30, placeholder: 'v0.1.1' }),
     field('Начало обновления', 'scheduledAt', { type: 'datetime-local',
       hint: `Время браузера (${timeZone}). Оставьте поле пустым для запуска сейчас.` })], 'Подтвердить обновление', async values => {
@@ -1895,8 +1916,9 @@ export async function operations(main) {
     finally { catalog.disabled = false; }
   }
   const controls = panel('Управление сервером', h('div', { class: 'panel-body stack' }, h('div', { class: 'actions' },
-    runButton('Создать резервную копию', 'backup', { symbol: 'document' }),
-    runButton('Откатить версию', 'rollback', { tone: 'danger-text' })), updatePanel));
+    runButton('Откатить версию', 'rollback', { tone: 'danger-text' })),
+    h('p', { class: 'subtle' }, 'Резервная копия и расписание авторотации запускаются в панели «Резервные копии и авторотация» ниже.'),
+    updatePanel));
 
   function drawDatabase() {
     const info = database.info || {};
@@ -1965,7 +1987,7 @@ export async function operations(main) {
     panel('Обновление сервера', h('div', { class: 'panel-body stack' }, status, available, h('div', { class: 'actions' }, catalog))),
     snapshot.enabled ? controls : h('p', { class: 'notice' }, 'Помощник обслуживания отключён на сервере.'),
     dbPanels,
-    panel('Операции', [lastError, history]));
+    panel('Операции', [lastError, operationFilters, history]));
   draw();
   void loadCatalog();
   if (main.isConnected && snapshot.enabled) setTimeout(tick, 2_000);
@@ -2024,7 +2046,12 @@ export async function operations(main) {
         h('progress', { 'aria-label': 'Ход обслуживания' }),
         h('small', {}, 'Окно можно закрыть. Результат сохранится в журнале операций.'))));
     const open = new Set([...history.querySelectorAll('details[open]')].map(element => element.dataset.operation));
-    const rows = list(snapshot.items).map(item => {
+    const allItems = list(snapshot.items);
+    const filtered = allItems.filter(item =>
+      (!operationFilter.type || item.operation === operationFilter.type) &&
+      (!operationFilter.status || item.status === operationFilter.status));
+    const shown = filtered.slice(0, operationVisible);
+    const rows = shown.map(item => {
       const journal = list(item.log).map(entry => h('li', {}, h('time', { datetime: entry.at, class: 'tabular' }, date(entry.at)),
         ' · ', h('strong', {}, stages[entry.stage] || states[entry.stage]?.[0] || val(entry.stage)), h('p', {}, entry.message)));
       const more = disclosure('Журнал и результат', [listDetails([['Идентификатор', mono(item.id)],
@@ -2054,8 +2081,21 @@ export async function operations(main) {
         h('span', {}, date(failed.finishedAt || failed.createdAt), ' · ', failed.error),
         later && h('span', {}, date(later.finishedAt), ' · Последняя успешная операция того же типа'))));
     }
+    const emptyMessage = allItems.length ? 'Операции по выбранным условиям не найдены.' : 'Операции ещё не выполнялись.';
+    const remaining = filtered.length - shown.length;
+    const more = filtered.length > 0
+      ? h('div', { class: 'operations-more' },
+          h('small', { class: 'subtle' }, `Показано ${number(shown.length)} из ${number(filtered.length)}`),
+          remaining > 0 && button(`Показать ещё ${number(Math.min(20, remaining))}`, { symbol: 'arrow', onclick: () => {
+            operationVisible += 20;
+            draw();
+            const nextMore = history.querySelector('.operations-more button');
+            if (nextMore) nextMore.focus();
+            else history.querySelector('.table-scroll')?.focus();
+          } }))
+      : null;
     history.replaceChildren(table('Операции обслуживания', ['Операция', 'Статус и этап', 'Запланировано', 'Начало', 'Окончание', 'Подробнее'],
-      rows, 'Операции ещё не выполнялись.', { report: 'operations', columns: [0,1,2,3,4] }));
+      rows, emptyMessage, { report: 'operations', columns: [0,1,2,3,4] }), ...(more ? [more] : []));
   }
   async function reload() {
     if (loading) return;

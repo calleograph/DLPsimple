@@ -26,6 +26,13 @@ find_agent_source() {
     return 1
 }
 
+find_version_source() {
+    for candidate in "$SCRIPT_DIR/VERSION" "$SCRIPT_DIR/../../VERSION" "$BASE_DIR/VERSION"; do
+        if [ -f "$candidate" ]; then echo "$candidate"; return 0; fi
+    done
+    return 1
+}
+
 run_agent() {
     [ -f "$AGENT" ] || { echo "Агент не установлен. Сначала: agent-macos.sh install <URL> <ключ>." >&2; exit 1; }
     "$PYTHON" "$AGENT" --config "$CONFIG" "$@"
@@ -62,8 +69,10 @@ case "$command_text" in
             esac
         done
         source_file=$(find_agent_source) || { echo "Не найден dlpsimple_agent.py рядом со скриптом." >&2; exit 1; }
+        version_file=$(find_version_source) || { echo "Не найден файл VERSION рядом со скриптом." >&2; exit 1; }
         install -d -m 0755 "$BASE_DIR" "$STATE"
         install -m 0755 "$source_file" "$AGENT"
+        install -m 0644 "$version_file" "$BASE_DIR/VERSION"
         CA_TARGET=""
         if [ -n "$CA_FILE" ]; then
             install -m 0644 "$CA_FILE" "$BASE_DIR/ca.pem"

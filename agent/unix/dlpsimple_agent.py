@@ -22,7 +22,26 @@ import urllib.error
 import urllib.request
 import uuid
 
-VERSION = "0.26.0"
+VERSION_PATTERN = re.compile(r"^\d+\.\d+\.\d+$")
+
+
+def _load_version() -> str:
+    script = pathlib.Path(__file__).resolve()
+    candidates = (script.parent / "VERSION", script.parents[2] / "VERSION")
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            value = candidate.read_text("utf-8").strip()
+        except OSError:
+            continue
+        if VERSION_PATTERN.fullmatch(value):
+            return value
+        raise RuntimeError(f"Некорректная версия в {candidate}")
+    return "0.0.0"
+
+
+VERSION = _load_version()
 MAX_QUEUE = 5000
 MAX_BATCH = 100
 
@@ -68,7 +87,8 @@ class HttpClient:
 
     def request(self, method: str, path: str, payload=None, token: str | None = None):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
-        headers = {"Accept": "application/json", "X-DLP-Request": "1", "User-Agent": f"DLPsimple-Unix/{VERSION}"}
+        headers = {"Accept": "application/json", "X-DLP-Request": "1",
+                   "X-DLP-Agent-Version": VERSION, "User-Agent": f"DLPsimple-Unix/{VERSION}"}
         if data is not None:
             headers["Content-Type"] = "application/json"
         if token:

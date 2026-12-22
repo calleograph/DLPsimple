@@ -61,6 +61,7 @@ export async function reportsPage(main, { refresh }) {
   const recipientsField = field('Получатели e-mail', 'recipients', { type: 'textarea', rows: 2, maxlength: 2000,
     placeholder: 'analyst@example.test, manager@example.test',
     hint: 'Адреса через запятую или с новой строки. До 20 получателей.' });
+  const deliveryDisclosure = disclosure('Отправка по расписанию и e-mail', [integrationField, recipientsField]);
   const presetField = field('Готовый шаблон', 'reportPreset', {
     choices: { '': 'Выберите шаблон…', ...Object.fromEntries(presets.map(item => [item.key, item.name])) },
     hint: 'Шаблон заполнит форму; его можно изменить перед сохранением.',
@@ -72,7 +73,7 @@ export async function reportsPage(main, { refresh }) {
       h('div', { class: 'field-row' }, accountField, queryField),
       h('div', { class: 'field-row' }, statusField, severityField, assigneeField),
       h('div', { class: 'field-row' }, scheduleField, scheduleTimeField, weekdayField),
-      integrationField, recipientsField], 'Сохранить отчёт', async values => {
+      deliveryDisclosure], 'Сохранить отчёт', async values => {
       const body = draftBody(values);
       const existing = values.get('reportId');
       if (existing) await api(`/reports/definitions/${id(existing)}`, { method: 'PATCH', body });
@@ -104,6 +105,7 @@ export async function reportsPage(main, { refresh }) {
     const kind = create.elements.scheduleKind.value;
     setVisible(scheduleTimeField, kind !== 'none');
     setVisible(weekdayField, kind === 'weekly');
+    deliveryDisclosure.open = kind !== 'none';
   }
   function draftBody(values) {
     const kind = values.get('kind');

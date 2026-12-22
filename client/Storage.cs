@@ -10,6 +10,15 @@ internal sealed record RegisteredClient(Enrollment Credentials, Uri Origin);
 internal sealed record ScreenCapture(Guid Id, DateTime OccurredAt, string Account, byte[] Image);
 internal sealed record ShadowCopy(Guid Id, Guid EventId, string Category, string FileName, string MediaType, byte[] Data, bool Truncated, DateTime OccurredAt);
 internal sealed record MediaRecording(Guid Id, Guid EventId, string Category, string FileName, string MediaType, string Format, int DurationMs, int Width, int Height, int Frames, byte[] Data, DateTime OccurredAt);
+internal sealed record CachedPolicy(Guid DeviceId, ClientPolicy Policy, DateTime Since, DateTime ReceivedAt);
+
+internal static class CachedPolicyTransition
+{
+    internal static CachedPolicy Next(CachedPolicy? previous, Guid deviceId, ClientPolicy policy, DateTime now) =>
+        previous is { } prior && prior.DeviceId == deviceId
+            ? new CachedPolicy(deviceId, policy, prior.Since, now)
+            : new CachedPolicy(deviceId, policy, now, now);
+}
 
 [SupportedOSPlatform("windows")]
 internal sealed class Storage

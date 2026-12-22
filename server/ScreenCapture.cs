@@ -44,6 +44,7 @@ internal static partial class ScreenCapture
             SELECT jsonb_build_object('kind',source_kind,'group',group_name)::text FROM devices WHERE id=$1
             """, device);
         var kind = registration.GetProperty("kind").GetString();
+        await Devices.RequireLatestAgentVersion(db, device, kind);
         var accepted = kind switch
         {
             "windows" => new[] { "screen", "screen-events", "screen-continuous" },

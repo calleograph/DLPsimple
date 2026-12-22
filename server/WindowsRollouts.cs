@@ -110,9 +110,9 @@ internal static class WindowsRollouts
         if (!ready)
             throw new RequestError("Дождитесь сигналов нужной версии от всех подготовленных станций действующего пилота.", 409);
 
-        var item = await FindRelease(package);
-        if (item.Sha256 != expectedHash)
-            throw new RequestError("Подготовленный пакет изменился после запуска пилота.", 409);
+        var item = await Administration.LatestWindowsRelease();
+        if (item is null || item.Name != package || item.Sha256 != expectedHash)
+            throw new RequestError("Подготовленный пакет удалён или больше не является последним.", 409);
         var mainId = await Schedule(db, main, item, starts, Accounts.Actor(http));
         await Store.Execute(db, "UPDATE windows_rollout_pilots SET main_id=$2 WHERE pilot_id=$1", id, mainId);
         await Store.Audit(db, Accounts.Actor(http), "approve_windows_main", id.ToString());
@@ -131,11 +131,13 @@ internal static class WindowsRollouts
 
     private static async Task<Administration.ClientRelease> FindRelease(string? package)
     {
-        var item = (await Administration.ReadReleases()).SingleOrDefault(x => x.Name == package);
-        if (item is null || !IsClientPackage(item) || !Version.TryParse(item.CompatibleServer, out var minimum) ||
-            Version.Parse(Administration.Version) < minimum)
-            throw new RequestError("Выберите совместимый пакет DLPsimple из локального каталога.");
-        return item;
+        var latest = await Administration.LatestWindowsRelease();
+        if (latest is not null && latest.Name == package)
+            return latest;
+        var known = (await Administration.ReadReleases()).FirstOrDefault(x => x.Name == package);
+        if (known is not null && Administration.IsCompatible(known) && Administration.IsWindowsPackage(known))
+            throw new RequestError("Выбранный пакет больше не является последней версией DLPsimple.", 409);
+        throw new RequestError("Выберите совместимый пакет DLPsimple из локального каталога.");
     }
 
     private static async Task<Guid> Schedule(NpgsqlConnection db, string group, Administration.ClientRelease item,
@@ -201,34 +203,41 @@ internal static class WindowsRollouts
     {
         await using var db = await store.Open(http.RequestAborted);
         var device = await Devices.Authenticate(db, http);
-        if (!await Store.Scalar<bool>(db, "SELECT EXISTS(SELECT 1 FROM devices WHERE id=$1 AND source_kind='windows')", device))
-            throw new RequestError("Обновление доступно только агенту Windows.", 403);
-        var item = await LatestInstallPackage();
+        var sourceKind = await Store.Scalar<string>(db, "SELECT source_kind FROM devices WHERE id=$1", device);
+        var (item, linux) = await LatestPackage(sourceKind);
         if (item is null) return Results.NoContent();
+        if (linux)
+            return Results.Ok(new { version = item.Version, sha256 = item.LinuxSha256, size = item.LinuxSize,
+                downloadUrl = "/api/v1/device/update/package?version=" + Uri.EscapeDataString(item.Version),
+                signature = item.LinuxSignature });
         return Results.Ok(new { version = item.Version, sha256 = item.Sha256, size = item.Size,
             downloadUrl = "/api/v1/device/update/package" });
     }
 
-    private static async Task<IResult> DeviceUpdatePackage(HttpContext http, Store store)
+    private static async Task<IResult> DeviceUpdatePackage(string? version, HttpContext http, Store store)
     {
         await using var db = await store.Open(http.RequestAborted);
         var device = await Devices.Authenticate(db, http);
-        if (!await Store.Scalar<bool>(db, "SELECT EXISTS(SELECT 1 FROM devices WHERE id=$1 AND source_kind='windows')", device))
-            throw new RequestError("Обновление доступно только агенту Windows.", 403);
-        var item = await LatestInstallPackage()
-            ?? throw new RequestError("Подготовленный пакет Windows ещё не сформирован.", 404);
+        var sourceKind = await Store.Scalar<string>(db, "SELECT source_kind FROM devices WHERE id=$1", device);
+        var (item, linux) = await LatestPackage(sourceKind);
+        if (item is null)
+            throw new RequestError(linux ? "Подготовленный пакет Linux ещё не сформирован."
+                : "Подготовленный пакет Windows ещё не сформирован.", 404);
+        if (!string.IsNullOrEmpty(version) && version != item.Version)
+            throw new RequestError("Пакет обновления изменился. Повторите проверку обновлений.", 409);
+        var filename = linux ? item.LinuxName! : item.Name;
         return await Administration.Package(item, http.RequestAborted,
-            () => Store.Audit(db, $"device:{device:D}", "download_client_update", item.Version));
+            () => Store.Audit(db, $"device:{device:D}", "download_client_update", item.Version), filename);
     }
 
-    private static async Task<Administration.ClientRelease?> LatestInstallPackage()
+    private static async Task<(Administration.ClientRelease? Item, bool Linux)> LatestPackage(string? sourceKind)
     {
-        var packages = (await Administration.ReadReleases()).Where(item =>
-            Version.TryParse(item.CompatibleServer, out var minimum) &&
-            Version.Parse(Administration.Version) >= minimum && IsClientPackage(item));
-        return packages.OrderByDescending(item => Version.Parse(item.Version))
-            .ThenByDescending(item => item.ReleasedAt).FirstOrDefault();
+        if (sourceKind == "windows") return (await LatestInstallPackage(), false);
+        if (sourceKind == "linux") return (await Administration.LatestLinuxRelease(), true);
+        throw new RequestError("Обновление доступно только агенту Windows или Linux.", 403);
     }
+
+    private static Task<Administration.ClientRelease?> LatestInstallPackage() => Administration.LatestWindowsRelease();
 
     private static async Task<IResult> Assignment(HttpContext http, Store store)
     {
@@ -264,17 +273,12 @@ internal static class WindowsRollouts
         if (!await reader.ReadAsync(http.RequestAborted))
             throw new RequestError("Ключ обновления Windows-станции недействителен.", 401);
         if (reader.IsDBNull(0)) return null;
-        var package = (await Administration.ReadReleases()).SingleOrDefault(x => x.Name == reader.GetString(1) &&
-            x.Version == reader.GetString(2) && x.Sha256 == reader.GetString(3));
-        if (package is null || !IsClientPackage(package))
-            throw new RequestError("Утверждённый пакет удалён или изменился. Проверьте локальный каталог.", 409);
+        var package = await Administration.LatestWindowsRelease();
+        if (package is null || package.Name != reader.GetString(1) || package.Version != reader.GetString(2) ||
+            package.Sha256 != reader.GetString(3))
+            throw new RequestError("Утверждённый пакет удалён или больше не является последним. Проверьте локальный каталог.", 409);
         return new DeploymentPlan(reader.GetGuid(0), package, reader.GetFieldValue<DateTimeOffset>(4));
     }
-
-    private static bool IsClientPackage(Administration.ClientRelease item) =>
-        Version.TryParse(item.Version, out var version) && version.Build >= 0 && version.Revision < 0 &&
-        version.ToString(3) == item.Version && item.Name == $"DLPsimple-Setup-v{item.Version}-win-x64.exe" &&
-        item.Size is > 0 and <= 256 * 1024 * 1024;
 
     private static async Task RequireGroup(NpgsqlConnection db, string group)
     {

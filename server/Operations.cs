@@ -158,14 +158,15 @@ internal static partial class Operations
                 }
                 await Store.Audit(db, actor, request.ScheduledAt is null ? "queue_" + operation : "schedule_update",
                     request.ScheduledAt is null ? request.Id.ToString() : $"{request.Id:D}:{releaseId}");
-                File.Move(temp, target);
                 if (payload is not null)
                 {
+                    // Publish the payload before the request so the host worker never sees a request without it.
                     File.Move(pending, credentials);
                     // The worker runs on Linux; the mode is advisory on other platforms.
                     if (OperatingSystem.IsLinux())
                         File.SetUnixFileMode(credentials, UnixFileMode.UserRead | UnixFileMode.UserWrite);
                 }
+                File.Move(temp, target);
             }
             catch (IOException)
             {
@@ -177,6 +178,8 @@ internal static partial class Operations
                     File.Delete(temp);
                 if (File.Exists(pending))
                     File.Delete(pending);
+                if (!File.Exists(target) && File.Exists(credentials))
+                    File.Delete(credentials);
             }
         }
         finally
@@ -226,14 +229,17 @@ internal static partial class Operations
     private static async Task<string> ResolveInstallPackage(string? packageName)
     {
         var name = Store.Require(packageName, "Пакет Windows", 128);
-        var item = (await Administration.ReadReleases())
-            .SingleOrDefault(x => x.Name == name || x.MsiName == name);
-        var size = item?.MsiName == name ? item.MsiSize : item?.Size;
-        if (item is null || size is null || !Version.TryParse(item.Version, out var version) ||
-            version.ToString(3) != item.Version || size is <= 0 or > 256 * 1024 * 1024 ||
-            !Version.TryParse(item.CompatibleServer, out var minimum) || Version.Parse(Administration.Version) < minimum)
-            throw new RequestError("Выберите совместимый пакет DLPsimple из локального каталога.");
-        return name;
+        var latest = await Administration.LatestWindowsRelease();
+        if (latest is not null && (name == latest.Name || name == latest.MsiName))
+        {
+            if (name == latest.MsiName && latest.MsiSize is not (> 0 and <= 256 * 1024 * 1024))
+                throw new RequestError("Выберите совместимый пакет DLPsimple из локального каталога.");
+            return name;
+        }
+        var known = (await Administration.ReadReleases()).FirstOrDefault(x => x.Name == name || x.MsiName == name);
+        if (known is not null && Administration.IsCompatible(known) && Administration.IsWindowsPackage(known))
+            throw new RequestError("Выбранный пакет больше не является последней версией DLPsimple.", 409);
+        throw new RequestError("Выберите совместимый пакет DLPsimple из локального каталога.");
     }
 
     private static Task<JsonElement> ReadInstallAccountJson(NpgsqlConnection db) => Store.Json(db, """

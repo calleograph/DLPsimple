@@ -20,6 +20,7 @@ internal static class HardwareInventory
         var id = await Devices.Authenticate(db, http, lockRow: true);
         if (!await Store.Scalar<bool>(db, $"SELECT EXISTS(SELECT 1 FROM ({SoftwareInventory.Eligible}) d WHERE id=$2)", Category, id))
             throw new RequestError("Действующая политика устройства не разрешает инвентаризацию оборудования.", 403);
+        await Devices.RequireLatestAgentVersion(db, id, "windows");
 
         var now = DateTimeOffset.UtcNow;
         if (input.SnapshotId == Guid.Empty || input.CollectedAt > now.AddMinutes(5) || input.CollectedAt < now.AddHours(-25) ||
