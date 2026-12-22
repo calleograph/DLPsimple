@@ -143,7 +143,7 @@
 
 ## Каталог и режим только для чтения
 
-`GET /api/v1/catalog` (любая действующая роль консоли) возвращает машиночитаемые справочники: `version`, `schema` (51), `categories` с подписями, `actions`, `fileOperations`, `sessionTypes`, `notificationKinds`, `notificationSeverities`, `roles`, `workCalendar`, `licensing`, `catalogs.usbDeviceClasses`. `GET /readonly/` — HTML-сводка только для чтения без операций записи; данные запрашиваются через `/api/v1/session` и `/api/v1/overview` под текущей сессией. [Серверный добор](27_server_parity.md)
+`GET /api/v1/catalog` (любая действующая роль консоли) возвращает машиночитаемые справочники: `version`, `schema` (52), `categories` с подписями, `actions`, `fileOperations`, `sessionTypes`, `notificationKinds`, `notificationSeverities`, `roles`, `workCalendar`, `licensing`, `catalogs.usbDeviceClasses`. `GET /readonly/` — HTML-сводка только для чтения без операций записи; данные запрашиваются через `/api/v1/session` и `/api/v1/overview` под текущей сессией. [Серверный добор](27_server_parity.md)
 
 ## Тихий режим и защита от закрытия
 
