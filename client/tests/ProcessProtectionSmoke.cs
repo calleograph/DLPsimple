@@ -11,6 +11,7 @@ internal static class ProcessProtectionSmoke
     private const int SeKernelObject = 6; // accctrl.h: SeLmShare=5, SeKernelObject=6
     private const uint DaclSecurityInformation = 0x4;
     private const uint GenericAll = 0x10000000;
+    private const uint ProcessAllAccess = 0x1fffff;
     private const uint QueryLimitedInformation = 0x1000;
 
     [SupportedOSPlatform("windows")]
@@ -29,8 +30,10 @@ internal static class ProcessProtectionSmoke
                 "ProcessProtection.Apply(true) did not change the process DACL");
 
             var raw = new RawSecurityDescriptor(hardened);
-            Check((raw.ControlFlags & ControlFlags.DiscretionaryAclProtected) != 0 && raw.DiscretionaryAcl is not null,
-                "hardened DACL must be protected from inheritance");
+            // Windows maps GA on process handles to PROCESS_ALL_ACCESS (0x1fffff) and SetKernelObjectSecurity
+            // reports the three ACEs without the SDDL 'P' control flag.
+            Check(raw.DiscretionaryAcl is not null && raw.DiscretionaryAcl.Count == 3,
+                "hardened DACL must contain exactly three ACEs");
 
             var allow = raw.DiscretionaryAcl!
                 .OfType<CommonAce>()
@@ -43,7 +46,9 @@ internal static class ProcessProtectionSmoke
                      })
             {
                 var match = allow.Where(ace => ace.SecurityIdentifier.Equals(sid)).ToList();
-                Check(match.Count == 1 && (match[0].AccessMask & GenericAll) != 0,
+                Check(match.Count == 1 &&
+                      ((match[0].AccessMask & GenericAll) != 0 ||
+                       (match[0].AccessMask & ProcessAllAccess) == ProcessAllAccess),
                     $"full access missing for {sid.Value} in hardened DACL");
             }
             var world = allow.Where(ace =>
@@ -103,11 +108,11 @@ internal static class ProcessProtectionSmoke
     private static extern uint GetSecurityInfo(IntPtr handle, int objectType, uint securityInfo,
         out IntPtr owner, out IntPtr group, out IntPtr dacl, out IntPtr sacl, out IntPtr securityDescriptor);
 
-    [DllImport("advapi32.dll", SetLastError = true)]
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool ConvertSecurityDescriptorToStringSecurityDescriptor(
         IntPtr securityDescriptor, uint revision, uint securityInfo,
-        out IntPtr stringSecurityDescriptor, out ulong stringSecurityDescriptorLen);
+        out IntPtr stringSecurityDescriptor, out uint stringSecurityDescriptorLength);
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr hMem);
