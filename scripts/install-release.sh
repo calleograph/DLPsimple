@@ -264,8 +264,13 @@ if [[ -e "$destination" || -L "$destination" ]]; then
         fail "В каталоге $destination уже находится другой комплект."
     mkdir -p -- "$destination/.release"
     for meta in "$staged_bundle/.release"/*; do
-        [[ -e "$destination/.release/$(basename "$meta")" ]] ||
-            cp -- "$(realpath "$meta")" "$destination/.release/$(basename "$meta")"
+        target_meta="$destination/.release/$(basename "$meta")"
+        if [[ -e "$target_meta" ]]; then
+            cmp -s -- "$(realpath "$meta")" "$target_meta" ||
+                fail "Метаданные комплекта в $destination расходятся с подписанным архивом."
+        else
+            cp -- "$(realpath "$meta")" "$target_meta"
+        fi
     done
 fi
 

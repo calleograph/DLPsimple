@@ -57,10 +57,10 @@ Self-hosted DLP в контуре организации. Агенты Windows (
 ## 12. Результаты приёмки к выпуску 0.40.1
 - **Сервер API, отзыв ключей, права 0600, батч heartbeat** (Чистый install.sh: HTTPS Caddy + PostgreSQL 17): <b>PASS</b> — полный server-smoke.py через test-server.sh (включая проверки аудита)
 - **Обновление/откат сервера и стейдж-комплекты через операции.sh** (Изолированные Docker-тома (test-deployment.sh)): <b>PASS</b> — test-deployment.sh exit 0; офлайн-тесты скриптов 6/6
-- **PowerShell 5.1 на W002 и самотест автообновления** (W002, Windows PowerShell 5.1.19041): <b>PASS</b> — 0 ошибок парсера, SelfTest 35/35
+- **PowerShell 5.1 на W002 и самотест автообновления** (W002, Windows PowerShell 5.1.19041): <b>PASS</b> — 0 ошибок парсера, SelfTest 37/37
 - **Живой цикл 0.40.0 из браузера и автообновление 0.39.0→0.40.0** (dlp1 + W002 + KES 14.1): <b>PASS</b> — установка 32,4 с, удаление 14,6 с кликами UI; автообновление 25,6 с; карантин KES 12→12
 - **Модули 0.40.0: буфер, файлы, PS 4104, снимки, 4688, клавиатура RDP** (W002, сеанс user1): <b>PASS</b> — маркеры на сервере, секрет пароля 77009933 не записан; Chrome 159 --load-extension не поддерживает
-- **Дефект DACL 0.40.0 (SeKernelObject=5) и UI-регрессии аудита** (W002 зонд + Chromium): Фикс SeKernelObject=6 проверен зондом на W002, Windows CI тест добавлен в 0.40.1; UI — 26/26 PASS
+- **Дефект DACL 0.40.0 (SeKernelObject=5) и UI-регрессии аудита** (W002 зонд + Chromium): Фикс SeKernelObject=6 проверен зондом на W002, Windows CI тест добавлен в 0.40.1; UI — 27/27 PASS
 
 ## 13. Развёртывание и ссылки
 - Репозиторий: https://github.com/calleograph/DLPsimple

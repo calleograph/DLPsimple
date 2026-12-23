@@ -195,7 +195,7 @@ sync_maintenance_script() {
         printf 'Внимание: комплект скриптов версии %s для помощника не найден — путь помощника не менялся.\n' "$target_version" >&2
         return 0
     }
-    script_src=$(realpath -e -- "$script_src")
+    script_src=$(realpath -e -- "$script_src") || return 0
     [[ "$script_src" == */scripts/operations.sh ]] || return 0
     local frag dropins unit_files expected_state
     frag=$(systemctl show dlpsimple-maintenance.service -p FragmentPath --value 2>/dev/null) || return 0

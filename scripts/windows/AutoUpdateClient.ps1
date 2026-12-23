@@ -738,15 +738,24 @@ function Invoke-Download {
 
 function Invoke-InstallerWithTimeout([string]$FilePath, [string]$Arguments, [int]$TimeoutSeconds) {
     $proc = Start-Process -FilePath $FilePath -ArgumentList $Arguments -PassThru
-    if (!$proc.WaitForExit($TimeoutSeconds * 1000)) {
-        Write-AutoUpdateLog ("install-timeout: stopping pid " + $proc.Id)
-        try { & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null } catch { }
-        try { $proc.WaitForExit(10000) | Out-Null } catch { }
-        Start-Sleep -Seconds 3
-        throw ('install-timeout after ' + $TimeoutSeconds + 's')
+    # Capture process handle immediately so ExitCode stays available on Windows PowerShell 5.1.
+    $null = $proc.Handle
+    try {
+        if (!$proc.WaitForExit($TimeoutSeconds * 1000)) {
+            Write-AutoUpdateLog ("install-timeout: stopping pid " + $proc.Id)
+            try { & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null } catch { }
+            try { $proc.WaitForExit(10000) | Out-Null } catch { }
+            Start-Sleep -Seconds 3
+            throw ('install-timeout after ' + $TimeoutSeconds + 's')
+        }
+        $proc.Refresh()
+        $code = $proc.ExitCode
+        if ($null -eq $code) { throw 'install-exit-code-unavailable' }
+        return [int]$code
     }
-    $proc.Refresh()
-    return [int]$proc.ExitCode
+    finally {
+        try { $proc.Dispose() } catch { }
+    }
 }
 
 function Invoke-Apply {
@@ -1012,6 +1021,12 @@ function Invoke-SelfTest {
         Assert-SelfTest ([IO.File]::ReadAllText((Join-Path $dest2 'DLPsimple.Client.exe')) -eq 'NEWER-OLD-VERSION') 'backup replaced for different version'
         $checks++
         Assert-SelfTest (@(Get-ChildItem -LiteralPath $root -Filter '*.tmp' -Force -ErrorAction SilentlyContinue).Count -eq 0) 'no leftover atomic write temp files'
+        $checks++
+        $okExit = Invoke-InstallerWithTimeout -FilePath $env:ComSpec -Arguments '/c exit 0' -TimeoutSeconds 30
+        Assert-SelfTest ($okExit -eq 0) 'installer timeout helper returns exit code 0'
+        $checks++
+        $failExit = Invoke-InstallerWithTimeout -FilePath $env:ComSpec -Arguments '/c exit 7' -TimeoutSeconds 30
+        Assert-SelfTest ($failExit -eq 7) 'installer timeout helper preserves non-zero exit code 7'
         $checks++
     }
     finally {

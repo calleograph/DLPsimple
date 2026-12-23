@@ -444,6 +444,8 @@ export async function assetGroups(main, { session, key, refresh }) {
       rebuildGroups();
       pageFeedback.replaceChildren(h('p', { class: 'notice success', role: 'status' }, `Группа «${name}» создана.`));
       fill(message);
+      const createdNameInput = createHost.querySelector('[name="newGroupName"]');
+      if (createdNameInput) createdNameInput.value = '';
       selectView(name);
     }, { compact: true });
     createHost.replaceChildren(h('details', { class: 'disclosure' },
