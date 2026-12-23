@@ -2,7 +2,7 @@
 
 DLPsimple — self-hosted система предотвращения утечек данных (DLP), мониторинга рабочих станций и расследования инцидентов информационной безопасности. Сервер разворачивается в контуре организации на Linux, агенты передают события с рабочих станций и серверов по HTTPS, а специалисты изучают хронологию, разбирают инциденты и ведут расследования в веб-консоли.
 
-Текущий выпуск — [v0.40.2](https://github.com/calleograph/DLPsimple/releases/tag/v0.40.2) (схема БД 52; патч к v0.40.1 с исправлением обновления сервера за обратным прокси и автоматического перехода хост-скриптов на целевой комплект). [Документация Wiki](https://github.com/calleograph/DLPsimple/wiki) · [Журнал изменений](CHANGELOG.md)
+Текущий выпуск — [v0.40.3](https://github.com/calleograph/DLPsimple/releases/tag/v0.40.3) (схема БД 52; патч к v0.40.2 с исправлением живого восстановления DACL процесса у не-администратора при выключении `tamperProtectionEnabled`). [Документация Wiki](https://github.com/calleograph/DLPsimple/wiki) · [Журнал изменений](CHANGELOG.md)
 
 ![Веб-консоль DLPsimple 0.40.0: «Обзор системы» со счётчиками, последними событиями, «Готовностью системы» и версией сервера](wiki/images/console-overview.png)
 
@@ -19,7 +19,7 @@ DLPsimple — self-hosted система предотвращения утече
 
 ## Архитектура и компоненты
 
-| Компонент | Реализация в v0.40.2 |
+| Компонент | Реализация в v0.40.3 |
 | --- | --- |
 | Сервер | Linux AMD64, Docker Compose; Caddy 2 (HTTPS), приложение ASP.NET Core (.NET 10), PostgreSQL 17. Порты БД наружу не публикуются, ASP.NET слушает loopback общего сетевого пространства с Caddy |
 | Хост-помощник обслуживания | Скрипт `scripts/operations.sh` (обычно через `dlpsimple-maintenance.timer` раз в минуту). Выполняет фиксированный список заданий: обновление сервера с проверкой кандидата на копии томов, резервные копии GPG, ротация, проверка архива, обслуживание БД, внешние тома, импорт пакетов и удалённые задания установки. Веб-контейнер не получает Docker socket |
@@ -49,16 +49,16 @@ DLPsimple — self-hosted система предотвращения утече
 
 **Требования к рабочим станциям:** **Windows 10 1809+ (сборка 17763 и выше), Windows 11, Windows Server 2019 / 2022 / 2025 (x64)** (установка под администратором; на XP/7/8/8.1 и Server 2012/2012 R2/2016 среда .NET 10 агент не запускается и установщики отказывают до установки — для таких ОС используются внешние каналы WEF/AD/Exchange/Postfix/S3) или Linux с `systemd`, Python 3 и `openssl` (для preloader и его пересборки нужен C-компилятор `cc`); macOS — установка скриптом.
 
-Установка сервера из подписанного выпуска v0.40.2 выполняется скриптом `scripts/install-release.sh` из репозитория тега `v0.40.2` (например, после `git clone --depth 1 --branch v0.40.2 https://github.com/calleograph/DLPsimple.git` и перехода в созданный каталог `DLPsimple`) с проверкой открытым ключом издателя (ключ получите по доверенному каналу):
+Установка сервера из подписанного выпуска v0.40.3 выполняется скриптом `scripts/install-release.sh` из репозитория тега `v0.40.3` (например, после `git clone --depth 1 --branch v0.40.3 https://github.com/calleograph/DLPsimple.git` и перехода в созданный каталог `DLPsimple`) с проверкой открытым ключом издателя (ключ получите по доверенному каналу):
 
 ```bash
-sudo bash scripts/install-release.sh v0.40.2 --verify-key /secure/dlp-release-public-key.pem -- \
+sudo bash scripts/install-release.sh v0.40.3 --verify-key /secure/dlp-release-public-key.pem -- \
   --public-origin https://dlp.example.org --cert /secure/fullchain.pem --key /secure/key.pem --ca /secure/ca.pem
 ```
 
-Скрипт проверяет подписи `SHA256SUMS` и `server-release.json`, контрольные суммы файлов, загружает проверенный образ из `server-image.tar.gz` (без доступа к GHCR) и сохраняет комплект в `/opt/dlpsimple/v0.40.2`. Для root-установки автоматически настраивается помощник `dlpsimple-maintenance.timer`. Пошаговая процедура, варианты `shared-host`, `standalone` и `external-proxy`, закрытый контур и первый вход по одноразовому токену `bootstrap_token` описаны в [DEPLOYMENT.md](DEPLOYMENT.md) и на странице [Установка и первый вход](https://github.com/calleograph/DLPsimple/wiki/Установка-и-первый-вход).
+Скрипт проверяет подписи `SHA256SUMS` и `server-release.json`, контрольные суммы файлов, загружает проверенный образ из `server-image.tar.gz` (без доступа к GHCR) и сохраняет комплект в `/opt/dlpsimple/v0.40.3`. Для root-установки автоматически настраивается помощник `dlpsimple-maintenance.timer`. Пошаговая процедура, варианты `shared-host`, `standalone` и `external-proxy`, закрытый контур и первый вход по одноразовому токену `bootstrap_token` описаны в [DEPLOYMENT.md](DEPLOYMENT.md) и на странице [Установка и первый вход](https://github.com/calleograph/DLPsimple/wiki/Установка-и-первый-вход).
 
-> **Сертификат подписи Windows в v0.40.2:** выпуск опубликован в режиме `test-authenticode` с тестовым сертификатом издателя. Автообновление принимает пакет только при статусе подписи `Valid` и совпадении отпечатка подписанта с установленным клиентом. Для корпоративного развёртывания тестового выпуска добавьте сертификат `dlpsimple-test-signer.cer` издателя в доверенные хранилища `LocalMachine\Root` и `TrustedPublisher` на тестовых станциях или пересоберите пакет со своим сертификатом; порядок перевода станков описан в [Клиенте Windows](https://github.com/calleograph/DLPsimple/wiki/Клиент-Windows) и [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
+> **Сертификат подписи Windows в v0.40.3:** выпуск опубликован в режиме `test-authenticode` с тестовым сертификатом издателя. Автообновление принимает пакет только при статусе подписи `Valid` и совпадении отпечатка подписанта с установленным клиентом. Для корпоративного развёртывания тестового выпуска добавьте сертификат `dlpsimple-test-signer.cer` издателя в доверенные хранилища `LocalMachine\Root` и `TrustedPublisher` на тестовых станциях или пересоберите пакет со своим сертификатом; порядок перевода станков описан в [Клиенте Windows](https://github.com/calleograph/DLPsimple/wiki/Клиент-Windows) и [docs/LIMITATIONS.md](docs/LIMITATIONS.md).
 
 ## Документация по задачам
 

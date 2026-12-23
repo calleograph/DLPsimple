@@ -72,8 +72,7 @@ internal static class ProcessProtectionSmoke
     [SupportedOSPlatform("windows")]
     private static string ReadDaclSddl()
     {
-        using var process = System.Diagnostics.Process.GetCurrentProcess();
-        var error = GetSecurityInfo(process.Handle, SeKernelObject, DaclSecurityInformation,
+        var error = GetSecurityInfo(GetCurrentProcess(), SeKernelObject, DaclSecurityInformation,
             out _, out _, out _, out _, out var sd);
         if (error != 0 || sd == IntPtr.Zero)
             throw new InvalidOperationException($"GetSecurityInfo failed with Win32 error {error} (SeKernelObject=6).");
@@ -113,6 +112,9 @@ internal static class ProcessProtectionSmoke
     private static extern bool ConvertSecurityDescriptorToStringSecurityDescriptor(
         IntPtr securityDescriptor, uint revision, uint securityInfo,
         out IntPtr stringSecurityDescriptor, out uint stringSecurityDescriptorLength);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr hMem);

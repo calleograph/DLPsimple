@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
@@ -66,9 +65,8 @@ internal static class ProcessProtection
     private static bool TryCaptureOriginal(out byte[] descriptor)
     {
         descriptor = [];
-        using var process = Process.GetCurrentProcess();
         var flags = OwnerSecurityInformation | GroupSecurityInformation | DaclSecurityInformation;
-        var error = GetSecurityInfo(process.Handle, SeKernelObject, flags,
+        var error = GetSecurityInfo(GetCurrentProcess(), SeKernelObject, flags,
             out _, out _, out _, out _, out var securityDescriptor);
         if (error != 0 || securityDescriptor == IntPtr.Zero)
             return false;
@@ -106,14 +104,15 @@ internal static class ProcessProtection
         if (descriptor.Length == 0)
             return false;
         var pinned = GCHandle.Alloc(descriptor, GCHandleType.Pinned);
-        using var process = Process.GetCurrentProcess();
         try
         {
             var pointer = pinned.AddrOfPinnedObject();
             if (!GetSecurityDescriptorDacl(pointer, out var present, out var dacl, out _) || !present ||
                 dacl == IntPtr.Zero)
                 return false;
-            var error = SetSecurityInfo(process.Handle, SeKernelObject, DaclSecurityInformation,
+            // Native pseudo-handle never reopens via OpenProcess: once hardened, a non-admin user process
+            // has only 0x1000 on itself, so Process.Handle (OpenProcess full access) fails with Access denied.
+            var error = SetSecurityInfo(GetCurrentProcess(), SeKernelObject, DaclSecurityInformation,
                 IntPtr.Zero, IntPtr.Zero, dacl, IntPtr.Zero);
             return error == 0;
         }
@@ -139,6 +138,9 @@ internal static class ProcessProtection
 
     [DllImport("advapi32.dll")]
     private static extern uint GetSecurityDescriptorLength(IntPtr securityDescriptor);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr LocalFree(IntPtr memory);
