@@ -95,7 +95,10 @@ fi
 # Clients omit SNI for IP-literal origins (RFC 6066); the instance must still serve its certificate.
 install_test "$ip_origin" "$label-ip" "$ip_port" "https://127.0.0.1"
 curl --noproxy '*' --fail --silent --show-error --cacert "$ip_origin/tls-ca.pem" \
-    "https://127.0.0.1:$ip_port/healthz" >/dev/null
+    "https://127.0.0.1:$ip_port/healthz" | health_body_ok
+# External reverse proxy forwards its own Host header; Caddy must proxy it, not return an empty 200.
+curl --noproxy '*' --fail --silent --show-error --cacert "$ip_origin/tls-ca.pem" \
+    -H 'Host: public-alias.test' "https://127.0.0.1:$ip_port/healthz" | health_body_ok
 
 python3 - "$before/secrets/bootstrap_token" >"$root/setup.json" <<'PY'
 import json
@@ -278,6 +281,8 @@ assert [entry["stage"] for entry in job["log"]] == ["verifying", "backup", "rest
     load_instance "$after"
     [[ "$DLP_APP_VERSION" == "$next_version" && "$DLP_SERVER_IMAGE" == "$verified_image" &&
         "$DLP_DATA_SUFFIX" == "_${update_id//-/}" ]]
+    [[ $(docker inspect "$(compose ps -q web)" --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}') == \
+        "$(realpath "$after")/release-bundles/v$next_version/deploy/compose.yaml" ]]
     docker volume inspect "${DLP_PROJECT}_app" "${DLP_PROJECT}_postgres" >/dev/null
     [[ $(compose exec -T web cat /var/lib/dlpsimple/releases/fixture) == 'synthetic release fixture' ]]
     DLP_DATA_SUFFIX='' compose run --rm --no-deps -T archive -cf - -C /data releases/fixture |

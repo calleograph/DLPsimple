@@ -176,7 +176,8 @@ if args[0] == 'show':
 
 class ShellSyntaxAndPrune(unittest.TestCase):
     def test_bash_syntax_and_prune_protection(self):
-        scripts = ["apply-release.sh", "install-release.sh", "remote-install.sh", "download-client-release.sh"]
+        scripts = ["apply-release.sh", "install-release.sh", "remote-install.sh",
+                   "download-client-release.sh", "operations.sh", "deployment-common.sh"]
         for name in scripts:
             subprocess.run(["bash", "-n", str(ROOT / "scripts" / name)], check=True, timeout=15)
 
@@ -312,6 +313,164 @@ exit 1
             self.assertFalse(marker.exists(), "bundle-only must not load image")
             self.assertTrue((install_dir2 / tag / "scripts/operations.sh").is_file())
             self.assertFalse((install_dir2 / tag / ".release/server-image.tar.gz").exists())
+
+
+class HealthBodyAndCaddyHost(unittest.TestCase):
+    def test_health_body_requires_status_ok_json(self):
+        src = (ROOT / "scripts/deployment-common.sh").read_text(encoding="utf-8")
+        start = src.index("health_body_ok() {")
+        end = src.index("\n}\n", start) + 3
+        func = src[start:end]
+        for body in ('{"status":"ok"}', '  {"status":"ok", "extra": 1}\n'):
+            subprocess.run(["bash", "-euc", func + "\nhealth_body_ok"], input=body,
+                           text=True, check=True, timeout=15)
+        for body in ("", "   ", "{}", '{"status":"error"}', "OK", "<html></html>"):
+            r = subprocess.run(["bash", "-c", func + "\nhealth_body_ok"], input=body,
+                               text=True, capture_output=True, timeout=15)
+            self.assertNotEqual(r.returncode, 0, f"must reject body: {body!r}")
+
+    def test_wait_https_offline_checks_instance_and_saved_origin(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td)
+            driver = f"""
+source "{ROOT / 'scripts/deployment-common.sh'}"
+DLP_STATE_DIR={shlex.quote(str(state))}
+DLP_BIND_IP=0.0.0.0
+DLP_BIND_PORT=443
+DLP_HOST=192.0.2.10
+DLP_PUBLIC_PORT=443
+DLP_PUBLIC_ORIGIN=https://192.0.2.10
+CURL_LOG={shlex.quote(str(state / 'curl.log'))}
+SAVED_ORIGIN=''
+postgres_command() {{
+    printf '%s\\n' "$SAVED_ORIGIN"
+}}
+curl() {{
+    printf '%s\\n' "$*" >> "$CURL_LOG"
+    printf '{{"status":"ok"}}'
+}}
+"""
+            # Case A: saved public_origin differs from instance.env -> both URLs checked.
+            r = subprocess.run(["bash", "-euc", driver + "\nSAVED_ORIGIN='https://dlp.example.test'\nwait_https"],
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            lines = (state / "curl.log").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 2, lines)
+            self.assertIn("--connect-to 192.0.2.10:443:127.0.0.1:443 https://192.0.2.10/healthz", lines[0])
+            self.assertIn("https://dlp.example.test/healthz", lines[1])
+            self.assertNotIn("--connect-to", lines[1])
+
+            # Case B: equal origins -> only instance check runs once.
+            (state / "curl.log").unlink()
+            r = subprocess.run(["bash", "-euc", driver + "\nSAVED_ORIGIN='https://192.0.2.10/'\nwait_https"],
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(len((state / "curl.log").read_text(encoding="utf-8").splitlines()), 1)
+
+            # Case C: dangerous / malformed saved origin rejected before any curl call.
+            for bad in ("https://user@host.test", "https://host.test/path", "https://host.test?x=1",
+                        "http://host.test", "https://host.test:port"):
+                (state / "curl.log").unlink(missing_ok=True)
+                r = subprocess.run(["bash", "-euc", driver + f"\nSAVED_ORIGIN={shlex.quote(bad)}\nwait_https"],
+                                   capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(r.returncode, 0, f"must reject: {bad}")
+                self.assertFalse((state / "curl.log").exists(), f"curl must not run for: {bad}")
+
+            # Case D: IPv6 origin with port accepted.
+            r = subprocess.run(["bash", "-euc", driver + "\nSAVED_ORIGIN='https://[2001:db8::1]:8443'\nwait_https"],
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_caddyfile_accepts_forwarded_host_and_keeps_default_sni(self):
+        caddy = (ROOT / "deploy/Caddyfile").read_text(encoding="utf-8")
+        self.assertIn("default_sni {$DLP_HOST}", caddy)
+        self.assertIn("https://:8443 {", caddy)
+        self.assertNotIn("https://{$DLP_HOST}:8443 {", caddy)
+
+
+class ApplyReleaseDelegation(unittest.TestCase):
+    def test_operations_runs_verified_target_apply_release(self):
+        src = (ROOT / "scripts/operations.sh").read_text(encoding="utf-8")
+        start = src.index("run_apply_release() {")
+        end = src.index("\n}\n", start) + 3
+        func = src[start:end]
+
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            state = td / "state"
+            bundle_root = state / "release-bundles"
+            target_meta = bundle_root / "v0.40.2/.release"
+            target_meta.mkdir(parents=True)
+            os.chmod(bundle_root, 0o700)
+
+            repo_root = td / "old-bundle"
+            (repo_root / "scripts").mkdir(parents=True)
+            log_calls = td / "install-calls.log"
+            install_stub = repo_root / "scripts/install-release.sh"
+            install_stub.write_text(f'#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "{log_calls}"\n',
+                                    encoding="utf-8")
+            install_stub.chmod(0o755)
+
+            old_script = repo_root / "scripts/apply-release.sh"
+            old_script.write_text('#!/usr/bin/env bash\nprintf "OLD:%s\\n" "$*"\n', encoding="utf-8")
+            old_script.chmod(0o755)
+
+            new_script = bundle_root / "v0.40.2/scripts/apply-release.sh"
+            new_script.parent.mkdir(parents=True, exist_ok=True)
+            new_script.write_text('#!/usr/bin/env bash\nprintf "NEW:%s\\n" "$*"\n', encoding="utf-8")
+            new_script.chmod(0o755)
+
+            key = td / "release.pem"
+            key.write_text("public-key-placeholder\n", encoding="utf-8")
+
+            meta_files = ["dlpsimple-server-linux-v0.40.2.tar.gz", "SHA256SUMS", "SHA256SUMS.sig",
+                          "server-release.json", "server-release.json.sig"]
+            for name in meta_files:
+                (target_meta / name).write_text("x\n", encoding="utf-8")
+
+            def run_case(operation="update", release_id="v0.40.2", scheduled="no", extra_args=("--staged-only",)):
+                env_prefix = (
+                    f"operation={shlex.quote(operation)} release_id={shlex.quote(release_id)} "
+                    f"scheduled={shlex.quote(scheduled)} verification_key={shlex.quote(str(key))} "
+                    f"DLP_STATE_DIR={shlex.quote(str(state))} repo_root={shlex.quote(str(repo_root))}\n"
+                )
+                args = " ".join(shlex.quote(a) for a in (
+                    str(state), operation, release_id, "id-1", "archive.gpg", "pass.txt", str(key), *extra_args
+                ))
+                return subprocess.run(["bash", "-euc", func + "\n" + env_prefix + f"run_apply_release {args}"],
+                                      capture_output=True, text=True, timeout=20)
+
+            # Scheduled update with staged local .release: offline --assets-dir, target apply-release.sh.
+            r = run_case(scheduled="yes")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f"NEW:{state} update v0.40.2 id-1 archive.gpg pass.txt {key} --staged-only", r.stdout)
+            self.assertIn("OLD:", run_case(operation="rollback").stdout)
+            calls = log_calls.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(calls), 1)
+            self.assertIn("--bundle-only", calls[0])
+            self.assertIn(f"--assets-dir {target_meta}", calls[0])
+
+            # Scheduled update without local bundle tarball refuses before running apply-release.
+            log_calls.write_text("", encoding="utf-8")
+            (target_meta / "dlpsimple-server-linux-v0.40.2.tar.gz").unlink()
+            r = run_case(scheduled="yes")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertNotIn("NEW:", r.stdout)
+            self.assertFalse(log_calls.read_text(encoding="utf-8").strip(), "must not fetch during scheduled window")
+
+            # Immediate update without local tarball stages scripts from network (no --assets-dir), then runs target.
+            r = run_case(scheduled="no")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("NEW:", r.stdout)
+            call = log_calls.read_text(encoding="utf-8").strip()
+            self.assertIn("--bundle-only", call)
+            self.assertNotIn("--assets-dir", call)
+
+            # Traversal / shell metacharacters in release id rejected before any path use.
+            log_calls.write_text("", encoding="utf-8")
+            r = run_case(release_id="../../etc", scheduled="no")
+            self.assertNotEqual(r.returncode, 0)
+            self.assertFalse(log_calls.read_text(encoding="utf-8").strip())
 
 
 if __name__ == "__main__":

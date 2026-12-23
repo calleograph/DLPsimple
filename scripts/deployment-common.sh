@@ -58,20 +58,70 @@ operation_stage() {
     fi
 }
 
+health_body_ok() {
+    python3 -c '
+import json
+import sys
+
+try:
+    data = json.loads(sys.stdin.read())
+except ValueError:
+    sys.exit(1)
+sys.exit(0 if isinstance(data, dict) and data.get("status") == "ok" else 1)
+'
+}
+
 wait_https() {
+    command -v python3 >/dev/null || fail "Установите Python 3 для проверки ответа /healthz."
     local target=$DLP_BIND_IP
     local -a trust=()
     [[ "$target" != 0.0.0.0 ]] || target=127.0.0.1
     if [[ -f "$DLP_STATE_DIR/tls-ca.pem" ]]; then
         trust=(--cacert "$DLP_STATE_DIR/tls-ca.pem")
     fi
-    curl --noproxy '*' --fail --silent --show-error --retry 30 --retry-connrefused \
-        --retry-all-errors --retry-delay 2 --retry-max-time 65 --max-time 5 \
-        --connect-to "$DLP_HOST:$DLP_PUBLIC_PORT:$target:$DLP_BIND_PORT" \
-        "${trust[@]}" "$DLP_PUBLIC_ORIGIN/healthz" >/dev/null 2>"$DLP_STATE_DIR/health-error.log" || {
-            cat "$DLP_STATE_DIR/health-error.log" >&2
-            return 1
-        }
+
+    local saved_origin=''
+    saved_origin=$(postgres_command psql -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -U dlpsimple -d dlpsimple \
+        -c 'SELECT public_origin FROM settings WHERE singleton' 2>/dev/null | head -n 1 | tr -d '\r' || true)
+    saved_origin=${saved_origin%/}
+    local instance_origin=${DLP_PUBLIC_ORIGIN%/}
+    local origin_re='^https://([A-Za-z0-9._-]+|\[[0-9A-Fa-f:]+\])(:[0-9]+)?$'
+    if [[ -n "$saved_origin" && "$saved_origin" != "$instance_origin" &&
+          ! "$saved_origin" =~ $origin_re ]]; then
+        printf 'Некорректный основной адрес сервера в настройках: %s\n' "$saved_origin" >&2
+        return 1
+    fi
+
+    local phase url body
+    for phase in instance proxy; do
+        [[ "$phase" != proxy || ( -n "$saved_origin" && "$saved_origin" != "$instance_origin" ) ]] || continue
+        if [[ "$phase" == instance ]]; then
+            url=$instance_origin
+        else
+            url=$saved_origin
+        fi
+        for (( attempt=1; ; attempt++ )); do
+            if [[ "$phase" == instance ]]; then
+                body=$(curl --noproxy '*' --fail --silent --show-error --max-time 5 \
+                    --connect-to "$DLP_HOST:$DLP_PUBLIC_PORT:$target:$DLP_BIND_PORT" \
+                    "${trust[@]}" "$url/healthz" 2>"$DLP_STATE_DIR/health-error.log") || body=''
+            else
+                # Saved public origin is checked end-to-end through its proxy with normal DNS/TLS trust.
+                body=$(curl --noproxy '*' --fail --silent --show-error --max-time 10 \
+                    "$url/healthz" 2>"$DLP_STATE_DIR/health-error.log") || body=''
+            fi
+            if [[ -n "$body" ]] && printf '%s' "$body" | health_body_ok; then
+                break
+            fi
+            if (( attempt >= 30 )); then
+                printf 'Проверка /healthz (%s) не прошла: пустой или некорректный ответ либо ошибка соединения.\n' "$url" >&2
+                cat "$DLP_STATE_DIR/health-error.log" >&2 2>/dev/null || true
+                rm -f -- "$DLP_STATE_DIR/health-error.log"
+                return 1
+            fi
+            sleep 2
+        done
+    done
     rm -f -- "$DLP_STATE_DIR/health-error.log"
 }
 

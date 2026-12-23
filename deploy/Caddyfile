@@ -8,7 +8,8 @@
 	}
 }
 
-https://{$DLP_HOST}:8443 {
+# Serve any forwarded Host (reverse proxy / saved public_origin alias) on the TLS listener.
+https://:8443 {
 	tls /run/secrets/tls_cert /run/secrets/tls_key
 	reverse_proxy 127.0.0.1:8080
 }

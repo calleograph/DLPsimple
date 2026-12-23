@@ -299,6 +299,40 @@ if [[ "$operation" == mount_share || "$operation" == unmount_share || "$operatio
     exit 0
 fi
 
+run_apply_release() {
+    local script="$repo_root/scripts/apply-release.sh"
+    if [[ "$operation" == update ]]; then
+        # Run the target release's own verified apply-release.sh so host-script fixes take effect on this
+        # update (not only the next one) and compose uses the target bundle's deploy files.
+        local tag="v${release_id#v}" bundle_root="$DLP_STATE_DIR/release-bundles"
+        [[ "$tag" =~ ^v[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$ ]] || {
+            printf 'Некорректная версия релиза: %s\n' "$release_id" >&2
+            return 1
+        }
+        [[ -n "$verification_key" && -f "$verification_key" ]] || {
+            printf 'Публичный ключ релизов не передан обработчику.\n' >&2
+            return 1
+        }
+        local local_bundle="$bundle_root/$tag"
+        local rel_meta="$local_bundle/.release"
+        local -a stage_args=(--bundle-only)
+        if [[ -f "$rel_meta/dlpsimple-server-linux-$tag.tar.gz" && ! -L "$rel_meta/dlpsimple-server-linux-$tag.tar.gz" &&
+              -f "$rel_meta/SHA256SUMS" && ! -L "$rel_meta/SHA256SUMS" &&
+              -f "$rel_meta/SHA256SUMS.sig" && ! -L "$rel_meta/SHA256SUMS.sig" &&
+              -f "$rel_meta/server-release.json" && ! -L "$rel_meta/server-release.json" &&
+              -f "$rel_meta/server-release.json.sig" && ! -L "$rel_meta/server-release.json.sig" ]]; then
+            stage_args+=(--assets-dir "$rel_meta")
+        elif [[ "$scheduled" != no ]]; then
+            printf 'Утверждённый комплект %s не подготовлен локально для запланированного обновления.\n' "$tag" >&2
+            return 1
+        fi
+        "$repo_root/scripts/install-release.sh" "$tag" --verify-key "$verification_key" \
+            --install-dir "$bundle_root" "${stage_args[@]}" >&2 || return 1
+        script="$local_bundle/scripts/apply-release.sh"
+    fi
+    exec "$script" "$@"
+}
+
 if [[ "$operation" == backup ]]; then
     if ! read_payload; then
         payload_dir=$(mktemp -d -- "$DLP_STATE_DIR/.operation.XXXXXX")
@@ -332,7 +366,7 @@ else
     else
         record_stage rollback
     fi
-    action=("$repo_root/scripts/apply-release.sh" "$DLP_STATE_DIR" "$operation" "$release_id" "$id" "$archive" "$passphrase" "$verification_key")
+    action=(run_apply_release "$DLP_STATE_DIR" "$operation" "$release_id" "$id" "$archive" "$passphrase" "$verification_key")
     [[ "$scheduled" == no ]] || action+=(--staged-only)
 fi
 report running
