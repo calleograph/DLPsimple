@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory)][string]$Installer,
     [string]$ExpectedSigner,
     [switch]$VerifyTransport,
@@ -45,6 +45,24 @@ if (!$managedAcceptance) {
 }
 
 try {
+    $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $autoUpdateScript = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\windows\AutoUpdateClient.ps1'))
+    $selfTestOut = Join-Path $env:TEMP ('dlp-au-selftest-' + [guid]::NewGuid().ToString('N') + '.out')
+    $selfTestErr = Join-Path $env:TEMP ('dlp-au-selftest-' + [guid]::NewGuid().ToString('N') + '.err')
+    try {
+        $selfTestArgs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+            ('"' + $autoUpdateScript + '"'), '-SelfTest')
+        $selfResult = Start-Process -FilePath $windowsPowerShell -ArgumentList $selfTestArgs -Wait -PassThru `
+            -RedirectStandardOutput $selfTestOut -RedirectStandardError $selfTestErr
+        $selfOutText = if (Test-Path -LiteralPath $selfTestOut) { Get-Content -LiteralPath $selfTestOut -Raw } else { '' }
+        $selfErrText = if (Test-Path -LiteralPath $selfTestErr) { Get-Content -LiteralPath $selfTestErr -Raw } else { '' }
+        if ($selfResult.ExitCode -ne 0 -or $selfOutText -notmatch 'SELFTEST OK') {
+            throw "Самопроверка AutoUpdateClient.ps1 завершилась ошибкой: $selfOutText $selfErrText"
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $selfTestOut, $selfTestErr -Force -ErrorAction SilentlyContinue
+    }
     foreach ($attempt in 1, 2) {
         New-LegacyTask
         $result = Start-Process -FilePath $installer -ArgumentList $arguments -Wait -PassThru
@@ -138,6 +156,40 @@ $bytes = [Security.Cryptography.ProtectedData]::Protect(
                 $fixtureHash = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
             }
         }
+    }
+
+    $verifyTokenScript = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\windows\VerifyUninstallToken.ps1'))
+    $tamperFlagPath = Join-Path $configDir 'tamper.flag'
+    $tamperTokenPath = Join-Path $configDir 'tamper.token'
+    try {
+        $tokenBytes = New-Object byte[] 24
+        [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($tokenBytes)
+        $expectedToken = ($tokenBytes | ForEach-Object { $_.ToString('x2') }) -join ''
+        [IO.File]::WriteAllText($tamperTokenPath, $expectedToken, [Text.Encoding]::ASCII)
+        & icacls.exe $tamperTokenPath '/inheritance:r' '/grant:r' '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Тест не смог защитить tamper.token.' }
+        [IO.File]::WriteAllText($tamperFlagPath, '1', [Text.Encoding]::ASCII)
+        function Invoke-VerifyUninstallToken([string]$TokenValue) {
+            $verifyArgs = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File',
+                ('"' + $verifyTokenScript + '"'), '-Token', ('"' + $TokenValue + '"'))
+            $verifyProcess = Start-Process -FilePath $windowsPowerShell -ArgumentList $verifyArgs -Wait -PassThru
+            return $verifyProcess.ExitCode
+        }
+        if ((Invoke-VerifyUninstallToken ('0' * 48)) -eq 0) {
+            throw 'Проверка токена удаления приняла неверный токен.'
+        }
+        if ((Invoke-VerifyUninstallToken $expectedToken) -ne 0) {
+            throw 'Проверка токена удаления отклонила верный токен.'
+        }
+        if ((Invoke-VerifyUninstallToken '') -ne 0) {
+            throw 'Проверка токена удаления отклонила elevated-вызов без токена при наличии tamper.token.'
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $tamperFlagPath, $tamperTokenPath -Force -ErrorAction SilentlyContinue
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $program 'AutoUpdateClient.ps1') -PathType Leaf)) {
+        throw 'Установщик не установил скрипт автообновления.'
     }
 
     New-LegacyTask

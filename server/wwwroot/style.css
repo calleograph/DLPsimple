@@ -1914,3 +1914,68 @@ td { line-height: 1.32; }
   .source-status-pair code { font-size: max(11px, .78rem); }
   .source-status-pair .pill { font-size: max(11px, .74rem); }
 }
+
+/* Asset groups and selection picker */
+.ag-layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 16px; align-items: start; }
+.ag-main { min-width: 0; }
+.ag-view-body { gap: 10px; }
+.ag-group-list { display: grid; gap: 4px; }
+.ag-group-item { display: grid; gap: 1px; justify-items: start; width: 100%; min-height: 34px; padding: 6px 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--ink); text-align: left; font: inherit; }
+.ag-group-item strong { font-weight: 650; overflow-wrap: anywhere; }
+.ag-group-item small { color: var(--muted); font-size: .76rem; overflow-wrap: anywhere; }
+.ag-group-item:hover { background: var(--muted-surface); }
+.ag-group-item[aria-pressed='true'] { background: var(--accent-wash); border-color: var(--accent); color: var(--accent); }
+.ag-group-item[aria-pressed='true'] small { color: var(--muted); }
+.ag-kpis { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ag-kpis .pill { white-space: normal; }
+.ag-toolbar { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; }
+.ag-toolbar > :first-child:empty { display: none; }
+.ag-toolbar .field { min-width: 180px; }
+.ag-selection { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--muted-surface); }
+.ag-table-host { min-width: 0; }
+.ag-ready-row { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.ag-ready-item { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ag-ready-label { color: var(--muted); font-size: .84rem; font-weight: 600; }
+.ag-issue-list, .ag-target-warnings { margin: 0; padding-inline-start: 1.2rem; display: grid; gap: 4px; }
+.ag-picker-dialog { width: min(1100px, 96vw); max-height: calc(100dvh - 24px); padding: 0; overflow: hidden; }
+.ag-picker-dialog .ws-dialog-body { gap: 10px; }
+.ag-picker-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.ag-picker-list .table-scroll { max-height: 46vh; }
+.ag-picker-footer { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
+.ag-picker-footer .actions { justify-content: flex-end; }
+.ag-picker-status:empty { display: none; }
+.ag-picker-target { display: grid; gap: 4px; }
+.ag-candidates { max-height: 360px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.ag-candidates:empty { display: none; }
+.ag-candidates .table-scroll { border: 0; }
+.ag-candidates .table-scroll table { margin: 0; }
+
+@media (max-width: 960px) {
+  .ag-layout { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 560px) {
+  .ag-group-item strong { font-size: max(12px, .8rem); }
+  .ag-group-item small { font-size: max(11px, .72rem); }
+  .ag-selection .count { font-size: max(11px, .76rem); }
+  .ag-ready-label { font-size: max(11px, .76rem); }
+  .ag-picker-dialog { width: calc(100% - 16px); }
+  .ag-picker-dialog .ws-dialog-lead, .ag-picker-footer .subtle { font-size: max(11px, .78rem); }
+  .ag-picker-footer .actions { flex-wrap: wrap; }
+  .ag-picker-footer .actions .button { flex: 1 1 auto; }
+  .ag-candidates { max-height: 420px; }
+}
+.ag-guide-step { display: grid; gap: 8px; align-content: start; }
+.ag-step-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.ag-guide-step h3 { margin: 0; }
+.ag-guide-step .filter-grid { margin: 0; }
+@media (max-width: 560px) {
+  .table-scroll .table-cell-value code, .ag-main .table-scroll code, .ag-picker-dialog code, .ag-guide-step code,
+  .install-hub code, .key-values code, .text-block code, .subtle code { font-size: max(11px, .88em); }
+}
+.ag-bundle-form { min-width: 0; max-width: 100%; }
+.ag-bundle-form .button { white-space: normal; text-align: left; }
+.ag-bundle-form :is(select, input) { min-width: 0; max-width: 100%; }
+.ag-bundle-form { width: 100%; }
+.ag-bundle-form .form-actions { min-width: 0; }
+.ag-bundle-form .button { flex: 1 1 auto; min-width: 0; max-width: 100%; white-space: normal; text-align: left; }

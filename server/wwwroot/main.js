@@ -3,6 +3,7 @@ import { api, button, errorMessage, field, form, h, icon, mfaKey, roleNames, roo
 import { overview, events, policies, diagnostics, audits, users, settings, operations, externalMedia, eventShards, skud } from './pages.js';
 import { cases } from './cases.js';
 import { devices, releases, remoteInstalls, software } from './fleet.js';
+import { assetGroups } from './asset-groups.js';
 import { subjectSearch } from './subject-search.js';
 import { incidents, integrations, retention, rules, sources } from './governance.js';
 import { reportsPage } from './reports.js';
@@ -13,6 +14,7 @@ import { fileStores } from './file-stores.js';
 const routes = [
   ['Основное', [
     ['overview', 'Обзор', overview], ['devices', 'Устройства', devices],
+    ['asset-groups', 'Группы активов', assetGroups, 'активы группы парк компьютеры маска серверы'],
     ['events', 'Хронология', events, 'события мониторинг приложения браузеры'],
     ['cases', 'Расследования', cases, 'инциденты материалы отчёты'],
     ['summary', 'Центр отчётов', summary, 'сводка показатели динамика операторы группы'],
@@ -44,7 +46,7 @@ const routes = [
   ]],
 ];
 
-const adminOnly = ['devices', 'policies', 'retention', 'api', 'software', 'settings', 'releases', 'remote-install', 'diagnostics', 'operations', 'event-shards', 'skud', 'rules', 'sources', 'integrations'];
+const adminOnly = ['devices', 'asset-groups', 'policies', 'retention', 'api', 'software', 'settings', 'releases', 'remote-install', 'diagnostics', 'operations', 'event-shards', 'skud', 'rules', 'sources', 'integrations'];
 const ownerOnly = ['users', 'audit', 'file-stores'];
 const analystOnly = ['events', 'cases', 'incidents', 'reports', 'notifications'];
 const canManage = (role) => role === 'admin' || role === 'owner';

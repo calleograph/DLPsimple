@@ -82,6 +82,8 @@ internal static partial class Devices
         int? size, bool? includeDescendants, string? sort, string? direction, Store store)
     {
         var term = Store.Require(q, "Имя устройства", 128, 0);
+        var masked = term.IndexOfAny(['*', '?']) >= 0;
+        var matchTerm = masked ? MaskToLike(term) : term;
         var groupName = Store.Require(group, "Группа", 80, 0);
         var clientVersion = Store.Require(version, "Версия клиента", 48, 0);
         var state = status is null or "" ? "" : Store.EnumValue(status, "Статус", "online", "offline", "pending", "revoked", "active");
@@ -115,7 +117,8 @@ internal static partial class Devices
                     WHEN last_seen >= now() - interval '3 minutes' THEN 'online' ELSE 'offline' END state
                 FROM devices WHERE source_kind IN ('windows','linux','macos')
             ), filtered AS (
-                SELECT * FROM stations WHERE ($1='' OR strpos(lower(hostname),lower($1))>0)
+                SELECT * FROM stations WHERE CASE WHEN $10 THEN lower(hostname) LIKE $1 ESCAPE '\'
+                    ELSE ($1='' OR strpos(lower(hostname),lower($1))>0) END
                     AND ($2 OR group_name=$3 OR group_name IN (SELECT name FROM selected_groups))
                     AND ($4='' OR state=$4 OR ($4='active' AND NOT revoked)) AND ($5='' OR version=$5)
             ), limited AS (
@@ -153,8 +156,24 @@ internal static partial class Devices
                 ) g),'[]'::jsonb),
                 'versions', coalesce((SELECT jsonb_agg(version ORDER BY version) FROM (SELECT DISTINCT version FROM stations) v),'[]'::jsonb),
                 'items', coalesce((SELECT jsonb_agg(entry ORDER BY {ordering}) FROM directory),'[]'::jsonb))::text
-            """, term, group is null, groupName, state, clientVersion, (currentPage - 1) * pageSize, pageSize, currentPage,
-            includeDescendants == true));
+            """, matchTerm, group is null, groupName, state, clientVersion, (currentPage - 1) * pageSize, pageSize, currentPage,
+            includeDescendants == true, masked));
+    }
+
+    private static string MaskToLike(string value)
+    {
+        var builder = new StringBuilder(value.Length * 2);
+        foreach (var ch in value.ToLowerInvariant())
+        {
+            if (ch == '*') builder.Append('%');
+            else if (ch == '?') builder.Append('_');
+            else
+            {
+                if (ch is '\\' or '%' or '_') builder.Append('\\');
+                builder.Append(ch);
+            }
+        }
+        return builder.ToString();
     }
 
     private static async Task<IResult> DeviceDetails(Guid id, Store store)
@@ -222,11 +241,15 @@ internal static partial class Devices
 
     private static async Task<IResult> ChangeFleetGroup(FleetGroupInput input, HttpContext http, Store store)
     {
-        if (input.Ids is not { Length: >= 1 and <= 100 } ids || ids.Contains(Guid.Empty) || ids.Distinct().Count() != ids.Length)
-            throw new RequestError("Выберите от 1 до 100 разных рабочих станций.");
+        if (input.Ids is not { Length: >= 1 and <= 500 } ids || ids.Contains(Guid.Empty) || ids.Distinct().Count() != ids.Length)
+            throw new RequestError("Выберите от 1 до 500 разных рабочих станций.");
         var group = Store.Require(input.Group, "Группа", 80, 0);
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
+        if (group.Length > 0)
+            await Store.Execute(db, """
+                INSERT INTO fleet_groups(name,parent_name) VALUES($1,NULL) ON CONFLICT (name) DO NOTHING
+                """, group);
         if (await Store.Execute(db, """
             UPDATE devices SET group_name=$2 WHERE id=ANY($1) AND source_kind IN ('windows','linux','macos') AND NOT revoked
             """, ids, group) != ids.Length)

@@ -32,6 +32,7 @@ if ($Tamper) {
         Set-Content -LiteralPath $tokenPath -Value $token -Encoding ASCII
     }
     & icacls.exe $tokenPath '/inheritance:r' '/grant:r' '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Failed to protect tamper.token with icacls (exit code $LASTEXITCODE)." }
     Set-Content -LiteralPath (Join-Path $data 'tamper.flag') -Value '1' -Encoding ASCII
 }
 

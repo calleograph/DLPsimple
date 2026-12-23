@@ -1,0 +1,171 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" width="1600" height="1000" font-family="Onest, DejaVu Sans, sans-serif"><defs>
+      <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#1E5BD6"/></marker>
+      <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#16795C"/></marker>
+      <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#C97900"/></marker>
+      <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#6B4FD8"/></marker>
+      <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#47586E"/></marker>
+    </defs><rect x="1" y="1" width="1598" height="998" rx="18" fill="#F7F9FC" stroke="#D5DEEA" stroke-width="2"/><text x="28" y="40" font-size="26" font-weight="700" fill="#14243A">Группы активов, удалённая установка и автообновление</text><text x="28" y="66" font-size="14.5" fill="#4B5C73">Верхняя полоса — действия администратора только в браузере. Нижняя — автономное обновление всех агентов с защитой от сбоя</text><g><rect x="1050" y="19" width="14" height="4" fill="#1E5BD6"/><text x="1070" y="25" font-size="12" fill="#47586E">сбор данных / API</text><rect x="1205" y="19" width="14" height="4" fill="#16795C"/><text x="1225" y="25" font-size="12" fill="#47586E">политика / пакеты</text><rect x="1375" y="19" width="14" height="4" fill="#C97900"/><text x="1395" y="25" font-size="12" fill="#47586E">контроль канала</text></g>
+<rect x="20" y="88" width="1560" height="418" rx="15" fill="#F3F6FA" stroke="#CFD9E6" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="36" y="114" font-size="12.5" font-weight="700" fill="#1E5BD6" letter-spacing="0.5">A. УДАЛЁННАЯ УСТАНОВКА И УДАЛЕНИЕ ИЗ БРАУЗЕРА (БЕЗ ВХОДА НА ЦЕЛЕВОЙ КОМПЬЮТЕР)</text>
+<rect x="34" y="122" width="234" height="232" rx="11" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.4"/>
+<rect x="34" y="122" width="5" height="232" rx="2.5" fill="#1E5BD6"/>
+<rect x="154.0" y="131.0" width="104.0" height="18" rx="9" fill="#EAF1FF"/>
+<text x="206.0" y="144.0" font-size="10.5" font-weight="700" fill="#1646A8" text-anchor="middle">HTTPS + TOTP</text>
+<text x="49.0" y="165.0" font-size="15.5" font-weight="700" fill="#1646A8" text-anchor="start">1. Браузер</text>
+<text x="49.0" y="189.6" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Вход по HTTPS, пароль и</text>
+<text x="49.0" y="206.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">TOTP</text>
+<text x="49.0" y="222.9" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Роли: Владелец или</text>
+<text x="49.0" y="239.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Администратор</text>
+<text x="49.0" y="256.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Только веб-консоль</text>
+<rect x="294" y="122" width="234" height="232" rx="11" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.4"/>
+<rect x="294" y="122" width="5" height="232" rx="2.5" fill="#1E5BD6"/>
+<rect x="400.0" y="131.0" width="118.0" height="18" rx="9" fill="#EAF1FF"/>
+<text x="459.0" y="144.0" font-size="10.5" font-weight="700" fill="#1646A8" text-anchor="middle">группа / маска</text>
+<text x="309.0" y="165.0" font-size="15.5" font-weight="700" fill="#1646A8" text-anchor="start">2. Выбор целей</text>
+<text x="309.0" y="189.6" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Группа активов (и</text>
+<text x="309.0" y="206.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">вложенные)</text>
+<text x="309.0" y="222.9" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Или маска имени: WS-*</text>
+<text x="309.0" y="239.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">До 50 целей, отметки</text>
+<text x="309.0" y="256.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">вручную</text>
+<rect x="554" y="122" width="234" height="232" rx="11" fill="#FFFFFF" stroke="#D7CEFA" stroke-width="1.4"/>
+<rect x="554" y="122" width="5" height="232" rx="2.5" fill="#6B4FD8"/>
+<rect x="688.0" y="131.0" width="90.0" height="18" rx="9" fill="#F0ECFF"/>
+<text x="733.0" y="144.0" font-size="10.5" font-weight="700" fill="#4E35B3" text-anchor="middle">готовность</text>
+<text x="569.0" y="165.0" font-size="15.5" font-weight="700" fill="#4E35B3" text-anchor="start">3. Предпроверка</text>
+<text x="569.0" y="189.6" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">POST</text>
+<text x="569.0" y="206.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">/operations/install-precheck</text>
+<text x="569.0" y="222.9" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Помощник, impacket,</text>
+<text x="569.0" y="239.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">учётная запись</text>
+<text x="569.0" y="256.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Пакет последний, очередь</text>
+<text x="569.0" y="272.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">свободна</text>
+<rect x="814" y="122" width="234" height="232" rx="11" fill="#FFFFFF" stroke="#D7CEFA" stroke-width="1.4"/>
+<rect x="814" y="122" width="5" height="232" rx="2.5" fill="#6B4FD8"/>
+<rect x="962.0" y="131.0" width="76.0" height="18" rx="9" fill="#F0ECFF"/>
+<text x="1000.0" y="144.0" font-size="10.5" font-weight="700" fill="#4E35B3" text-anchor="middle">помощник</text>
+<text x="829.0" y="165.0" font-size="15.5" font-weight="700" fill="#4E35B3" text-anchor="start">4. Задание на хосте</text>
+<text x="829.0" y="189.6" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">POST /operations → 202</text>
+<text x="829.0" y="206.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Хост-помощник</text>
+<text x="829.0" y="222.9" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">(operations.sh)</text>
+<text x="829.0" y="239.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">remote-install.py (SMB 445</text>
+<text x="829.0" y="256.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">ADMIN$)</text>
+<rect x="1074" y="122" width="234" height="232" rx="11" fill="#FFFFFF" stroke="#F1D9AE" stroke-width="1.4"/>
+<rect x="1074" y="122" width="5" height="232" rx="2.5" fill="#C97900"/>
+<rect x="1229.0" y="131.0" width="69.0" height="18" rx="9" fill="#FFF4E0"/>
+<text x="1263.5" y="144.0" font-size="10.5" font-weight="700" fill="#925300" text-anchor="middle">Windows</text>
+<text x="1089.0" y="165.0" font-size="15.5" font-weight="700" fill="#925300" text-anchor="start">5. На компьютере</text>
+<text x="1089.0" y="189.6" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Копирование EXE/MSI +</text>
+<text x="1089.0" y="206.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">client.json</text>
+<text x="1089.0" y="222.9" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Задача от SYSTEM ставит</text>
+<text x="1089.0" y="239.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">EXE или MSI</text>
+<text x="1089.0" y="256.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Служба и агент</text>
+<text x="1089.0" y="272.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">перезапускаются</text>
+<rect x="1334" y="122" width="234" height="232" rx="11" fill="#FFFFFF" stroke="#BFE2D6" stroke-width="1.4"/>
+<rect x="1334" y="122" width="5" height="232" rx="2.5" fill="#16795C"/>
+<rect x="1496.0" y="131.0" width="62.0" height="18" rx="9" fill="#E7F5EF"/>
+<text x="1527.0" y="144.0" font-size="10.5" font-weight="700" fill="#115B45" text-anchor="middle">онлайн</text>
+<text x="1349.0" y="165.0" font-size="15.5" font-weight="700" fill="#115B45" text-anchor="start">6. Контроль в</text>
+<text x="1349.0" y="183.6" font-size="15.5" font-weight="700" fill="#115B45" text-anchor="start">консоли</text>
+<text x="1349.0" y="208.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">/enroll → группа и</text>
+<text x="1349.0" y="224.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">политика</text>
+<text x="1349.0" y="241.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Статус задания и строки</text>
+<text x="1349.0" y="258.1" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">TARGET</text>
+<text x="1349.0" y="274.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Онлайн, версия и очередь в</text>
+<text x="1349.0" y="291.4" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">группе</text>
+<path d="M 270.0 234.0 L 290.0 234.0" fill="none" stroke="#1E5BD6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<path d="M 530.0 234.0 L 550.0 234.0" fill="none" stroke="#1E5BD6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<path d="M 790.0 234.0 L 810.0 234.0" fill="none" stroke="#1E5BD6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<path d="M 1050.0 234.0 L 1070.0 234.0" fill="none" stroke="#1E5BD6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<path d="M 1310.0 234.0 L 1330.0 234.0" fill="none" stroke="#1E5BD6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<rect x="34" y="368" width="1532" height="124" rx="10" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.2"/>
+<text x="50.0" y="395.0" font-size="13" font-weight="400" fill="#27364D" text-anchor="start">Удаление из браузера: те же цели (группа, маска или список) → режим «Удаление агента» с подтверждением → задание uninstall_windows. На ПК останавливаются агент и служба, удаляются файлы,</text>
+<text x="50.0" y="415.0" font-size="13" font-weight="400" fill="#27364D" text-anchor="start">задачи и автозапуск.</text>
+<text x="50.0" y="448.0" font-size="13" font-weight="400" fill="#27364D" text-anchor="start">Сохраняются client.json и общая регистрация. Станция переходит во «Вне сети»; повторная установка по группе или маске возвращает её «На связи» без дублей записи. Ошибочные цели можно</text>
+<text x="50.0" y="468.0" font-size="13" font-weight="400" fill="#27364D" text-anchor="start">повторить кнопкой в таблице «Задания установки и удаления».</text>
+<rect x="20" y="522" width="1560" height="464" rx="15" fill="#EFF6F3" stroke="#CFD9E6" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="36" y="548" font-size="12.5" font-weight="700" fill="#16795C" letter-spacing="0.5">B. АВТОМАТИЧЕСКОЕ ОБНОВЛЕНИЕ ВСЕХ АГЕНТОВ НА ПОСЛЕДНИЙ ПАКЕТ (ПО ТАЙМЕРУ, БЕЗ КЛЮЧЕЙ)</text>
+<rect x="34" y="556" width="234" height="286" rx="11" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.4"/>
+<rect x="34" y="556" width="5" height="286" rx="2.5" fill="#1E5BD6"/>
+<rect x="196.0" y="565.0" width="62.0" height="18" rx="9" fill="#EAF1FF"/>
+<text x="227.0" y="578.0" font-size="10.5" font-weight="700" fill="#1646A8" text-anchor="middle">выпуск</text>
+<text x="49.0" y="599.0" font-size="15.5" font-weight="700" fill="#1646A8" text-anchor="start">1. Подписанный</text>
+<text x="49.0" y="617.6" font-size="15.5" font-weight="700" fill="#1646A8" text-anchor="start">выпуск</text>
+<text x="49.0" y="642.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">GitHub Release v0.40.0</text>
+<text x="49.0" y="658.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">SHA256SUMS и манифест с</text>
+<text x="49.0" y="675.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">подписью</text>
+<text x="49.0" y="692.1" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">EXE, MSI, утилита, пакет</text>
+<text x="49.0" y="708.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Linux</text>
+<text x="49.0" y="725.4" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Authenticode Valid</text>
+<rect x="294" y="556" width="234" height="286" rx="11" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.4"/>
+<rect x="294" y="556" width="5" height="286" rx="2.5" fill="#1E5BD6"/>
+<rect x="449.0" y="565.0" width="69.0" height="18" rx="9" fill="#EAF1FF"/>
+<text x="483.5" y="578.0" font-size="10.5" font-weight="700" fill="#1646A8" text-anchor="middle">каталог</text>
+<text x="309.0" y="599.0" font-size="15.5" font-weight="700" fill="#1646A8" text-anchor="start">2. Каталог сервера</text>
+<text x="309.0" y="623.6" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Импорт проверяет подписи и</text>
+<text x="309.0" y="640.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">суммы</text>
+<text x="309.0" y="656.9" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Хранится только последний</text>
+<text x="309.0" y="673.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">пакет</text>
+<text x="309.0" y="690.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Понижение версии запрещено</text>
+<text x="309.0" y="706.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Подмена той же версии</text>
+<text x="309.0" y="723.4" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">запрещена</text>
+<rect x="554" y="556" width="234" height="286" rx="11" fill="#FFFFFF" stroke="#BFE2D6" stroke-width="1.4"/>
+<rect x="554" y="556" width="5" height="286" rx="2.5" fill="#16795C"/>
+<rect x="688.0" y="565.0" width="90.0" height="18" rx="9" fill="#E7F5EF"/>
+<text x="733.0" y="578.0" font-size="10.5" font-weight="700" fill="#115B45" text-anchor="middle">расписание</text>
+<text x="569.0" y="599.0" font-size="15.5" font-weight="700" fill="#115B45" text-anchor="start">3. Таймеры агентов</text>
+<text x="569.0" y="623.6" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Windows: через 1 мин и</text>
+<text x="569.0" y="640.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">каждые 5 мин</text>
+<text x="569.0" y="656.9" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Linux: systemd каждые 15</text>
+<text x="569.0" y="673.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">минут</text>
+<text x="569.0" y="690.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Пропущенный запуск</text>
+<text x="569.0" y="706.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">догоняется</text>
+<text x="569.0" y="723.4" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Старый агент видит 426 на</text>
+<text x="569.0" y="740.1" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">сборе</text>
+<rect x="814" y="556" width="234" height="286" rx="11" fill="#FFFFFF" stroke="#D7CEFA" stroke-width="1.4"/>
+<rect x="814" y="556" width="5" height="286" rx="2.5" fill="#6B4FD8"/>
+<rect x="990.0" y="565.0" width="48.0" height="18" rx="9" fill="#F0ECFF"/>
+<text x="1014.0" y="578.0" font-size="10.5" font-weight="700" fill="#4E35B3" text-anchor="middle">сеть</text>
+<text x="829.0" y="599.0" font-size="15.5" font-weight="700" fill="#4E35B3" text-anchor="start">4. Скачивание</text>
+<text x="829.0" y="617.6" font-size="15.5" font-weight="700" fill="#4E35B3" text-anchor="start">(-Download)</text>
+<text x="829.0" y="642.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Отдельный процесс, только</text>
+<text x="829.0" y="658.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">сеть</text>
+<text x="829.0" y="675.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Формат EXE или MSI как у</text>
+<text x="829.0" y="692.1" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">клиента</text>
+<text x="829.0" y="708.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">SHA-256, размер, подпись и</text>
+<text x="829.0" y="725.4" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">отпечаток</text>
+<text x="829.0" y="742.0" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Пауза 6 ч на сбойный</text>
+<text x="829.0" y="758.7" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">SHA-256</text>
+<rect x="1074" y="556" width="234" height="286" rx="11" fill="#FFFFFF" stroke="#F1D9AE" stroke-width="1.4"/>
+<rect x="1074" y="556" width="5" height="286" rx="2.5" fill="#C97900"/>
+<rect x="1215.0" y="565.0" width="83.0" height="18" rx="9" fill="#FFF4E0"/>
+<text x="1256.5" y="578.0" font-size="10.5" font-weight="700" fill="#925300" text-anchor="middle">установка</text>
+<text x="1089.0" y="599.0" font-size="15.5" font-weight="700" fill="#925300" text-anchor="start">5. Установка</text>
+<text x="1089.0" y="617.6" font-size="15.5" font-weight="700" fill="#925300" text-anchor="start">(-Apply)</text>
+<text x="1089.0" y="642.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Отдельный процесс, без</text>
+<text x="1089.0" y="658.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">сети</text>
+<text x="1089.0" y="675.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Стоп службы и бэкап</text>
+<text x="1089.0" y="692.1" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">программы</text>
+<text x="1089.0" y="708.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Тихий EXE /VERYSILENT или</text>
+<text x="1089.0" y="725.4" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">msiexec</text>
+<text x="1089.0" y="742.0" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Сбой службы/версии → откат</text>
+<text x="1089.0" y="758.7" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">бэкапа</text>
+<rect x="1334" y="556" width="234" height="286" rx="11" fill="#FFFFFF" stroke="#BFE2D6" stroke-width="1.4"/>
+<rect x="1334" y="556" width="5" height="286" rx="2.5" fill="#16795C"/>
+<rect x="1482.0" y="565.0" width="76.0" height="18" rx="9" fill="#E7F5EF"/>
+<text x="1520.0" y="578.0" font-size="10.5" font-weight="700" fill="#115B45" text-anchor="middle">контроль</text>
+<text x="1349.0" y="599.0" font-size="15.5" font-weight="700" fill="#115B45" text-anchor="start">6. Статус в консоли</text>
+<text x="1349.0" y="623.6" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Heartbeat передаёт версию</text>
+<text x="1349.0" y="640.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">sourceStatus: статус</text>
+<text x="1349.0" y="656.9" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">обновления</text>
+<text x="1349.0" y="673.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Показано в «Группах</text>
+<text x="1349.0" y="690.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">активов»</text>
+<text x="1349.0" y="706.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Обновление подтверждено</text>
+<text x="1349.0" y="723.4" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">версией</text>
+<path d="M 270.0 696.0 L 290.0 696.0" fill="none" stroke="#16795C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-green)"/>
+<path d="M 530.0 696.0 L 550.0 696.0" fill="none" stroke="#16795C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-green)"/>
+<path d="M 790.0 696.0 L 810.0 696.0" fill="none" stroke="#16795C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-green)"/>
+<path d="M 1050.0 696.0 L 1070.0 696.0" fill="none" stroke="#16795C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-green)"/>
+<path d="M 1310.0 696.0 L 1330.0 696.0" fill="none" stroke="#16795C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-green)"/>
+<rect x="34" y="856" width="1532" height="118" rx="11" fill="#FFFFFF" stroke="#D5DEEA" stroke-width="1.2"/>
+<text x="50.0" y="881.0" font-size="13" font-weight="400" fill="#27364D" text-anchor="start">Почему -Download и -Apply разделены: скачивание по сети и запуск установщика никогда не выполняются в одном процессе PowerShell. Именно эту связку «скачал и запустил» блокировал KES PDM.</text>
+<text x="50.0" y="903.4" font-size="13" font-weight="400" fill="#27364D" text-anchor="start">Проверка только последней версии на сервере закрывает разрыв версий: пока агент не обновился, сбор ему возвращает 426, но heartbeat, политика и скачивание пакета работают.</text>
+</svg>

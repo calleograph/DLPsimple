@@ -48,6 +48,8 @@ foreach ($file in Get-ChildItem -LiteralPath $publish -File -Recurse | Sort-Obje
 }
 Add-FileNode $root (Join-Path $repo 'scripts/windows/AutoUpdateClient.ps1') 'AutoUpdateClientScript'
 Add-FileNode $root (Join-Path $repo 'scripts/windows/DeviceControlService.ps1') 'DeviceControlServiceScript'
+Add-FileNode $root (Join-Path $repo 'scripts/windows/ConfigureAgentProtection.ps1') 'ConfigureAgentProtectionScript'
+Add-FileNode $root (Join-Path $repo 'scripts/windows/VerifyUninstallToken.ps1') 'VerifyUninstallTokenScript'
 Add-FileNode $root (Join-Path $installer 'client.example.json') 'ClientExampleConfig'
 Add-FileNode $root (Join-Path $installer 'msi/MsiActions.ps1') 'MsiActionsScript'
 Add-FileNode $root (Join-Path $installer 'msi/MsiActions.cmd') 'MsiActionsCmd'
@@ -77,6 +79,13 @@ $wxs = [Text.StringBuilder]::new()
 [void]$wxs.AppendLine('    <MajorUpgrade DowngradeErrorMessage="Установлена более новая версия DLPsimple." Schedule="afterInstallValidate" AllowSameVersionUpgrades="yes" />')
 [void]$wxs.AppendLine('    <MediaTemplate EmbedCab="yes" />')
 [void]$wxs.AppendLine('    <Property Id="SERVER_URL" Secure="yes" />')
+[void]$wxs.AppendLine('    <Property Id="CLIENT_JSON" Secure="yes" />')
+[void]$wxs.AppendLine('    <Property Id="STEALTH" Secure="yes" />')
+[void]$wxs.AppendLine('    <Property Id="TAMPER" Secure="yes" />')
+[void]$wxs.AppendLine('    <Property Id="WINDOWS_BUILD">')
+[void]$wxs.AppendLine('      <RegistrySearch Id="WinCurrentBuildSearch" Type="raw" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Win64="yes" />')
+[void]$wxs.AppendLine('    </Property>')
+[void]$wxs.AppendLine('    <Condition Message="Требуется 64-разрядная Windows 10 версии 1809 или новее, Windows 11 или Windows Server 2019/2022/2025 (сборка 17763 и выше). Windows XP, Vista, 7, 8, 8.1 и Server 2012/2016 этим пакетом не поддерживаются.">VersionNT64 AND WINDOWS_BUILD &gt;= 17763</Condition>')
 [void]$wxs.AppendLine('    <Directory Id="TARGETDIR" Name="SourceDir">')
 [void]$wxs.AppendLine('      <Directory Id="ProgramFiles64Folder">')
 [void]$wxs.AppendLine('        <Directory Id="INSTALLFOLDER" Name="DLPsimple">')
@@ -101,7 +110,7 @@ Write-ComponentRefs $root $wxs
 [void]$wxs.AppendLine('    </Feature>')
 [void]$wxs.AppendLine('    <CustomAction Id="StopAgentsForUpgrade" Directory="INSTALLFOLDER" Execute="immediate" Return="ignore" ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c &quot;sc.exe stop DLPsimpleDeviceControl &amp; ping -n 3 127.0.0.1 &gt;nul &amp; taskkill.exe /F /IM DLPsimple.Client.exe &amp; ping -n 2 127.0.0.1 &gt;nul&quot;" />')
 [void]$wxs.AppendLine('    <CustomAction Id="StopDeviceControl" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c &quot;&quot;[INSTALLFOLDER]MsiActions.cmd&quot; -Mode stop&quot;" />')
-[void]$wxs.AppendLine('    <CustomAction Id="ConfigureAgent" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="no" Return="check" ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c &quot;&quot;[INSTALLFOLDER]MsiActions.cmd&quot; -Mode install -ServerUrl &quot;[SERVER_URL]&quot;&quot;" />')
+[void]$wxs.AppendLine('    <CustomAction Id="ConfigureAgent" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="no" Return="check" ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c &quot;&quot;[INSTALLFOLDER]MsiActions.cmd&quot; -Mode install -ServerUrl &quot;[SERVER_URL]&quot; -ClientJson &quot;[CLIENT_JSON]&quot; -Stealth &quot;[STEALTH]&quot; -Tamper &quot;[TAMPER]&quot;&quot;" />')
 [void]$wxs.AppendLine('    <CustomAction Id="RemoveAutoUpdate" Directory="INSTALLFOLDER" Execute="deferred" Impersonate="no" Return="ignore" ExeCommand="&quot;[System64Folder]cmd.exe&quot; /c &quot;&quot;[INSTALLFOLDER]MsiActions.cmd&quot; -Mode uninstall&quot;" />')
 [void]$wxs.AppendLine('    <InstallExecuteSequence>')
 [void]$wxs.AppendLine('      <Custom Action="StopAgentsForUpgrade" Before="RemoveExistingProducts"><![CDATA[WIX_UPGRADE_DETECTED]]></Custom>')

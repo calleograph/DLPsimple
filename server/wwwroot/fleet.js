@@ -1,5 +1,6 @@
 import { api, button, confirmAction, copy, date, disclosure, errorMessage, field, fill, form, h, id,
   link, list, listDetails, metadata, mono, panel, pill, safeDownload, table, title, val } from './ui.js';
+import { autoUpdateBadge } from './asset-groups.js';
 import { deviceGroupForm } from './pages.js';
 import { timelineHref } from './subject-search.js';
 import { deleteDevice, openScreenshotsDialog, openUpdateDialog, workstation } from './workstation.js';
@@ -30,6 +31,29 @@ async function downloadAgentPackage(item, feedback, trigger) {
   } finally {
     if (trigger) trigger.disabled = false;
   }
+}
+
+function sendToRemoteInstall(mode, items, feedback) {
+  const hostnames = [];
+  const seen = new Set();
+  for (const item of items) {
+    if (item.revoked || !/windows/i.test(String(item.os || ''))) continue;
+    const host = String(item.hostname || '').trim();
+    if (!host || !/^[A-Za-z0-9][A-Za-z0-9.-]{0,126}$/.test(host) || seen.has(host.toLowerCase())) continue;
+    seen.add(host.toLowerCase());
+    hostnames.push(host);
+  }
+  if (!hostnames.length) {
+    feedback.replaceChildren(h('p', { class: 'notice' }, 'Среди выбранных устройств нет Windows-станций с подходящим именем компьютера.'));
+    return;
+  }
+  try {
+    sessionStorage.setItem('dlp-remote-install-prefill', JSON.stringify({ mode, targets: hostnames.slice(0, 50), total: hostnames.length }));
+  } catch (error) {
+    feedback.replaceChildren(errorMessage(error));
+    return;
+  }
+  location.hash = 'remote-install';
 }
 
 function sourceStatusView(value) {
@@ -111,6 +135,7 @@ function latestPackagePanel(item, feedback) {
     ]),
     h('div', { class: 'actions' },
       exeUrl && link('Скачать EXE', exeUrl, { tone: 'primary', symbol: 'releases', download: true }),
+      msiUrl && link('Скачать MSI', msiUrl, { symbol: 'releases', download: true }),
       button('Скачать пакет агента', { symbol: 'releases', onclick: event => downloadAgentPackage(item, feedback, event.currentTarget) }),
       !exeUrl && h('small', { class: 'subtle' }, 'EXE недоступен в доверенном каталоге.')),
     secondary.length > 0 && disclosure('Другие форматы', secondary)));
@@ -136,7 +161,8 @@ export async function devices(main, options) {
   const feedback = h('div', { role: 'status' });
   const count = h('span', { class: 'count', role: 'status' });
   const filter = form([h('div', { class: 'filter-grid' },
-    field('Имя устройства', 'q', { type: 'search', maxlength: 128, value: query.get('q') }),
+    field('Имя устройства', 'q', { type: 'search', maxlength: 128, value: query.get('q'),
+      placeholder: 'Имя или маска: WS-*', hint: 'Подстрока или маска с * и ?' }),
     field('Группа', 'group', { choices: { '': 'Все группы', 'group:': 'Без группы',
       ...Object.fromEntries(groups.map(name => [`group:${name}`, groupPath(name)])) }, value: selectedGroup }),
     field('Вложенные группы', 'includeDescendants', { choices: { '': 'Только группа', true: 'С дочерними' },
@@ -202,7 +228,14 @@ export async function devices(main, options) {
     const chosen = items.filter(item => selected.has(item.id));
     void openUpdateDialog({ devices: chosen, refresh });
   } });
-  const bulk = h('div', { class: 'fleet-bulk', hidden: true }, h('div', { class: 'fleet-bulk-actions' }, changeGroup, bulkUpdate));
+  const bulkInstall = button('Установить агент', { tone: 'quiet', symbol: 'releases', onclick: () => {
+    sendToRemoteInstall('install', items.filter(item => selected.has(item.id)), feedback);
+  } });
+  const bulkUninstall = button('Удалить агент', { tone: 'danger-text', onclick: () => {
+    sendToRemoteInstall('uninstall', items.filter(item => selected.has(item.id)), feedback);
+  } });
+  const bulk = h('div', { class: 'fleet-bulk', hidden: true },
+    h('div', { class: 'fleet-bulk-actions' }, changeGroup, bulkUpdate, bulkInstall, bulkUninstall));
   const assignable = items.filter(item => !item.revoked);
   const selectPage = h('input', { type: 'checkbox', 'aria-label': 'Выбрать все действующие устройства на странице',
     disabled: !assignable.length, onchange: () => {
@@ -239,7 +272,8 @@ export async function devices(main, options) {
         ['Событий', number(item.eventCount ?? 0)],
         ['Снимки экрана', `${number(item.screenshotCount ?? 0)} · ${(Number(item.screenshotBytes || 0) / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ${item.caseScreenshotCount ? ` · в делах: ${number(item.caseScreenshotCount)}` : ''}`],
         ['Видео, камера и звук', `${number(item.recordingCount ?? 0)} · ${(Number(item.recordingBytes || 0) / 1048576).toLocaleString('ru-RU', { maximumFractionDigits: 2 })} МБ${item.caseRecordingCount ? ` · в делах: ${number(item.caseRecordingCount)}` : ''}`],
-        ['Источники', sourceStatusView(item.sourceStatus)], ['Ошибка', item.error]]),
+        ['Источники', sourceStatusView(item.sourceStatus)], ['Автообновление', autoUpdateBadge(item.sourceStatus?.['auto-update'])],
+        ['Ошибка', item.error]]),
       !item.revoked && hardwareDetails(item.id),
       !item.revoked && deviceGroupForm(item, refresh), !item.revoked && item.group && deploymentKey(item), revoke,
       !item.revoked && /windows/i.test(String(item.os || '')) && button('Удалить агент', { tone: 'danger-text', onclick: async () => {
@@ -299,6 +333,7 @@ export async function devices(main, options) {
       const chosen = items.filter(item => !selected.size || selected.has(item.id));
       void openUpdateDialog({ devices: chosen, refresh });
     } }),
+    link('Группы активов', '#asset-groups', { tone: 'quiet', symbol: 'devices' }),
     link('Установка агента', '#remote-install', { tone: 'quiet', symbol: 'releases' }),
     button('Обновить', { symbol: 'refresh', onclick: refresh })), feedback,
     h('datalist', { id: 'fleet-group-names' }, groups.map(value => h('option', { value }))),
@@ -402,11 +437,22 @@ export async function devices(main, options) {
 }
 
 export async function releases(main) {
-  const [packages, versions, initial] = await Promise.all([
-    api('/client-releases'), api('/fleet/versions'), api('/fleet/windows-rollouts'),
+  const [packages, versions, initial, fleetGroups] = await Promise.all([
+    api('/client-releases'), api('/fleet/versions'), api('/fleet/windows-rollouts'), api('/fleet/groups'),
   ]);
   const groupNames = [...new Set(versions.map(item => item.group).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
   const groups = Object.fromEntries(groupNames.map(name => [name, name]));
+  const fleetParents = new Map(list(fleetGroups).filter(item => item?.name).map(item => [item.name, item.parent || null]));
+  const fleetPath = name => {
+    const path = [];
+    const seen = new Set();
+    let current = name;
+    while (current && !seen.has(current)) { seen.add(current); path.unshift(current); current = fleetParents.get(current); }
+    return path.join(' › ');
+  };
+  const bundleGroupNames = [...new Set([...list(fleetGroups).map(item => item?.name).filter(Boolean), ...groupNames])]
+    .sort((a, b) => a.localeCompare(b, 'ru'));
+  const bundleGroupChoices = Object.fromEntries(bundleGroupNames.map(name => [name, fleetPath(name)]));
   const rolloutStates = { scheduled: ['Запланировано', 'info'], active: ['Доступно группе', 'info'],
     expired: ['Срок истёк', 'neutral'], stopped: ['Остановлено', 'neutral'] };
   const history = h('div');
@@ -453,11 +499,38 @@ export async function releases(main) {
 
   const latestPackage = [...packages].sort((a, b) => new Date(b.releasedAt || 0) - new Date(a.releasedAt || 0))[0] || null;
   const linuxPanel = linuxAgentPanel(latestPackage);
+  const bundleForm = form([
+    field('Группа для новых устройств', 'bundleGroup', {
+      choices: { '': 'Без группы (общая политика)', ...bundleGroupChoices } }),
+    h('label', { class: 'checkbox' },
+      h('input', { type: 'checkbox', name: 'bundleHidden', value: 'true' }),
+      'Тихий режим (без значка в трее у пользователя)'),
+  ], 'Скачать комплект для AD / GPO (MSI + client.json + скрипт)', async (values, message) => {
+    const params = new URLSearchParams();
+    const group = values.get('bundleGroup');
+    if (group) params.set('group', group);
+    params.set('hidden', values.get('bundleHidden') ? 'true' : 'false');
+    const blob = await api(`/client-releases/ad-bundle?${params}`, { binary: true });
+    const fileName = latestPackage?.version ? `DLPsimple-AD-GPO-v${latestPackage.version}-win-x64.zip` : 'DLPsimple-AD-GPO.zip';
+    const url = URL.createObjectURL(blob);
+    h('a', { href: url, download: fileName }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    message.replaceChildren(h('p', { class: 'notice success', role: 'status' }, `Комплект для AD / GPO скачан: ${fileName}.`));
+  }, { compact: true });
+  bundleForm.classList.add('ag-bundle-form');
+  const bundlePanel = panel('Комплект для Active Directory / GPO', h('div', { class: 'panel-body stack install-hub' },
+    h('p', { class: 'text-block' }, 'ZIP-комплект для установки агента через групповую политику (GPO): внутри MSI, client.json с ключом регистрации, сценарий install-gpo.ps1 для GPO и инструкция README-GPO.txt.'),
+    latestPackage && !safeDownload(latestPackage.msiDownloadUrl) && h('p', { class: 'subtle' }, 'В каталоге нет MSI — комплект будет доступен после формирования пакета с MSI.'),
+    bundleForm));
+  const autoUpdateNote = h('p', { class: 'subtle' },
+    'Агенты 0.36+ скачивают и ставят последний пакет из каталога автоматически: Windows — каждые 5 минут (при потере связи — сразу после восстановления), Linux — каждые 15 минут по таймеру systemd. На сервере хранится только последний пакет.');
   const content = [
     title('Пакеты Windows', 'Пакет агента, версии клиентов и развёртывание DLPsimple по группам.',
       link('Устройства', '#devices', { tone: 'quiet', symbol: 'devices' }), button('Обновить задания', { symbol: 'refresh', onclick: reload })),
     feedback,
+    autoUpdateNote,
     latestPackagePanel(latestPackage, feedback),
+    bundlePanel,
     linuxPanel,
     panel('Развёртывание DLPsimple', h('div', { class: 'panel-body stack' },
       h('p', { class: 'text-block' }, 'Компьютеры забирают задания через задачу Windows, установленную ИТ. Итоговая версия в таблице подтверждается сигналом агента.'),
@@ -687,6 +760,19 @@ export async function remoteInstalls(main) {
   const [packages, initial, initialAccount, integrations, groups] = await Promise.all([
     api('/client-releases'), api('/operations'), api('/operations/install-account'), api('/integrations'), api('/fleet/groups'),
   ]);
+  let prefill = null;
+  try {
+    const raw = sessionStorage.getItem('dlp-remote-install-prefill');
+    if (raw) {
+      sessionStorage.removeItem('dlp-remote-install-prefill');
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.targets)) {
+        const targets = parsed.targets.map(value => String(value || '').trim()).filter(Boolean).slice(0, 50);
+        if (targets.length) prefill = { mode: parsed.mode === 'uninstall' ? 'uninstall' : 'install',
+          targets, total: Number(parsed.total) || targets.length };
+      }
+    }
+  } catch { /* Ignore unavailable storage or malformed prefill. */ }
   const sortedPackages = [...list(packages)].sort((a, b) => {
     const byDate = new Date(b.releasedAt || 0) - new Date(a.releasedAt || 0);
     return byDate || String(b.version || '').localeCompare(String(a.version || ''), 'ru', { numeric: true });
@@ -702,10 +788,20 @@ export async function remoteInstalls(main) {
   let snapshot = initial;
   let account = initialAccount || { configured: false, username: null, updatedAt: null };
   let loading = false;
+  let guidedSync = null;
   const feedback = h('div', { role: 'status', class: 'stack' });
   const history = h('div');
   const jobsFeedback = h('div', { role: 'status' });
   const groupNames = [...new Set(list(groups).map(item => item.name).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+  const groupParents = new Map(list(groups).filter(item => item?.name).map(item => [item.name, item.parent || null]));
+  const groupPath = name => {
+    const path = [];
+    const seen = new Set();
+    let current = name;
+    while (current && !seen.has(current)) { seen.add(current); path.unshift(current); current = groupParents.get(current); }
+    return path.join(' › ');
+  };
+  const groupChoices = Object.fromEntries(groupNames.map(name => [name, groupPath(name)]));
   const quickOptions = h('div', { class: 'filter-grid remote-options' },
     field('Группа новых устройств', 'quickGroup', { maxlength: 80, list: 'remote-group-names',
       hint: 'Необязательно. Пустое поле оставляет устройство без группы.' }),
@@ -1008,10 +1104,758 @@ export async function remoteInstalls(main) {
   ]);
   const jobsPanel = panel('Задания установки и удаления',
     [h('div', { class: 'panel-body stack' }, jobsFeedback, history)], refreshHistory);
+
+  const latestVersion = latest?.version || '';
+  const hasMsi = Boolean(latest && (latest.msiName || safeDownload(latest.msiDownloadUrl)));
+  let prefillNotified = false;
+  const guidedState = {
+    actionKind: prefill?.mode === 'uninstall' ? 'uninstall' : 'install',
+    sourceMode: prefill ? 'list' : 'group',
+    sourceGroup: groupNames[0] || '',
+    includeChildren: false,
+    mask: '',
+    listText: prefill ? prefill.targets.join('\n') : '',
+    format: 'exe',
+    group: prefill ? '' : (groupNames[0] || ''),
+    minutes: 90,
+  };
+  let candidates = [];
+  let candidateMeta = { loading: false, total: 0, fetched: 0, excluded: 0, error: null, message: '' };
+  const checkedHosts = new Map();
+  let candidateSeq = 0;
+  let precheck = null;
+  let precheckError = null;
+  let precheckLoading = false;
+  let precheckStale = true;
+  let precheckTimer = null;
+  let precheckSeq = 0;
+  let submitting = false;
+  let guidedMounted = false;
+  let lastActiveKey = '';
+  let listTextarea = null;
+  let regGroupSelect = null;
+  let minutesInput = null;
+  let candidateSummaryEl = null;
+  let candidateAllCheckbox = null;
+
+  const guidedFeedback = h('div', { class: 'stack', role: 'status' });
+  const actionField = field('Действие', 'guidedAction', {
+    choices: { install: 'Установка или обновление агента', uninstall: 'Удаление агента' }, value: guidedState.actionKind });
+  const actionSelect = actionField.querySelector('select');
+  const sourceField = field('Способ выбора целей', 'guidedSource', {
+    choices: { group: 'По группе активов', mask: 'По маске имени', list: 'Список или адреса вручную' }, value: guidedState.sourceMode });
+  const sourceSelect = sourceField.querySelector('select');
+  const modeHost = h('div', { class: 'stack' });
+  const candidateHost = h('div', { class: 'stack' });
+
+  const formatField = field('Формат пакета', 'guidedFormat', {
+    choices: { exe: 'EXE (установщик Inno Setup)', msi: 'MSI (Windows Installer)' }, value: guidedState.format });
+  const formatSelect = formatField.querySelector('select');
+  if (!hasMsi) {
+    const msiOption = formatSelect.querySelector('option[value="msi"]');
+    if (msiOption) msiOption.disabled = true;
+  }
+  const regGroupField = field('Группа регистрации новых устройств', 'guidedRegGroup', {
+    choices: { '': 'Общая политика (без группы)', ...groupChoices }, value: guidedState.group,
+    hint: 'Необязательно. Группа назначается новым устройствам при регистрации агента.' });
+  regGroupSelect = regGroupField.querySelector('select');
+  const minutesField = field('Срок кодов регистрации, минут', 'guidedMinutes', {
+    type: 'number', required: true, min: 15, max: 120, value: guidedState.minutes, hint: 'От 15 до 120 минут.' });
+  minutesInput = minutesField.querySelector('input');
+  formatSelect.addEventListener('change', () => { guidedState.format = formatSelect.value; schedulePrecheck(0); });
+  regGroupSelect.addEventListener('change', () => { guidedState.group = regGroupSelect.value; });
+  minutesInput.addEventListener('input', () => { guidedState.minutes = minutesInput.value; });
+
+  const step2 = h('section', { class: 'ag-guide-step stack' },
+    h('h3', {}, 'Шаг 2 — Параметры пакета и регистрации'),
+    h('div', { class: 'filter-grid' }, formatField, regGroupField, minutesField),
+    !latest && h('p', { class: 'notice' }, 'На сервере нет подготовленного пакета Windows. ',
+      link('Сформировать пакет в разделе «Пакеты Windows»', '#releases')),
+    latest && !hasMsi && h('p', { class: 'subtle' }, 'В каталоге нет MSI — доступна установка только в формате EXE.'),
+    h('p', { class: 'subtle' }, 'Агенты после установки сами регистрируются на сервере и далее автоматически обновляются на последний пакет. Для уже установленного актуального агента повторная установка не нужна — такие цели сняты с отметки по умолчанию.'));
+
+  const readyHost = h('div', { class: 'stack' });
+  const issuesHost = h('div', { class: 'stack' });
+  const targetStats = h('p', { class: 'subtle', role: 'status' });
+  const inputNotice = h('div', { class: 'stack', role: 'status' });
+  const busyNoticeHost = h('div', { class: 'stack' });
+  const primaryButton = button('Установить агент (0)', { tone: 'primary', symbol: 'releases',
+    onclick: () => void submitGuided() });
+  const precheckButton = button('Проверить готовность', { tone: 'quiet', symbol: 'refresh', onclick: () => {
+    clearTimeout(precheckTimer);
+    precheckTimer = null;
+    void runPrecheck();
+  } });
+  const step3 = h('section', { class: 'ag-guide-step stack' },
+    h('div', { class: 'ag-step-head' }, h('h3', {}, 'Шаг 3 — Проверка готовности сервера'), precheckButton),
+    readyHost, issuesHost, targetStats, inputNotice, busyNoticeHost,
+    h('div', { class: 'actions' }, primaryButton));
+
+  const guidedPanel = panel('Удалённая установка и удаление через сервер',
+    h('div', { class: 'panel-body stack install-hub' },
+      h('p', { class: 'text-block' }, 'Сформируйте список целей по группе активов или маске, проверьте готовность сервера и поставьте задание. Пакет устанавливается по SMB под учётной записью администратора без входа в консоль на целевом ПК.'),
+      h('section', { class: 'ag-guide-step stack' },
+        h('h3', {}, 'Шаг 1 — Цели'),
+        h('div', { class: 'filter-grid' }, actionField, sourceField),
+        modeHost, candidateHost),
+      step2, step3, guidedFeedback));
+
+  guidedSync = () => updatePrimaryButton();
+  actionSelect.addEventListener('change', () => {
+    guidedState.actionKind = actionSelect.value;
+    applyActionUi();
+    if (guidedState.sourceMode !== 'list' && !candidateMeta.loading) {
+      applyDefaultChecks();
+      renderCandidates();
+    }
+    schedulePrecheck(0);
+  });
+  sourceSelect.addEventListener('change', () => {
+    guidedState.sourceMode = sourceSelect.value;
+    candidateSeq += 1;
+    guidedState.group = guidedState.sourceMode === 'group' ? (guidedState.sourceGroup || groupNames[0] || '') : '';
+    if (regGroupSelect) regGroupSelect.value = guidedState.group;
+    renderModeControls();
+    if (guidedState.sourceMode === 'group') {
+      if (groupNames.length) void loadGroupCandidates();
+      else schedulePrecheck(0);
+    } else schedulePrecheck(0);
+  });
+
+  renderModeControls();
+  applyActionUi();
+  updatePrimaryButton();
+  lastActiveKey = activeOperation() ? String(activeOperation().id || activeOperation().operation) : '';
+  guidedMounted = true;
+  if (guidedState.sourceMode === 'group') {
+    if (groupNames.length) void loadGroupCandidates();
+    else schedulePrecheck(0);
+  } else schedulePrecheck(0);
+
+  function isWindowsItem(item) {
+    return item?.sourceKind ? item.sourceKind === 'windows' : /windows/i.test(String(item?.os || ''));
+  }
+
+  function parseListText(text) {
+    const tokens = [];
+    const invalid = [];
+    const seen = new Set();
+    for (const raw of String(text || '').split(/\r?\n|,|;/)) {
+      const token = raw.trim();
+      if (!token) continue;
+      if (token.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9.-]{0,126}$/.test(token)) {
+        if (!invalid.includes(token)) invalid.push(token);
+        continue;
+      }
+      const key = token.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      tokens.push(token);
+    }
+    return { tokens, invalid };
+  }
+
+  function readTargets() {
+    if (guidedState.sourceMode === 'list') {
+      if (listTextarea) guidedState.listText = listTextarea.value;
+      const parsed = parseListText(guidedState.listText);
+      return { targets: parsed.tokens, invalid: parsed.invalid };
+    }
+    const targets = [];
+    const seen = new Set();
+    for (const entry of checkedHosts.values()) {
+      const host = String(entry?.hostname || '').trim();
+      if (!host || seen.has(host.toLowerCase())) continue;
+      seen.add(host.toLowerCase());
+      targets.push(host);
+    }
+    return { targets, invalid: [] };
+  }
+
+  function activeOperation() {
+    return list(snapshot.items).find(item => (item.operation === 'install_windows' || item.operation === 'uninstall_windows')
+      && ['scheduled', 'queued', 'running'].includes(item.status)) || null;
+  }
+
+  function applyActionUi() {
+    step2.hidden = guidedState.actionKind !== 'install';
+    updatePrimaryButton();
+  }
+
+  function renderGuidedBusyNotice(active) {
+    const key = active ? String(active.id || active.operation) : '';
+    const changed = key !== lastActiveKey;
+    lastActiveKey = key;
+    busyNoticeHost.replaceChildren(...(active
+      ? [h('p', { class: 'notice' }, 'На сервере уже выполняется задание — дождитесь завершения.')] : []));
+    if (changed && guidedMounted) schedulePrecheck(0);
+  }
+
+  function updatePrimaryButton() {
+    const { targets, invalid } = readTargets();
+    const count = targets.length;
+    const label = guidedState.actionKind === 'uninstall' ? 'Удалить агент' : 'Установить агент';
+    primaryButton.replaceChildren(`${label} (${number(count)})`);
+    primaryButton.className = `button ${guidedState.actionKind === 'uninstall' ? 'danger' : 'primary'}`;
+    const active = activeOperation();
+    renderGuidedBusyNotice(active);
+    const notices = [];
+    if (invalid.length) {
+      notices.push(h('p', { class: 'notice error' },
+        `Некорректные цели: ${invalid.slice(0, 5).map(value => `«${value.slice(0, 60)}»`).join(', ')}${invalid.length > 5 ? ` и ещё ${invalid.length - 5}` : ''}. Укажите имя компьютера или IPv4-адрес латиницей, цифрами, точками и дефисами.`));
+    }
+    if (count > 50) {
+      notices.push(h('p', { class: 'notice' }, `Выбрано ${number(count)} целей — максимум 50 в одном задании. Снимите лишние отметки.`));
+    }
+    inputNotice.replaceChildren(...notices);
+    const blocked = submitting || precheckLoading || precheckStale || count < 1 || count > 50 || invalid.length > 0
+      || !precheck || precheck.ok !== true || Boolean(active)
+      || (guidedState.sourceMode !== 'list' && candidateMeta.loading);
+    primaryButton.disabled = blocked;
+  }
+
+  function schedulePrecheck(delay = 300) {
+    precheckStale = true;
+    clearTimeout(precheckTimer);
+    precheckTimer = setTimeout(() => { precheckTimer = null; void runPrecheck(); }, delay);
+    if (guidedMounted) { renderPrecheck(); updatePrimaryButton(); }
+  }
+
+  async function runPrecheck() {
+    if (!main.isConnected) return;
+    const seq = ++precheckSeq;
+    clearTimeout(precheckTimer);
+    precheckTimer = null;
+    precheckLoading = true;
+    precheckError = null;
+    precheckStale = false;
+    renderPrecheck();
+    updatePrimaryButton();
+    const { targets } = readTargets();
+    const body = {
+      operation: guidedState.actionKind === 'uninstall' ? 'uninstall_windows' : 'install_windows',
+      targets: targets.slice(0, 200),
+    };
+    if (guidedState.actionKind === 'install') {
+      body.releaseId = guidedState.format === 'msi' ? (latest?.msiName || latest?.name || '') : (latest?.name || '');
+    }
+    try {
+      const result = await api('/operations/install-precheck', { method: 'POST', body });
+      if (seq !== precheckSeq || !main.isConnected) return;
+      precheck = result;
+      precheckError = null;
+    } catch (error) {
+      if (seq !== precheckSeq || !main.isConnected) return;
+      precheck = null;
+      precheckError = error;
+    } finally {
+      if (seq === precheckSeq) {
+        precheckLoading = false;
+        if (main.isConnected) { renderPrecheck(); updatePrimaryButton(); }
+      }
+    }
+  }
+
+  function readyItem(label, badge) {
+    return h('div', { class: 'ag-ready-item' }, h('span', { class: 'ag-ready-label' }, label), badge);
+  }
+
+  function statsText(result = precheck) {
+    const { targets } = readTargets();
+    let text = `Выбрано целей: ${number(targets.length)} (допустимо 1–50)`;
+    const infos = list(result?.targetInfos);
+    const offlineCount = infos.filter(info => info?.status === 'offline').length;
+    const oldOsCount = infos.filter(info => info?.osSupported === false).length;
+    if (guidedState.actionKind === 'install') {
+      const latestCount = infos.filter(info => {
+        if (!info) return false;
+        if (typeof info.latestAgent === 'boolean') return info.latestAgent;
+        if (latestVersion && info.version === latestVersion) return true;
+        return Boolean(info.latestAgent && info.version && info.latestAgent === info.version);
+      }).length;
+      text += ` · уже на версии ${latestVersion || '—'}: ${number(latestCount)} · вне сети: ${number(offlineCount)} · устаревшая ОС: ${number(oldOsCount)}`;
+    } else {
+      text += ` · вне сети: ${number(offlineCount)} · устаревшая ОС: ${number(oldOsCount)}`;
+    }
+    return text;
+  }
+
+  function renderPrecheck() {
+    if (!precheck && !precheckError && (precheckLoading || precheckStale)) {
+      readyHost.replaceChildren(h('p', { class: 'loading', role: 'status' }, 'Проверка готовности…'));
+      issuesHost.replaceChildren();
+      targetStats.textContent = statsText();
+      return;
+    }
+    if (precheckError) {
+      readyHost.replaceChildren(errorMessage(precheckError),
+        button('Проверить готовность', { tone: 'quiet', symbol: 'refresh', onclick: () => void runPrecheck() }));
+      issuesHost.replaceChildren();
+      targetStats.textContent = statsText();
+      return;
+    }
+    if (!precheck) {
+      readyHost.replaceChildren();
+      issuesHost.replaceChildren();
+      targetStats.textContent = statsText();
+      return;
+    }
+    const result = precheck;
+    const items = [
+      readyItem('Обработчик заданий', result.workerRecent ? pill('На связи', 'good') : pill('Не на связи', 'bad')),
+      readyItem('Impacket на сервере', result.impacketKnown
+        ? (result.impacketAvailable ? pill('Доступен', 'good') : pill('Не установлен', 'bad'))
+        : pill('Нет данных', 'neutral')),
+      readyItem('Учётная запись', result.accountConfigured
+        ? pill(`Сохранена: ${result.accountUsername || ''}`, 'good') : pill('Не сохранена', 'warn')),
+      readyItem('Пакет', result.package?.available
+        ? pill(`Пакет ${result.package.version || result.package.releaseId || ''}`, 'good') : pill('Нет пакета', 'bad')),
+      readyItem('Очередь обслуживания', result.conflictActive
+        ? pill('Занята другой операцией', 'warn') : pill('Свободна', 'good')),
+    ];
+    const loadingNote = precheckLoading || precheckStale
+      ? h('p', { class: 'subtle', role: 'status' }, 'Обновление проверки…') : null;
+    readyHost.replaceChildren(h('div', { class: 'ag-ready-row' }, items));
+    if (loadingNote) readyHost.append(loadingNote);
+    const issues = [...list(result.issues)].sort((a, b) => (a?.level === 'error' ? 0 : 1) - (b?.level === 'error' ? 0 : 1));
+    const issueNodes = issues.map(issue => {
+      const isError = issue?.level === 'error';
+      const code = String(issue?.code || '');
+      const node = h('div', { class: isError ? 'notice error' : 'notice' },
+        h('p', {}, h('strong', {}, isError ? 'Ошибка: ' : 'Предупреждение: '), String(issue?.message || '')));
+      if (code === 'account-missing') {
+        node.append(button('Перейти к учётной записи', { tone: 'quiet', symbol: 'settings', onclick: () => {
+          accountPanel?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } }));
+      }
+      if (code === 'helper-offline') {
+        node.append(link('Открыть обслуживание', '#operations', { tone: 'quiet', symbol: 'arrow' }));
+      }
+      return node;
+    });
+    const warningInfos = list(result.targetInfos).filter(info => info?.warning);
+    if (warningInfos.length) {
+      issueNodes.push(h('div', { class: 'notice' }, h('p', {}, 'Замечания по выбранным целям:'),
+        h('ul', { class: 'ag-target-warnings' }, warningInfos.map(info => h('li', {},
+          h('strong', {}, info.hostname || info.target || '—'), ' — ', String(info.warning))))));
+    }
+    issuesHost.replaceChildren(...issueNodes);
+    targetStats.textContent = statsText(result);
+  }
+
+  async function fetchAllPages(buildParams) {
+    const items = [];
+    let total = 0;
+    for (let pageIndex = 1; pageIndex <= 5; pageIndex++) {
+      const params = buildParams(pageIndex);
+      params.set('page', String(pageIndex));
+      params.set('size', '100');
+      params.set('status', 'active');
+      params.set('sort', 'hostname');
+      params.set('direction', 'asc');
+      const data = await api(`/fleet/devices?${params}`);
+      total = Number(data.total) || 0;
+      const pageItems = list(data.items);
+      items.push(...pageItems);
+      if (items.length >= total || !pageItems.length) break;
+    }
+    return { items, total };
+  }
+
+  function applyDefaultChecks() {
+    checkedHosts.clear();
+    for (const item of candidates) {
+      const host = String(item.hostname || '').trim();
+      if (!host) continue;
+      const latestOn = Boolean(latestVersion) && item.version === latestVersion;
+      if (guidedState.actionKind === 'install' ? !latestOn : true) checkedHosts.set(host.toLowerCase(), { hostname: host, item });
+    }
+  }
+
+  function applyCandidates(items, total) {
+    const windows = [];
+    let excluded = 0;
+    for (const item of list(items)) {
+      if (!item || item.revoked) continue;
+      if (!isWindowsItem(item)) { excluded += 1; continue; }
+      const host = String(item.hostname || '').trim();
+      if (!host || !/^[A-Za-z0-9][A-Za-z0-9.-]{0,126}$/.test(host)) { excluded += 1; continue; }
+      windows.push(item);
+    }
+    candidates = windows;
+    candidateMeta = { loading: false, total: Number(total) || windows.length, fetched: list(items).length, excluded, error: null, message: '' };
+    applyDefaultChecks();
+    renderCandidates();
+    updatePrimaryButton();
+    schedulePrecheck(0);
+  }
+
+  async function loadGroupCandidates() {
+    const group = guidedState.sourceGroup;
+    const desc = guidedState.includeChildren;
+    candidateSeq += 1;
+    const gen = candidateSeq;
+    candidates = [];
+    checkedHosts.clear();
+    if (!group) {
+      candidateMeta = { loading: false, total: 0, fetched: 0, excluded: 0, error: null, message: '' };
+      renderCandidates();
+      schedulePrecheck(0);
+      return;
+    }
+    candidateMeta = { loading: true, total: 0, fetched: 0, excluded: 0, error: null, message: '' };
+    candidateSummaryEl = null;
+    candidateAllCheckbox = null;
+    renderCandidates();
+    schedulePrecheck(0);
+    try {
+      const { items, total } = await fetchAllPages(() => {
+        const params = new URLSearchParams({ group });
+        if (desc) params.set('includeDescendants', 'true');
+        return params;
+      });
+      if (gen !== candidateSeq || !main.isConnected) return;
+      applyCandidates(items, total);
+    } catch (error) {
+      if (gen !== candidateSeq || !main.isConnected) return;
+      candidateMeta = { loading: false, total: 0, fetched: 0, excluded: 0, error, message: '' };
+      candidates = [];
+      checkedHosts.clear();
+      renderCandidates();
+      updatePrimaryButton();
+    }
+  }
+
+  async function loadMaskCandidates(term) {
+    const mask = String(term || '').trim();
+    guidedState.mask = mask;
+    candidateSeq += 1;
+    const gen = candidateSeq;
+    candidates = [];
+    checkedHosts.clear();
+    candidateSummaryEl = null;
+    candidateAllCheckbox = null;
+    if (!mask) {
+      candidateMeta = { loading: false, total: 0, fetched: 0, excluded: 0, error: null, message: 'Введите маску имени, например WS-*.' };
+      renderCandidates();
+      schedulePrecheck(0);
+      return;
+    }
+    candidateMeta = { loading: true, total: 0, fetched: 0, excluded: 0, error: null, message: '' };
+    renderCandidates();
+    schedulePrecheck(0);
+    try {
+      const { items, total } = await fetchAllPages(() => new URLSearchParams({ q: mask }));
+      if (gen !== candidateSeq || !main.isConnected) return;
+      applyCandidates(items, total);
+    } catch (error) {
+      if (gen !== candidateSeq || !main.isConnected) return;
+      candidateMeta = { loading: false, total: 0, fetched: 0, excluded: 0, error, message: '' };
+      candidates = [];
+      checkedHosts.clear();
+      renderCandidates();
+      updatePrimaryButton();
+    }
+  }
+
+  function updateCandidateSummary() {
+    if (!candidateSummaryEl) return;
+    const chosen = candidates.filter(item => checkedHosts.has(String(item.hostname || '').trim().toLowerCase())).length;
+    candidateSummaryEl.textContent = `Найдено активов: ${number(candidateMeta.total || candidates.length)} · показано Windows: ${number(candidates.length)} · выбрано: ${number(chosen)}.`;
+    if (candidateAllCheckbox) {
+      candidateAllCheckbox.checked = chosen > 0 && chosen === candidates.length;
+      candidateAllCheckbox.indeterminate = chosen > 0 && chosen < candidates.length;
+    }
+  }
+
+  function renderCandidates() {
+    candidateSummaryEl = null;
+    candidateAllCheckbox = null;
+    if (guidedState.sourceMode === 'list') { candidateHost.replaceChildren(); return; }
+    if (candidateMeta.loading) {
+      candidateHost.replaceChildren(h('p', { class: 'loading', role: 'status' }, 'Загрузка активов…'));
+      return;
+    }
+    if (candidateMeta.error) {
+      candidateHost.replaceChildren(h('div', { class: 'stack' }, errorMessage(candidateMeta.error),
+        button('Повторить попытку', { symbol: 'refresh', onclick: () => {
+          if (guidedState.sourceMode === 'group') void loadGroupCandidates();
+          else void loadMaskCandidates(guidedState.mask);
+        } })));
+      return;
+    }
+    if (!candidates.length) {
+      const emptyMessage = guidedState.sourceMode === 'mask' && !guidedState.mask
+        ? (candidateMeta.message || 'Введите маску имени и нажмите «Найти активы».')
+        : 'Windows-активы не найдены.';
+      candidateHost.replaceChildren(h('p', { class: guidedState.sourceMode === 'mask' && !guidedState.mask ? 'notice' : 'empty' }, emptyMessage));
+      return;
+    }
+    candidateSummaryEl = h('p', { class: 'count ag-candidates-summary', role: 'status' });
+    const nodes = [candidateSummaryEl];
+    const notes = [];
+    if (candidateMeta.total > candidateMeta.fetched) {
+      notes.push(`Показаны первые ${number(candidateMeta.fetched)} из ${number(candidateMeta.total)} активов. Сузьте группу или используйте маску.`);
+    }
+    if (candidateMeta.excluded) notes.push(`Исключено не-Windows или некорректных активов: ${number(candidateMeta.excluded)}.`);
+    if (notes.length) nodes.push(h('p', { class: 'notice' }, notes.join(' ')));
+    candidateAllCheckbox = h('input', { type: 'checkbox', 'aria-label': 'Выбрать все показанные активы', onchange: () => {
+      for (const item of candidates) {
+        const host = String(item.hostname || '').trim();
+        const key = host.toLowerCase();
+        if (candidateAllCheckbox.checked) checkedHosts.set(key, { hostname: host, item });
+        else checkedHosts.delete(key);
+      }
+      for (const box of candidateHost.querySelectorAll('input[data-cand-index]')) {
+        const item = candidates[Number(box.dataset.candIndex)];
+        box.checked = checkedHosts.has(String(item?.hostname || '').trim().toLowerCase());
+      }
+      updateCandidateSummary();
+      updatePrimaryButton();
+      schedulePrecheck(300);
+    } });
+    const rows = candidates.map((item, index) => {
+      const host = String(item.hostname || '').trim();
+      const key = host.toLowerCase();
+      const checkbox = h('input', { type: 'checkbox', 'data-cand-index': String(index), 'aria-label': `Выбрать ${host}`,
+        onchange: event => {
+          if (event.currentTarget.checked) checkedHosts.set(key, { hostname: host, item });
+          else checkedHosts.delete(key);
+          updateCandidateSummary();
+          updatePrimaryButton();
+          schedulePrecheck(300);
+        } });
+      checkbox.checked = checkedHosts.has(key);
+      const isLatest = Boolean(latestVersion) && item.version === latestVersion;
+      return [checkbox,
+        h('div', { class: 'cell-stack' }, h('strong', {}, host), item.hostDomain && h('small', {}, item.hostDomain)),
+        item.group ? groupPath(item.group) : 'Без группы',
+        val(item.os),
+        h('div', { class: 'cell-stack' }, item.version ? mono(item.version) : '—'),
+        pill(...(deviceStates[item.status] || [val(item.status), 'neutral'])),
+        isLatest ? pill('уже последняя версия', 'good') : '—'];
+    });
+    nodes.push(h('div', { class: 'ag-candidates' }, table('Активы Windows',
+      [candidateAllCheckbox, 'Актив', 'Группа', 'ОС', 'Версия', 'Связь', 'Примечание'], rows,
+      'Windows-активы не найдены.', { sortable: false })));
+    candidateHost.replaceChildren(...nodes);
+    updateCandidateSummary();
+  }
+
+  function renderModeControls() {
+    modeHost.replaceChildren();
+    candidates = [];
+    checkedHosts.clear();
+    candidateSeq += 1;
+    candidateMeta = { loading: false, total: 0, fetched: 0, excluded: 0, error: null, message: '' };
+    candidateHost.replaceChildren();
+    candidateSummaryEl = null;
+    candidateAllCheckbox = null;
+    if (guidedState.sourceMode === 'list') {
+      if (prefill && !prefillNotified) {
+        prefillNotified = true;
+        const parts = [`Список целей перенесён из другого раздела: ${number(prefill.targets.length)}.`];
+        if (prefill.total > prefill.targets.length) {
+          parts.push(`Показаны первые ${number(prefill.targets.length)} из ${number(prefill.total)} выбранных активов — в одно задание помещается не более 50 целей.`);
+        }
+        modeHost.append(h('p', { class: 'notice' }, parts.join(' ')));
+      }
+      const listField = field('Компьютеры или адреса', 'guidedList', { type: 'textarea', rows: 5,
+        value: guidedState.listText, placeholder: 'По одному имени или IPv4 в строке, до 50 целей',
+        hint: 'По одному имени или IPv4-адресу в строке, до 50 целей. Дубликаты удаляются автоматически.' });
+      listTextarea = listField.querySelector('textarea');
+      listTextarea.addEventListener('input', () => {
+        guidedState.listText = listTextarea.value;
+        updatePrimaryButton();
+        schedulePrecheck(300);
+      });
+      const addMaskField = field('Добавить активы по маске', 'guidedAddMask', { type: 'search', maxlength: 128, placeholder: 'PC-*' });
+      const addMaskForm = form([addMaskField], 'Добавить по маске', async (values, message) => {
+        const term = values.get('guidedAddMask').trim();
+        if (!term) throw new Error('Введите маску имени, например PC-*.');
+        message.replaceChildren(h('p', { class: 'subtle', role: 'status' }, 'Ищем активы по маске…'));
+        const found = await fetchAllPages(() => new URLSearchParams({ q: term }));
+        const hostnames = [];
+        const seen = new Set();
+        for (const item of found.items) {
+          if (!item || item.revoked || !isWindowsItem(item)) continue;
+          const host = String(item.hostname || '').trim();
+          if (!host || !/^[A-Za-z0-9][A-Za-z0-9.-]{0,126}$/.test(host) || seen.has(host.toLowerCase())) continue;
+          seen.add(host.toLowerCase());
+          hostnames.push(host);
+        }
+        if (!hostnames.length) {
+          message.replaceChildren(h('p', { class: 'notice' }, 'По маске активы Windows не найдены.'));
+          return;
+        }
+        const rawLines = listTextarea.value.split(/\r?\n|,|;/).map(token => token.trim()).filter(Boolean);
+        const existing = new Set(rawLines.map(token => token.toLowerCase()));
+        const added = [];
+        for (const host of hostnames) {
+          if (existing.has(host.toLowerCase())) continue;
+          existing.add(host.toLowerCase());
+          added.push(host);
+        }
+        if (added.length) {
+          listTextarea.value = [...rawLines, ...added].join('\n');
+          guidedState.listText = listTextarea.value;
+          updatePrimaryButton();
+          schedulePrecheck(300);
+        }
+        message.replaceChildren(...[
+          h('p', { class: added.length ? 'notice success' : 'notice', role: 'status' },
+            added.length ? `Добавлено активов по маске: ${number(added.length)}.` : 'Все найденные активы уже есть в списке.'),
+          found.total > found.items.length
+            ? h('p', { class: 'subtle' }, `Найдено ${number(found.total)} активов, показаны первые ${number(found.items.length)}.`) : null,
+        ].filter(Boolean));
+      }, { compact: true });
+      modeHost.append(listField, addMaskForm);
+      return;
+    }
+    listTextarea = null;
+    if (guidedState.sourceMode === 'group') {
+      if (!groupNames.length) {
+        modeHost.append(h('p', { class: 'notice' },
+          'Именованных групп нет. Создайте группу в разделе «Группы активов» или выберите другой способ выбора целей. ',
+          link('Группы активов', '#asset-groups', { tone: 'quiet', symbol: 'arrow' })));
+        return;
+      }
+      const groupField = field('Группа активов', 'guidedGroup', { choices: groupChoices,
+        value: guidedState.sourceGroup || groupNames[0] });
+      const groupSelect = groupField.querySelector('select');
+      guidedState.sourceGroup = groupSelect.value;
+      const descField = field('Вложенные группы', 'guidedDescendants', {
+        choices: { false: 'Только эта группа', true: 'Вместе с дочерними' }, value: String(guidedState.includeChildren) });
+      const descSelect = descField.querySelector('select');
+      groupSelect.addEventListener('change', () => {
+        guidedState.sourceGroup = groupSelect.value;
+        guidedState.group = guidedState.sourceGroup;
+        if (regGroupSelect) regGroupSelect.value = guidedState.group;
+        void loadGroupCandidates();
+      });
+      descSelect.addEventListener('change', () => {
+        guidedState.includeChildren = descSelect.value === 'true';
+        void loadGroupCandidates();
+      });
+      modeHost.append(h('div', { class: 'filter-grid' }, groupField, descField));
+      return;
+    }
+    const maskField = field('Маска имени активов', 'guidedMask', { type: 'search', maxlength: 128,
+      value: guidedState.mask, placeholder: 'WS-*' });
+    const maskForm = form([maskField], 'Найти активы', async values => {
+      guidedState.mask = values.get('guidedMask').trim();
+      await loadMaskCandidates(guidedState.mask);
+    }, { compact: true });
+    modeHost.append(maskForm);
+  }
+
+  async function afterQueued(targets) {
+    const preview = targets.slice(0, 3).join(', ') + (targets.length > 3 ? ` и ещё ${targets.length - 3}` : '');
+    guidedFeedback.replaceChildren(h('div', { class: 'notice success', role: 'status' },
+      h('p', {}, `Задание поставлено в очередь: ${number(targets.length)} целей (${preview}). Статус появится в таблице «Задания установки и удаления» ниже.`),
+      button('К заданиям ниже', { tone: 'quiet', symbol: 'arrow', onclick: () => jobsPanel.scrollIntoView({ behavior: 'smooth', block: 'start' }) })));
+    if (guidedState.sourceMode === 'list') {
+      if (listTextarea) listTextarea.value = '';
+      guidedState.listText = '';
+    } else {
+      checkedHosts.clear();
+      renderCandidates();
+    }
+    await reload();
+    schedulePrecheck(0);
+    updatePrimaryButton();
+  }
+
+  async function submitGuided() {
+    if (submitting) return;
+    guidedFeedback.replaceChildren();
+    const { targets, invalid } = readTargets();
+    if (invalid.length) {
+      guidedFeedback.replaceChildren(errorMessage(new Error(`Некорректное имя компьютера: «${invalid[0].slice(0, 60)}». Укажите имя или IPv4-адрес латиницей, цифрами, точками и дефисами.`)));
+      return;
+    }
+    if (!targets.length) {
+      guidedFeedback.replaceChildren(errorMessage(new Error('Не выбраны цели для задания.')));
+      return;
+    }
+    if (targets.length > 50) {
+      guidedFeedback.replaceChildren(errorMessage(new Error('В одном задании можно указать не более 50 компьютеров.')));
+      return;
+    }
+    const active = activeOperation();
+    if (active) {
+      guidedFeedback.replaceChildren(errorMessage(new Error('На сервере уже выполняется задание — дождитесь завершения.')));
+      return;
+    }
+    if (precheckStale || precheckLoading) {
+      guidedFeedback.replaceChildren(errorMessage(new Error('Дождитесь завершения проверки готовности сервера.')));
+      return;
+    }
+    if (!precheck || precheck.ok !== true) {
+      guidedFeedback.replaceChildren(errorMessage(new Error('Проверка готовности сервера не пройдена. Исправьте ошибки в списке выше.')));
+      return;
+    }
+    const preview = targets.slice(0, 3).join(', ') + (targets.length > 3 ? ` и ещё ${targets.length - 3}` : '');
+    if (guidedState.actionKind === 'install') {
+      if (!latest) {
+        guidedFeedback.replaceChildren(errorMessage(new Error('На сервере нет подготовленного пакета Windows. Сформируйте его в разделе «Пакеты Windows».')));
+        return;
+      }
+      const minutes = Number(minutesInput.value);
+      if (!Number.isInteger(minutes) || minutes < 15 || minutes > 120) {
+        guidedFeedback.replaceChildren(errorMessage(new Error('Срок кодов регистрации должен быть от 15 до 120 минут.')));
+        return;
+      }
+      if (guidedState.format === 'msi' && !latest.msiName) {
+        guidedFeedback.replaceChildren(errorMessage(new Error('В каталоге нет MSI-пакета для установки.')));
+        return;
+      }
+      const releaseId = guidedState.format === 'msi' ? (latest.msiName || latest.name) : latest.name;
+      const group = regGroupSelect.value;
+      if (!await confirmAction('Поставить задание удалённой установки?',
+        `Целей: ${number(targets.length)} (${preview}). Пакет: ${releaseId}. Группа регистрации: ${group ? `«${group}»` : 'общая политика (без группы)'}. Способ: SMB с сохранённой учётной записью.`,
+        'Установить агент', 'primary')) return;
+      submitting = true;
+      updatePrimaryButton();
+      guidedFeedback.replaceChildren(h('p', { class: 'subtle', role: 'status' }, 'Отправляем задание установки…'));
+      try {
+        await api('/operations', { method: 'POST', body: { operation: 'install_windows', releaseId, targets,
+          useSavedAccount: true, group: group || undefined, tokenMinutes: minutes } });
+        await afterQueued(targets);
+      } catch (error) {
+        guidedFeedback.replaceChildren(errorMessage(error));
+        await reload();
+        schedulePrecheck(0);
+      } finally {
+        submitting = false;
+        updatePrimaryButton();
+      }
+      return;
+    }
+    if (!await confirmAction('Удалить агент на выбранных компьютерах?',
+      `Компьютеры: ${preview}. Удаляются файлы агента, служба, задачи обновления и автозапуск. Файл client.json и общая регистрация сохраняются; запись устройства в консоли остаётся со статусом «Вне сети».`,
+      'Удалить агент')) return;
+    submitting = true;
+    updatePrimaryButton();
+    guidedFeedback.replaceChildren(h('p', { class: 'subtle', role: 'status' }, 'Отправляем задание удаления агента…'));
+    try {
+      await api('/operations', { method: 'POST', body: { operation: 'uninstall_windows', targets, useSavedAccount: true } });
+      await afterQueued(targets);
+    } catch (error) {
+      guidedFeedback.replaceChildren(errorMessage(error));
+      await reload();
+      schedulePrecheck(0);
+    } finally {
+      submitting = false;
+      updatePrimaryButton();
+    }
+  }
+
   main.replaceChildren(
     title('Установка и удаление агента', 'Скачайте пакет и утилиту или используйте задания сервера: установка и удаление на компьютеры без ключей.',
       link('Пакеты Windows', '#releases', { tone: 'quiet', symbol: 'releases' }),
       link('Устройства', '#devices', { tone: 'quiet', symbol: 'devices' })),
+    guidedPanel,
     feedback,
     installAgentPanel(latest, feedback),
     accountPanel,
@@ -1090,6 +1934,7 @@ export async function remoteInstalls(main) {
       if (!main.isConnected) return;
       const changed = JSON.stringify(next.items) !== JSON.stringify(snapshot.items);
       snapshot = next;
+      guidedSync?.();
       if (changed) draw();
       jobsFeedback.replaceChildren();
     } catch (error) {

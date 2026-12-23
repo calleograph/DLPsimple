@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 980" width="1600" height="980" font-family="Onest, DejaVu Sans, sans-serif"><defs>
+      <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#1E5BD6"/></marker>
+      <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#16795C"/></marker>
+      <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#C97900"/></marker>
+      <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#6B4FD8"/></marker>
+      <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#47586E"/></marker>
+    </defs><rect x="1" y="1" width="1598" height="978" rx="18" fill="#F7F9FC" stroke="#D5DEEA" stroke-width="2"/><text x="28" y="40" font-size="26" font-weight="700" fill="#14243A">Предотвращение передачи, расследование и роли доступа</text><text x="28" y="66" font-size="14.5" fill="#4B5C73">Как проверяемые каналы связаны с правилами, доказательной базой дела и границами полномочий операторов</text><g><rect x="1050" y="19" width="14" height="4" fill="#1E5BD6"/><text x="1070" y="25" font-size="12" fill="#47586E">сбор данных / API</text><rect x="1205" y="19" width="14" height="4" fill="#16795C"/><text x="1225" y="25" font-size="12" fill="#47586E">политика / пакеты</text><rect x="1375" y="19" width="14" height="4" fill="#C97900"/><text x="1395" y="25" font-size="12" fill="#47586E">контроль канала</text></g>
+<rect x="20" y="88" width="492" height="640" rx="15" fill="#F3F6FA" stroke="#CFD9E6" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="36" y="114" font-size="12.5" font-weight="700" fill="#C97900" letter-spacing="0.5">КАНАЛЫ ПРЕДОТВРАЩЕНИЯ И КОНТРОЛЯ</text>
+<rect x="32" y="120" width="468" height="152" rx="11" fill="#FFFFFF" stroke="#F1D9AE" stroke-width="1.4"/>
+<rect x="32" y="120" width="5" height="152" rx="2.5" fill="#C97900"/>
+<rect x="435.0" y="129.0" width="55.0" height="18" rx="9" fill="#FFF4E0"/>
+<text x="462.5" y="142.0" font-size="10.5" font-weight="700" fill="#925300" text-anchor="middle">почта</text>
+<text x="47.0" y="163.0" font-size="15.5" font-weight="700" fill="#925300" text-anchor="start">Postfix Milter (до очереди)</text>
+<text x="47.0" y="187.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Вложения TXT, PDF с текстом, DOCX и XLSX по правилам file</text>
+<text x="47.0" y="203.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Пропуск или 550 / 552 / 451 по итогу проверки</text>
+<text x="47.0" y="219.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Разрешённые вложения на сервере DLP не сохраняются</text>
+<rect x="32" y="284" width="468" height="152" rx="11" fill="#FFFFFF" stroke="#F1D9AE" stroke-width="1.4"/>
+<rect x="32" y="284" width="5" height="152" rx="2.5" fill="#C97900"/>
+<rect x="456.0" y="293.0" width="34.0" height="18" rx="9" fill="#FFF4E0"/>
+<text x="473.0" y="306.0" font-size="10.5" font-weight="700" fill="#925300" text-anchor="middle">S3</text>
+<text x="47.0" y="327.0" font-size="15.5" font-weight="700" fill="#925300" text-anchor="start">S3 документный шлюз (до записи)</text>
+<text x="47.0" y="351.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">201 передан · 200 повтор · 403 блок правилом · 422 формат</text>
+<text x="47.0" y="367.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Стоп для макросов, формул и внешних связей</text>
+<text x="47.0" y="383.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Инциденты на блокировку и отказ проверки автоматически</text>
+<rect x="32" y="448" width="468" height="140" rx="11" fill="#FFFFFF" stroke="#F1D9AE" stroke-width="1.4"/>
+<rect x="32" y="448" width="5" height="140" rx="2.5" fill="#C97900"/>
+<rect x="449.0" y="457.0" width="41.0" height="18" rx="9" fill="#FFF4E0"/>
+<text x="469.5" y="470.0" font-size="10.5" font-weight="700" fill="#925300" text-anchor="middle">USB</text>
+<text x="47.0" y="491.0" font-size="15.5" font-weight="700" fill="#925300" text-anchor="start">USB-контроль на Windows</text>
+<text x="47.0" y="515.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">monitor / readonly / block через IOCTL атрибутов диска</text>
+<text x="47.0" y="531.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Белые списки, исключения и порог usb-mass-copy</text>
+<text x="47.0" y="547.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Реестр ВНИ с режимом носителя и ответственным</text>
+<rect x="32" y="600" width="468" height="112" rx="11" fill="#FFFFFF" stroke="#D4DCE7" stroke-width="1.4"/>
+<rect x="32" y="600" width="5" height="112" rx="2.5" fill="#47586E"/>
+<text x="47.0" y="624.0" font-size="15.5" font-weight="700" fill="#2B3A50" text-anchor="start">Граница покрытия</text>
+<text x="47.0" y="648.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Контролируются только подключённые каналы и станции.</text>
+<text x="47.0" y="664.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Сетевой TLS не расшифровывается; драйвера minifilter нет.</text>
+<rect x="544" y="88" width="528" height="640" rx="15" fill="#F3F6FA" stroke="#CFD9E6" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="560" y="114" font-size="12.5" font-weight="700" fill="#16795C" letter-spacing="0.5">АНАЛИЗ И РАССЛЕДОВАНИЕ</text>
+<rect x="556" y="120" width="504" height="136" rx="11" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.4"/>
+<rect x="556" y="120" width="5" height="136" rx="2.5" fill="#1E5BD6"/>
+<text x="571.0" y="144.0" font-size="16" font-weight="700" fill="#1646A8" text-anchor="start">Политики по группам активов</text>
+<text x="571.0" y="169.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Включает категории и списки областей, принтеров и узлов</text>
+<text x="571.0" y="185.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Шаблоны политик, история версий и возврат версии</text>
+<rect x="556" y="272" width="504" height="136" rx="11" fill="#FFFFFF" stroke="#BFE2D6" stroke-width="1.4"/>
+<rect x="556" y="272" width="5" height="136" rx="2.5" fill="#16795C"/>
+<text x="571.0" y="296.0" font-size="16" font-weight="700" fill="#115B45" text-anchor="start">Правила анализа → инциденты</text>
+<text x="571.0" y="321.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Условия И/ИЛИ, детекторы, regex, словари и SHA-256</text>
+<text x="571.0" y="337.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Статус, приоритет, ответственный, комментарии, SIEM/SMTP</text>
+<rect x="556" y="424" width="504" height="136" rx="11" fill="#FFFFFF" stroke="#D7CEFA" stroke-width="1.4"/>
+<rect x="556" y="424" width="5" height="136" rx="2.5" fill="#6B4FD8"/>
+<text x="571.0" y="448.0" font-size="16" font-weight="700" fill="#4E35B3" text-anchor="start">Дело расследования</text>
+<text x="571.0" y="473.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">События, материалы PNG/PDF/TXT с OCR внутри дела</text>
+<text x="571.0" y="489.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Записи Факт / Анализ / Гипотеза · выводы и ограничения</text>
+<rect x="556" y="576" width="504" height="136" rx="11" fill="#FFFFFF" stroke="#BFE2D6" stroke-width="1.4"/>
+<rect x="556" y="576" width="5" height="136" rx="2.5" fill="#16795C"/>
+<text x="571.0" y="600.0" font-size="16" font-weight="700" fill="#115B45" text-anchor="start">Отчёт по делу</text>
+<text x="571.0" y="625.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">HTML, PDF по шаблонам и конструктору, CSV, XLSX</text>
+<text x="571.0" y="641.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">ZIP с оригиналами и manifest.json (SHA-256 файлов)</text>
+<path d="M 808.0 258.0 L 808.0 269.0" fill="none" stroke="#16795C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-green)"/>
+<path d="M 808.0 410.0 L 808.0 421.0" fill="none" stroke="#16795C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-green)"/>
+<path d="M 808.0 562.0 L 808.0 573.0" fill="none" stroke="#16795C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-green)"/>
+<path d="M 502 196 L 554 196" stroke="#C97900" stroke-width="2.2" fill="none" marker-end="url(#arr-amber)"/>
+<path d="M 502 360 L 554 360" stroke="#C97900" stroke-width="2.2" fill="none" marker-end="url(#arr-amber)"/>
+<path d="M 502 518 L 554 518" stroke="#C97900" stroke-width="2.2" fill="none" marker-end="url(#arr-amber)"/>
+<text x="528.0" y="134.0" font-size="11" font-weight="700" fill="#C97900" text-anchor="middle">события</text>
+<text x="528.0" y="148.1" font-size="11" font-weight="700" fill="#C97900" text-anchor="middle">и решения</text>
+<rect x="1104" y="88" width="476" height="640" rx="15" fill="#F3F6FA" stroke="#CFD9E6" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="1120" y="114" font-size="12.5" font-weight="700" fill="#6B4FD8" letter-spacing="0.5">РОЛИ И ЗАЩИТА ДАННЫХ</text>
+<rect x="1116" y="120" width="452" height="128" rx="11" fill="#FFFFFF" stroke="#D7CEFA" stroke-width="1.4"/>
+<rect x="1116" y="120" width="5" height="128" rx="2.5" fill="#6B4FD8"/>
+<text x="1131.0" y="144.0" font-size="15.5" font-weight="700" fill="#4E35B3" text-anchor="start">Владелец (owner)</text>
+<text x="1131.0" y="168.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Все 27 разделов: учётные записи, аудит, хранилища,</text>
+<text x="1131.0" y="184.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">снимки, ключи API и .dlpcfg</text>
+<text x="1131.0" y="200.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Чужие дела и их материалы — только по членству</text>
+<rect x="1116" y="260" width="452" height="118" rx="11" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.4"/>
+<rect x="1116" y="260" width="5" height="118" rx="2.5" fill="#1E5BD6"/>
+<text x="1131.0" y="284.0" font-size="15.5" font-weight="700" fill="#1646A8" text-anchor="start">Администратор (admin)</text>
+<text x="1131.0" y="308.6" font-size="12" font-weight="400" fill="#3B4C63" text-anchor="start">Активы и группы, устройства, политики, источники, правила,</text>
+<text x="1131.0" y="324.0" font-size="12" font-weight="400" fill="#3B4C63" text-anchor="start">интеграции, пакеты, установка, обслуживание</text>
+<text x="1131.0" y="339.3" font-size="12" font-weight="400" fill="#3B4C63" text-anchor="start">Без дел, хронологии, отчётов и пользователей</text>
+<rect x="1116" y="390" width="452" height="118" rx="11" fill="#FFFFFF" stroke="#BFE2D6" stroke-width="1.4"/>
+<rect x="1116" y="390" width="5" height="118" rx="2.5" fill="#16795C"/>
+<text x="1131.0" y="414.0" font-size="15.5" font-weight="700" fill="#115B45" text-anchor="start">Аналитик ИБ (analyst)</text>
+<text x="1131.0" y="438.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Хронология, инциденты, свои дела, уведомления и</text>
+<text x="1131.0" y="454.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">конструктор отчётов</text>
+<text x="1131.0" y="470.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Не управляет политиками и сервером</text>
+<rect x="1116" y="520" width="452" height="192" rx="11" fill="#FFFFFF" stroke="#D4DCE7" stroke-width="1.4"/>
+<rect x="1116" y="520" width="5" height="192" rx="2.5" fill="#47586E"/>
+<text x="1131.0" y="544.0" font-size="15.5" font-weight="700" fill="#2B3A50" text-anchor="start">Защита данных и сессий</text>
+<text x="1131.0" y="568.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Пароль 12–256 символов + TOTP; псевдоним каталога с</text>
+<text x="1131.0" y="584.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">паролем LDAPS и TOTP.</text>
+<text x="1131.0" y="600.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Cookie __Host-DLPsimple (Secure, HttpOnly,</text>
+<text x="1131.0" y="616.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">SameSite=Strict, 8 ч), X-DLP-Request.</text>
+<text x="1131.0" y="632.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">AES-GCM контекстов и файлов с привязкой к ID записи,</text>
+<text x="1131.0" y="648.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">SHA-256 оригиналов.</text>
+<rect x="20" y="746" width="1560" height="210" rx="11" fill="#FFFFFF" stroke="#D5DEEA" stroke-width="1.2"/>
+<text x="36.0" y="771.0" font-size="13" font-weight="400" fill="#27364D" text-anchor="start">Связка в повседневной работе: «Группы активов» задают состав устройств → политика группы определяет сбор → правила создают инциденты → кнопка «В дело» переносит проверенные события и материалы</text>
+<text x="36.0" y="788.4" font-size="13" font-weight="400" fill="#27364D" text-anchor="start">в расследование → «Отчёт по делу» выгружает доказательный комплект для руководства.</text>
+<text x="36.0" y="810.8" font-size="13" font-weight="400" fill="#27364D" text-anchor="start">Сохранность доказательств: события и снимки, привязанные к делам или открытым инцидентам, не удаляются автоматической очисткой по сроку хранения. Закрытие инцидента или исключение из дела</text>
+<text x="36.0" y="828.3" font-size="13" font-weight="400" fill="#27364D" text-anchor="start">снимает защиту от очистки.</text>
+<text x="36.0" y="850.7" font-size="13" font-weight="400" fill="#27364D" text-anchor="start">Проверка подлинности выгрузки: в ZIP-архиве лежат report.html, events.csv, case.json, оригиналы файлов и manifest.json со списком путей, размеров и SHA-256 каждого файла — хеши сверяются на</text>
+<text x="36.0" y="868.1" font-size="13" font-weight="400" fill="#27364D" text-anchor="start">стороне получателя.</text>
+</svg>

@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 970" width="1600" height="970" font-family="Onest, DejaVu Sans, sans-serif"><defs>
+      <marker id="arr-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#1E5BD6"/></marker>
+      <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#16795C"/></marker>
+      <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#C97900"/></marker>
+      <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#6B4FD8"/></marker>
+      <marker id="arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#47586E"/></marker>
+    </defs><rect x="1" y="1" width="1598" height="968" rx="18" fill="#F7F9FC" stroke="#D5DEEA" stroke-width="2"/><text x="28" y="40" font-size="26" font-weight="700" fill="#14243A">Архитектура и потоки данных DLPsimple 0.40.0</text><text x="28" y="66" font-size="14.5" fill="#4B5C73">Откуда берутся данные и куда идут: источники, проверка и хранение на сервере, роли доступа и интеграции</text><g><rect x="1050" y="19" width="14" height="4" fill="#1E5BD6"/><text x="1070" y="25" font-size="12" fill="#47586E">сбор данных / API</text><rect x="1205" y="19" width="14" height="4" fill="#16795C"/><text x="1225" y="25" font-size="12" fill="#47586E">политика / пакеты</text><rect x="1375" y="19" width="14" height="4" fill="#C97900"/><text x="1395" y="25" font-size="12" fill="#47586E">контроль канала</text></g>
+<rect x="20" y="88" width="338" height="662" rx="15" fill="#F3F6FA" stroke="#CFD9E6" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="36" y="114" font-size="12.5" font-weight="700" fill="#1E5BD6" letter-spacing="0.5">ИСТОЧНИКИ И КАНАЛЫ</text>
+<rect x="432" y="88" width="746" height="662" rx="15" fill="#EFF6F3" stroke="#CFD9E6" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="448" y="114" font-size="12.5" font-weight="700" fill="#16795C" letter-spacing="0.5">СЕРВЕР В КОНТУРЕ ОРГАНИЗАЦИИ · Linux AMD64 · Docker Compose</text>
+<rect x="1248" y="88" width="332" height="662" rx="15" fill="#F3F6FA" stroke="#CFD9E6" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="1264" y="114" font-size="12.5" font-weight="700" fill="#6B4FD8" letter-spacing="0.5">ПОЛЬЗОВАТЕЛИ И ВЫГРУЗКИ</text>
+<rect x="28" y="118" width="322" height="100" rx="11" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.4"/>
+<rect x="28" y="118" width="5" height="100" rx="2.5" fill="#1E5BD6"/>
+<rect x="257.0" y="127.0" width="83.0" height="18" rx="9" fill="#EAF1FF"/>
+<text x="298.5" y="140.0" font-size="10.5" font-weight="700" fill="#1646A8" text-anchor="middle">EXE / MSI</text>
+<text x="43.0" y="161.0" font-size="15" font-weight="700" fill="#1646A8" text-anchor="start">Агент Windows</text>
+<text x="43.0" y="185.0" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Служба + профильный агент</text>
+<text x="43.0" y="201.0" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">ETW, USB, печать, экран, ввод</text>
+<rect x="28" y="228" width="322" height="100" rx="11" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.4"/>
+<rect x="28" y="228" width="5" height="100" rx="2.5" fill="#1E5BD6"/>
+<rect x="278.0" y="237.0" width="62.0" height="18" rx="9" fill="#EAF1FF"/>
+<text x="309.0" y="250.0" font-size="10.5" font-weight="700" fill="#1646A8" text-anchor="middle">0.40.0</text>
+<text x="43.0" y="271.0" font-size="15" font-weight="700" fill="#1646A8" text-anchor="start">Агенты Linux и macOS</text>
+<text x="43.0" y="295.0" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Linux пакет: preloader и окна</text>
+<text x="43.0" y="311.0" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">macOS скрипт: файлы, TTY</text>
+<rect x="28" y="338" width="322" height="100" rx="11" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.4"/>
+<rect x="28" y="338" width="5" height="100" rx="2.5" fill="#1E5BD6"/>
+<rect x="285.0" y="347.0" width="55.0" height="18" rx="9" fill="#EAF1FF"/>
+<text x="312.5" y="360.0" font-size="10.5" font-weight="700" fill="#1646A8" text-anchor="middle">0.5.1</text>
+<text x="43.0" y="381.0" font-size="15" font-weight="700" fill="#1646A8" text-anchor="start">Браузер Chromium</text>
+<text x="43.0" y="405.0" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Страницы и запросы MV3</text>
+<text x="43.0" y="421.0" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Загрузки, формы и чаты</text>
+<rect x="28" y="448" width="322" height="100" rx="11" fill="#FFFFFF" stroke="#D4DCE7" stroke-width="1.4"/>
+<rect x="28" y="448" width="5" height="100" rx="2.5" fill="#47586E"/>
+<rect x="299.0" y="457.0" width="41.0" height="18" rx="9" fill="#EEF2F7"/>
+<text x="319.5" y="470.0" font-size="10.5" font-weight="700" fill="#2B3A50" text-anchor="middle">API</text>
+<text x="43.0" y="491.0" font-size="15" font-weight="700" fill="#2B3A50" text-anchor="start">Корпоративные источники</text>
+<text x="43.0" y="515.0" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">AD/LDAPS · WEF · Exchange</text>
+<text x="43.0" y="531.0" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Keycloak · Nextcloud · СКУД</text>
+<rect x="28" y="558" width="322" height="100" rx="11" fill="#FFFFFF" stroke="#F1D9AE" stroke-width="1.4"/>
+<rect x="28" y="558" width="5" height="100" rx="2.5" fill="#C97900"/>
+<rect x="243.0" y="567.0" width="97.0" height="18" rx="9" fill="#FFF4E0"/>
+<text x="291.5" y="580.0" font-size="10.5" font-weight="700" fill="#925300" text-anchor="middle">Milter / S3</text>
+<text x="43.0" y="601.0" font-size="15" font-weight="700" fill="#925300" text-anchor="start">Предотвращение передачи</text>
+<text x="43.0" y="625.0" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Postfix Milter до очереди</text>
+<text x="43.0" y="641.0" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">S3 шлюз до записи в бакет</text>
+<rect x="28" y="668" width="322" height="72" rx="11" fill="#FFFFFF" stroke="#F1D9AE" stroke-width="1.4"/>
+<rect x="28" y="668" width="5" height="72" rx="2.5" fill="#C97900"/>
+<rect x="215.0" y="677.0" width="125.0" height="18" rx="9" fill="#FFF4E0"/>
+<text x="277.5" y="690.0" font-size="10.5" font-weight="700" fill="#925300" text-anchor="middle">monitor / block</text>
+<text x="43.0" y="711.0" font-size="15" font-weight="700" fill="#925300" text-anchor="start">USB на Windows</text>
+
+<rect x="444" y="118" width="722" height="82" rx="11" fill="#FFFFFF" stroke="#D4DCE7" stroke-width="1.4"/>
+<rect x="444" y="118" width="5" height="82" rx="2.5" fill="#47586E"/>
+<text x="459.0" y="142.0" font-size="16" font-weight="700" fill="#2B3A50" text-anchor="start">Caddy 2 → ASP.NET Core (.NET 10)</text>
+<text x="459.0" y="167.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">HTTPS/TLS · веб-консоль и REST API /api/v1 · порт PostgreSQL не публикуется наружу</text>
+<rect x="444" y="212" width="722" height="104" rx="11" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.4"/>
+<rect x="444" y="212" width="5" height="104" rx="2.5" fill="#1E5BD6"/>
+<text x="459.0" y="236.0" font-size="16" font-weight="700" fill="#1646A8" text-anchor="start">Приём и проверка источников</text>
+<text x="459.0" y="261.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Bearer-ключ устройства · проверка политики и полей · пакеты до 100 событий</text>
+<text x="459.0" y="277.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Только последняя версия Win/Linux: код 426 на сбор, обновление открыто</text>
+<rect x="444" y="328" width="722" height="104" rx="11" fill="#FFFFFF" stroke="#BFE2D6" stroke-width="1.4"/>
+<rect x="444" y="328" width="5" height="104" rx="2.5" fill="#16795C"/>
+<text x="459.0" y="352.0" font-size="16" font-weight="700" fill="#115B45" text-anchor="start">Правила, инциденты и уведомления</text>
+<text x="459.0" y="377.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Условия И/ИЛИ, детекторы, regex, словари и SHA-256 (до 64 правил)</text>
+<text x="459.0" y="393.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Приоритеты и статусы · защита связанных событий от автоочистки</text>
+<rect x="444" y="444" width="722" height="112" rx="11" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.4"/>
+<rect x="444" y="444" width="5" height="112" rx="2.5" fill="#1E5BD6"/>
+<text x="459.0" y="468.0" font-size="16" font-weight="700" fill="#1646A8" text-anchor="start">Управление парком и заданиями</text>
+<text x="459.0" y="493.2" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Группы активов и наследование политик (группа → родительская → общая)</text>
+<text x="459.0" y="509.8" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Каталог последнего пакета (EXE/MSI/Linux) и план /device/update</text>
+<text x="459.0" y="526.5" font-size="13" font-weight="400" fill="#3B4C63" text-anchor="start">Очередь операций: импорт пакетов, обновление сервера, задания установки</text>
+<rect x="444" y="570" width="390" height="104" rx="11" fill="#FFFFFF" stroke="#D7CEFA" stroke-width="1.4"/>
+<rect x="444" y="570" width="5" height="104" rx="2.5" fill="#6B4FD8"/>
+<text x="459.0" y="594.0" font-size="15.5" font-weight="700" fill="#4E35B3" text-anchor="start">PostgreSQL 17 (схема 52)</text>
+<text x="459.0" y="618.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">События, дела, инциденты и аудит</text>
+<text x="459.0" y="634.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">AES-GCM контекстов и материалов</text>
+<text x="459.0" y="650.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">analytics_events (метаданные)</text>
+<rect x="848" y="570" width="318" height="104" rx="11" fill="#FFFFFF" stroke="#D4DCE7" stroke-width="1.4"/>
+<rect x="848" y="570" width="5" height="104" rx="2.5" fill="#47586E"/>
+<text x="863.0" y="594.0" font-size="15.5" font-weight="700" fill="#2B3A50" text-anchor="start">Файловые хранилища</text>
+<text x="863.0" y="618.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">По умолчанию в PostgreSQL</text>
+<text x="863.0" y="634.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Локальный / внешний том / SMB</text>
+<text x="863.0" y="650.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Шифрование и S3-копии материалов</text>
+<rect x="444" y="686" width="722" height="50" rx="10" fill="#FFF4E0" stroke="#F1D9AE"/>
+<text x="458.0" y="716.0" font-size="12.5" font-weight="700" fill="#925300" text-anchor="start">Хост-помощник operations.sh: systemd-таймер на хосте, очередь заявок файлами, Docker socket вне веб-контейнера</text>
+<rect x="1258" y="118" width="314" height="138" rx="11" fill="#FFFFFF" stroke="#D7CEFA" stroke-width="1.4"/>
+<rect x="1258" y="118" width="5" height="138" rx="2.5" fill="#6B4FD8"/>
+<text x="1273.0" y="142.0" font-size="15.5" font-weight="700" fill="#4E35B3" text-anchor="start">Владелец (owner)</text>
+<text x="1273.0" y="166.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Все 27 разделов, учётные записи и</text>
+<text x="1273.0" y="182.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">TOTP, аудит, хранилища, снимки</text>
+<text x="1273.0" y="198.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Чужие дела — по членству</text>
+<rect x="1258" y="268" width="314" height="138" rx="11" fill="#FFFFFF" stroke="#C9D9F7" stroke-width="1.4"/>
+<rect x="1258" y="268" width="5" height="138" rx="2.5" fill="#1E5BD6"/>
+<text x="1273.0" y="292.0" font-size="15.5" font-weight="700" fill="#1646A8" text-anchor="start">Администратор (admin)</text>
+<text x="1273.0" y="316.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Группы активов, политики, пакеты,</text>
+<text x="1273.0" y="332.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">установка по SMB, обслуживание</text>
+<text x="1273.0" y="348.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Без дел и хронологии</text>
+<rect x="1258" y="418" width="314" height="138" rx="11" fill="#FFFFFF" stroke="#BFE2D6" stroke-width="1.4"/>
+<rect x="1258" y="418" width="5" height="138" rx="2.5" fill="#16795C"/>
+<text x="1273.0" y="442.0" font-size="15.5" font-weight="700" fill="#115B45" text-anchor="start">Аналитик ИБ (analyst)</text>
+<text x="1273.0" y="466.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Хронология, инциденты, расследования,</text>
+<text x="1273.0" y="482.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">конструктор отчётов</text>
+<text x="1273.0" y="498.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Доступ к делу по членству</text>
+<rect x="1258" y="568" width="314" height="170" rx="11" fill="#FFFFFF" stroke="#D4DCE7" stroke-width="1.4"/>
+<rect x="1258" y="568" width="5" height="170" rx="2.5" fill="#47586E"/>
+<text x="1273.0" y="592.0" font-size="15.5" font-weight="700" fill="#2B3A50" text-anchor="start">Интеграции и отчёты</text>
+<text x="1273.0" y="616.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">SMTP и Syslog/CEF (TLS)</text>
+<text x="1273.0" y="632.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">Webhook (HMAC-SHA256)</text>
+<text x="1273.0" y="648.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">S3-копии · публичный API</text>
+<text x="1273.0" y="664.6" font-size="12.5" font-weight="400" fill="#3B4C63" text-anchor="start">PDF / HTML / CSV / XLSX / ZIP</text>
+<path d="M 350 168 L 374 168" stroke="#1E5BD6" stroke-width="1.8" fill="none"/>
+<path d="M 350 278 L 374 278" stroke="#1E5BD6" stroke-width="1.8" fill="none"/>
+<path d="M 350 388 L 374 388" stroke="#1E5BD6" stroke-width="1.8" fill="none"/>
+<path d="M 350 498 L 374 498" stroke="#1E5BD6" stroke-width="1.8" fill="none"/>
+<path d="M 350 608 L 374 608" stroke="#1E5BD6" stroke-width="1.8" fill="none"/>
+<path d="M 350 704 L 374 704" stroke="#1E5BD6" stroke-width="1.8" fill="none"/>
+<path d="M 374 168 L 374 264 L 442 264" stroke="#1E5BD6" stroke-width="2.2" fill="none" marker-end="url(#arr-blue)"/>
+<circle cx="402" cy="264" r="11.5" fill="#1E5BD6" stroke="#FFFFFF" stroke-width="2"/><text x="402" y="268.2" font-size="12.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">1</text>
+<path d="M 442.0 490.0 L 412.0 490.0" fill="none" stroke="#16795C" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-green)"/>
+<circle cx="427.0" cy="490.0" r="11.5" fill="#16795C" stroke="#FFFFFF" stroke-width="2"/><text x="427.0" y="494.2" font-size="12.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">2</text>
+<path d="M 412 170 L 412 490" stroke="#16795C" stroke-width="2.2" fill="none"/>
+<path d="M 412 168 L 352 168" stroke="#16795C" stroke-width="1.8" fill="none" marker-end="url(#arr-green)"/>
+<path d="M 412 278 L 352 278" stroke="#16795C" stroke-width="1.8" fill="none" marker-end="url(#arr-green)"/>
+<path d="M 412 388 L 352 388" stroke="#16795C" stroke-width="1.8" fill="none" marker-end="url(#arr-green)"/>
+<path d="M 350 608 L 374 608" stroke="#C97900" stroke-width="1.8" fill="none"/>
+<path d="M 805.0 200.0 L 805.0 210.0" fill="none" stroke="#1E5BD6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<path d="M 805.0 316.0 L 805.0 326.0" fill="none" stroke="#1E5BD6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<path d="M 805.0 432.0 L 805.0 442.0" fill="none" stroke="#1E5BD6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-blue)"/>
+<path d="M 730.0 556.0 L 730.0 568.0" fill="none" stroke="#6B4FD8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+<path d="M 920.0 556.0 L 920.0 568.0" fill="none" stroke="#6B4FD8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+<path d="M 1170 158 L 1216 158 L 1216 187 L 1256 187" fill="none" stroke="#1E5BD6" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+<path d="M 1216 158 L 1216 337 L 1256 337" fill="none" stroke="#1E5BD6" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+<path d="M 1216 337 L 1216 487 L 1256 487" fill="none" stroke="#1E5BD6" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+<circle cx="1216" cy="218" r="11.5" fill="#1E5BD6" stroke="#FFFFFF" stroke-width="2"/><text x="1216" y="222.2" font-size="12.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">3</text>
+<path d="M 1256 240 L 1202 240 L 1202 182 L 1170 182" fill="none" stroke="#47586E" stroke-width="1.8" marker-end="url(#arr-slate)"/>
+<path d="M 1170.0 500.0 L 1224.0 500.0 L 1224.0 650.0 L 1256.0 650.0" fill="none" stroke="#6B4FD8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arr-purple)"/>
+<circle cx="1224.0" cy="575.0" r="11.5" fill="#6B4FD8" stroke="#FFFFFF" stroke-width="2"/><text x="1224.0" y="579.2" font-size="12.5" font-weight="700" fill="#FFFFFF" text-anchor="middle">4</text>
+<rect x="20" y="764" width="766" height="190" rx="11" fill="#FFFFFF" stroke="#D5DEEA" stroke-width="1.2"/>
+<text x="36.0" y="789.0" font-size="12" font-weight="400" fill="#27364D" text-anchor="start">1 — Сбор данных: агенты и расширение передают события по HTTPS на /device/events, снимки и</text>
+<text x="36.0" y="805.1" font-size="12" font-weight="400" fill="#27364D" text-anchor="start">инвентарь (ключ устройства). Внешние системы — по ключам источников.</text>
+<text x="36.0" y="826.2" font-size="12" font-weight="400" fill="#27364D" text-anchor="start">2 — Политика и автообновление: агент получает политику своей группы (/device/policy) и план</text>
+<text x="36.0" y="842.2" font-size="12" font-weight="400" fill="#27364D" text-anchor="start">последнего пакета (/device/update с EXE/MSI); файл пакета проверяется подписью.</text>
+<text x="36.0" y="863.3" font-size="12" font-weight="400" fill="#27364D" text-anchor="start">3 — Консоль: браузер оператора открывает HTTPS-консоль через Caddy, входит по паролю и TOTP,</text>
+<text x="36.0" y="879.4" font-size="12" font-weight="400" fill="#27364D" text-anchor="start">получает cookie сессии __Host-DLPsimple (8 ч); права проверяются на каждом вызове API.</text>
+<rect x="814" y="764" width="766" height="190" rx="11" fill="#FFFFFF" stroke="#D5DEEA" stroke-width="1.2"/>
+<text x="830.0" y="789.0" font-size="12" font-weight="400" fill="#27364D" text-anchor="start">4 — Выгрузки: уведомления по SMTP, CEF по TLS в SIEM, подписанные webhooks, S3-копии материалов;</text>
+<text x="830.0" y="805.1" font-size="12" font-weight="400" fill="#27364D" text-anchor="start">публичный API только читает по ключам и выключен по умолчанию.</text>
+<text x="830.0" y="826.2" font-size="12" font-weight="400" fill="#27364D" text-anchor="start">Изоляция: веб-контейнер не имеет Docker socket и доступа к PostgreSQL извне. Действия на хосте</text>
+<text x="830.0" y="842.2" font-size="12" font-weight="400" fill="#27364D" text-anchor="start">(бэкапы GPG, обновление сервера на копии томов, SMB-установка) делает только хост-помощник.</text>
+<text x="830.0" y="863.3" font-size="12" font-weight="400" fill="#27364D" text-anchor="start">Роли и дела: членство в деле проверяется даже для роли owner. Материалы, снимки и контексты</text>
+<text x="830.0" y="879.4" font-size="12" font-weight="400" fill="#27364D" text-anchor="start">зашифрованы AES-GCM с ключом экземпляра, SHA-256 проверяет оригиналы.</text>
+</svg>

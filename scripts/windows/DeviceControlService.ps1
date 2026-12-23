@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 [CmdletBinding()]
 param(
     [switch]$Install,
@@ -21,10 +21,25 @@ $stealthFlag = Join-Path $data 'stealth.flag'
 $tamperFlag = Join-Path $data 'tamper.flag'
 $tamperToken = Join-Path $data 'tamper.token'
 
+function Test-IsElevatedIdentity {
+    try {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        if ($identity.User.Value -eq 'S-1-5-18') { return $true }
+        $principal = New-Object Security.Principal.WindowsPrincipal -ArgumentList $identity
+        return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+    catch { return $false }
+}
+
 function Assert-TamperToken {
     if (!(Test-Path -LiteralPath $tamperFlag)) { return }
     $expected = if (Test-Path -LiteralPath $tamperToken) { (Get-Content -LiteralPath $tamperToken -Raw -Encoding ASCII).Trim() } else { '' }
-    if (($expected.Length -lt 32) -or (-not $Token.Trim().Equals($expected, [StringComparison]::OrdinalIgnoreCase))) {
+    $provided = ([string]$Token).Trim()
+    if ($provided.Length -eq 0 -and (Test-Path -LiteralPath $tamperToken) -and (Test-IsElevatedIdentity)) {
+        $provided = $expected
+    }
+    if (($expected -notmatch '^[0-9A-Fa-f]{32,}$') -or ($provided.Length -eq 0) -or
+        (-not $provided.Equals($expected, [StringComparison]::OrdinalIgnoreCase))) {
         Write-Error 'Для управления защищённым агентом укажите токен удаления (tamper.token).'
         exit 1
     }

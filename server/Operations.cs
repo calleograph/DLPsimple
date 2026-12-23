@@ -10,10 +10,12 @@ internal static partial class Operations
     {
         api.MapGet("/operations", List).RequireAuthorization("manage");
         api.MapPost("/operations", Submit).RequireAuthorization("manage");
+        api.MapPost("/operations/install-precheck", InstallPrecheck).RequireAuthorization("manage");
         api.MapDelete("/operations/{id:guid}", Cancel).RequireAuthorization("manage");
         api.MapGet("/operations/install-account", ReadInstallAccount).RequireAuthorization("manage");
         api.MapPut("/operations/install-account", SaveInstallAccount).RequireAuthorization("manage");
         api.MapDelete("/operations/install-account", RemoveInstallAccount).RequireAuthorization("manage");
+        AssetGroupsApi.Map(api);
     }
 
     private static IResult List()
@@ -57,11 +59,17 @@ internal static partial class Operations
     private static OperationItem Item(string directory, OperationRequest request, DateTimeOffset now)
     {
         var report = Report(directory, request.Id);
-        var status = report?.Status ?? (File.Exists(Cancellation(directory, request.Id)) ? "cancellationRequested"
-            : request.ScheduledAt > now ? "scheduled" : "queued");
+        var status = CurrentStatus(directory, request, now);
         return new OperationItem(request.Id, request.Operation, request.CreatedAt, request.ReleaseId, request.ScheduledAt,
             status, report?.Stage ?? status, report?.Log ?? [], report?.StartedAt, report?.FinishedAt, report?.Message,
             report?.BackupName, report?.Error ?? (status == "failed" ? report?.Message : null), request.Actor);
+    }
+
+    private static string CurrentStatus(string directory, OperationRequest request, DateTimeOffset now)
+    {
+        var report = Report(directory, request.Id);
+        return report?.Status ?? (File.Exists(Cancellation(directory, request.Id)) ? "cancellationRequested"
+            : request.ScheduledAt > now ? "scheduled" : "queued");
     }
 
     private static async Task<IResult> Submit(OperationInput input, HttpContext http, Store store, Secrets secrets)
@@ -118,6 +126,17 @@ internal static partial class Operations
             request.ReleaseId, request.ScheduledAt, status = request.ScheduledAt is null ? "queued" : "scheduled" });
     }
 
+    private static bool ConflictsImmediate(OperationRequest request, DateTimeOffset now) =>
+        request.ScheduledAt is null || request.ScheduledAt <= now;
+
+    private static bool ConflictsWithImmediate(string directory, OperationRequest request, DateTimeOffset now)
+    {
+        var report = Report(directory, request.Id);
+        if (report?.Status == "running") return true;
+        if (report is not null || File.Exists(Cancellation(directory, request.Id))) return false;
+        return ConflictsImmediate(request, now);
+    }
+
     private static async Task<OperationRequest> Enqueue(Store store, string actor, string operation, string? releaseId,
         DateTimeOffset? schedule, string? payload, DateTimeOffset? createdAt = null)
     {
@@ -130,13 +149,14 @@ internal static partial class Operations
         {
             if (Recent(directory).Any(existing =>
             {
+                if (request.ScheduledAt is null)
+                    return ConflictsWithImmediate(directory, existing, now);
                 var report = Report(directory, existing.Id);
                 if (report?.Status == "running")
-                    return request.ScheduledAt is null;
+                    return true;
                 if (report is not null || File.Exists(Cancellation(directory, existing.Id)))
                     return false;
-                return request.ScheduledAt is null ? existing.ScheduledAt is null || existing.ScheduledAt <= now
-                    : existing.ScheduledAt is not null;
+                return existing.ScheduledAt is not null;
             }))
                 throw new RequestError(request.ScheduledAt is null
                     ? "Другая операция обслуживания уже ожидает выполнения или выполняется."
@@ -364,6 +384,269 @@ internal static partial class Operations
             group, origin, tokens.Select(pair => $"{pair.Key}={pair.Value}").ToArray()), JsonSerializerOptions.Web);
     }
 
+    private static readonly string[] LegacyWindowsNames =
+        ["windows xp", "vista", "windows 7", "windows 8", "2008", "2012", "2016"];
+
+    private static async Task<IResult> InstallPrecheck(InstallPrecheckInput input, Store store)
+    {
+        var operation = Store.EnumValue(input.Operation, "Операция", "install_windows", "uninstall_windows");
+        var rawTargets = input.Targets ?? [];
+        if (rawTargets.Length > 200)
+            throw new RequestError("Для предварительной проверки передайте не более 200 целей.");
+        var trimmed = rawTargets.Select(value => (value ?? "").Trim()).Where(value => value.Length > 0).ToArray();
+        var submittedCount = trimmed.Length;
+        var acceptedTargets = trimmed.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var issues = new List<PrecheckIssue>();
+        var now = DateTimeOffset.UtcNow;
+        var packageAvailable = false;
+        var packageVersion = "";
+        var packageReleaseId = "";
+        var packageHasMsi = false;
+        var packageIsMsi = false;
+        if (operation == "uninstall_windows")
+        {
+            packageAvailable = true;
+        }
+        else
+        {
+            try
+            {
+                var latest = await Administration.LatestWindowsRelease();
+                var requested = input.ReleaseId?.Trim() ?? "";
+                string resolved;
+                if (requested.Length == 0)
+                {
+                    if (latest is null)
+                        throw new RequestError(
+                            "Подготовленный установочный пакет Windows ещё не сформирован в локальном каталоге.");
+                    resolved = latest.Name;
+                }
+                else
+                {
+                    resolved = await ResolveInstallPackage(requested);
+                }
+                if (latest is null || (resolved != latest.Name && resolved != latest.MsiName))
+                    throw new RequestError("Выберите совместимый пакет DLPsimple из локального каталога.");
+                packageAvailable = true;
+                packageVersion = latest.Version;
+                packageReleaseId = resolved;
+                packageHasMsi = AssetGroupsApi.HasUsableMsi(latest);
+                packageIsMsi = latest.MsiName is { Length: > 0 } msiName && resolved == msiName;
+                if (packageIsMsi && !packageHasMsi)
+                    issues.Add(new PrecheckIssue("msi-missing", "error",
+                        "MSI-пакет выбранного выпуска недоступен в локальном каталоге."));
+            }
+            catch (RequestError error)
+            {
+                issues.Add(new PrecheckIssue("package-missing", "error", error.Message));
+            }
+        }
+
+        var directory = Directory();
+        var worker = Worker(now);
+        var workerRecent = worker.Enabled && worker.Recent;
+        var workerCheckedAt = worker.CheckedAt;
+        var (impacketKnown, impacketAvailable) = HostCapabilities(directory);
+        await using var db = await store.Open();
+        var account = await ReadInstallAccountJson(db);
+        var accountConfigured = account.GetProperty("configured").GetBoolean();
+        var accountUsername = accountConfigured ? account.GetProperty("username").GetString() : null;
+        var accountUpdatedAt = account.GetProperty("updatedAt").ValueKind == JsonValueKind.Null
+            ? (DateTimeOffset?)null : account.GetProperty("updatedAt").GetDateTimeOffset();
+        var storedOrigin = await Store.Scalar<string>(db, "SELECT public_origin FROM settings WHERE singleton") ?? "";
+        var originOk = OriginReady(storedOrigin);
+        var activeOperations = new List<PrecheckOperation>();
+        if (directory is not null)
+        {
+            foreach (var existing in Recent(directory))
+            {
+                if (!ConflictsWithImmediate(directory, existing, now)) continue;
+                activeOperations.Add(new PrecheckOperation(existing.Id, existing.Operation,
+                    CurrentStatus(directory, existing, now)));
+            }
+        }
+        var conflictActive = activeOperations.Count > 0;
+
+        if (!workerRecent)
+            issues.Add(new PrecheckIssue("helper-offline", "error",
+                "Обработчик заданий обслуживания не на связи — проверьте таймер dlpsimple-maintenance на сервере или используйте портативную утилиту."));
+        if (impacketKnown && !impacketAvailable)
+            issues.Add(new PrecheckIssue("impacket-missing", "error",
+                "На хосте сервера не найден python3-impacket — установите пакет python3-impacket."));
+        if (!impacketKnown)
+            issues.Add(new PrecheckIssue("impacket-unknown", "warn",
+                "Обработчик ещё не сообщил о наличии impacket — проверьте, что помощник обновлён и хотя бы раз запускался."));
+        if (!accountConfigured)
+            issues.Add(new PrecheckIssue("account-missing", "error",
+                "Сохраните учётную запись локального администратора для удалённых заданий в панели ниже."));
+        if (!originOk)
+            issues.Add(new PrecheckIssue("origin-invalid", "error",
+                "Укажите основной HTTPS-адрес сервера в разделе «Доступ и настройки» (без примера и пути)."));
+        if (conflictActive)
+            issues.Add(new PrecheckIssue("active-conflict", "error",
+                "Сейчас выполняется или ожидает другая операция обслуживания — дождитесь её завершения."));
+
+        if (submittedCount == 0)
+            issues.Add(new PrecheckIssue("no-targets", "error", "Укажите хотя бы одну цель для установки."));
+        if (submittedCount > 50)
+            issues.Add(new PrecheckIssue("too-many-targets", "error",
+                "В одном задании допустимо от 1 до 50 целей — выберите не более 50 активов."));
+
+        var lowerTargets = acceptedTargets.Select(value => value.ToLowerInvariant()).Distinct().ToArray();
+        var stations = new Dictionary<string, TargetStationRow>(StringComparer.Ordinal);
+        if (lowerTargets.Length > 0)
+        {
+            await using var command = Store.Command(db, """
+                SELECT lower(hostname), hostname, group_name, source_kind, version, os, last_seen
+                FROM devices
+                WHERE source_kind IN ('windows','linux','macos') AND NOT revoked AND lower(hostname)=ANY($1::text[])
+                ORDER BY last_seen DESC NULLS LAST, registered_at DESC, id
+                """, (object)lowerTargets);
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                var key = reader.GetString(0);
+                if (stations.ContainsKey(key)) continue;
+                stations[key] = new TargetStationRow(
+                    reader.IsDBNull(1) ? "" : reader.GetString(1),
+                    reader.IsDBNull(2) ? "" : reader.GetString(2),
+                    reader.IsDBNull(3) ? "" : reader.GetString(3),
+                    reader.IsDBNull(4) ? "" : reader.GetString(4),
+                    reader.IsDBNull(5) ? "" : reader.GetString(5),
+                    reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6));
+            }
+        }
+
+        var targetInfos = new List<PrecheckTargetInfo>();
+        var invalidTargets = new List<string>();
+        foreach (var target in acceptedTargets)
+        {
+            var valid = TargetPattern().IsMatch(target);
+            if (!valid) invalidTargets.Add(target);
+            TargetStationRow? station = null;
+            var known = valid && stations.TryGetValue(target.ToLowerInvariant(), out station);
+            var hostname = station?.Hostname ?? target;
+            var groupValue = station?.Group ?? "";
+            var sourceKind = station?.SourceKind ?? "";
+            var version = station?.Version ?? "";
+            var os = station?.Os ?? "";
+            var status = !known ? "unknown"
+                : station!.LastSeen is null ? "pending"
+                : station.LastSeen >= now.AddMinutes(-3) ? "online" : "offline";
+            var osSupported = OsSupportedOnWindows(os);
+            var latestAgent = packageAvailable && packageVersion.Length > 0 && version == packageVersion;
+            var notes = new List<string>();
+            if (!valid) notes.Add("Недопустимое имя цели.");
+            else if (!known) notes.Add("Компьютер не найден среди зарегистрированных станций. Проверьте SMB и DNS.");
+            if (known && !osSupported) notes.Add("Операционная система не поддерживается агентом Windows.");
+            if (known && sourceKind != "windows") notes.Add("Агент Windows нельзя установить на станцию другой платформы.");
+            if (known && sourceKind == "windows" && (status is "offline" or "pending"))
+                notes.Add("Станция сейчас вне сети или ещё не выходила на связь.");
+            targetInfos.Add(new PrecheckTargetInfo(target, known, hostname, groupValue, sourceKind, status, version, os,
+                osSupported, latestAgent, notes.Count == 0 ? null : string.Join(" ", notes)));
+        }
+
+        if (invalidTargets.Count > 0)
+            issues.Add(new PrecheckIssue("targets-invalid", "error",
+                $"Недопустимое имя цели: {Examples(invalidTargets)}. Укажите латиницей, цифрами, точками и дефисами."));
+        var unsupported = targetInfos.Where(item => item.Known && !item.OsSupported).ToArray();
+        if (unsupported.Length > 0)
+            issues.Add(new PrecheckIssue("os-unsupported", "warn",
+                $"Операционная система не поддерживается агентом Windows у целей ({unsupported.Length}): {Examples(unsupported.Select(item => item.Hostname))}. Нужна Windows 10 1809 / Server 2019 или новее."));
+        var notWindows = targetInfos.Where(item => item.Known && item.SourceKind != "windows").ToArray();
+        if (notWindows.Length > 0)
+            issues.Add(new PrecheckIssue("target-not-windows", "error",
+                $"Агент Windows нельзя установить на станции других платформ ({notWindows.Length}): {Examples(notWindows.Select(item => item.Hostname))}."));
+        var unknown = targetInfos.Where(item => !item.Known).ToArray();
+        if (unknown.Length > 0)
+            issues.Add(new PrecheckIssue("target-unknown", "warn",
+                $"Цели не найдены среди зарегистрированных станций ({unknown.Length}): {Examples(unknown.Select(item => item.Target))}. Для ручных имён и IP это допустимо — проверьте SMB и DNS."));
+        var offline = targetInfos.Where(item => item.Known && item.SourceKind == "windows" &&
+            (item.Status is "offline" or "pending")).ToArray();
+        if (offline.Length > 0)
+            issues.Add(new PrecheckIssue("target-offline", "warn",
+                $"Цели сейчас вне сети или без сигнала ({offline.Length}): {Examples(offline.Select(item => item.Hostname))}. Для них задание по SMB может завершиться ошибкой связи."));
+
+        var ok = !issues.Any(issue => issue.Level == "error");
+        return Results.Ok(new
+        {
+            ok,
+            workerRecent,
+            workerCheckedAt,
+            impacketKnown,
+            impacketAvailable,
+            accountConfigured,
+            accountUsername,
+            accountUpdatedAt,
+            originOk,
+            serverOrigin = storedOrigin,
+            package = new
+            {
+                available = packageAvailable,
+                version = packageVersion,
+                releaseId = packageReleaseId,
+                hasMsi = packageHasMsi,
+                isMsi = packageIsMsi
+            },
+            conflictActive,
+            activeOperations,
+            submittedCount,
+            acceptedTargets,
+            issues,
+            targetInfos
+        });
+    }
+
+    private static (bool Known, bool Available) HostCapabilities(string? directory)
+    {
+        if (directory is null) return (false, false);
+        var path = Path.Combine(directory, "reports", "host-capabilities.json");
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.LinkTarget is not null || info.Length > 4096) return (false, false);
+            using var document = JsonDocument.Parse(File.ReadAllBytes(path));
+            if (document.RootElement.ValueKind != JsonValueKind.Object ||
+                !document.RootElement.TryGetProperty("impacket", out var value) ||
+                value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                return (false, false);
+            return (true, value.GetBoolean());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return (false, false);
+        }
+    }
+
+    private static bool OriginReady(string? raw)
+    {
+        var value = raw?.Trim() ?? "";
+        return value.Length > 0 && value != "https://dlp.example.invalid" &&
+            Uri.TryCreate(value, UriKind.Absolute, out var uri) && uri.Scheme == "https" &&
+            uri.UserInfo.Length == 0 && uri.Host.Length > 0 && uri.AbsolutePath is ("" or "/") &&
+            uri.Query.Length == 0 && uri.Fragment.Length == 0;
+    }
+
+    private static bool OsSupportedOnWindows(string os)
+    {
+        if (string.IsNullOrWhiteSpace(os)) return true;
+        var nt = NtVersionPattern().Match(os);
+        if (nt.Success &&
+            int.TryParse(nt.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var major) &&
+            int.TryParse(nt.Groups[3].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var build))
+        {
+            return major >= 10 && build >= 17763;
+        }
+        var lowered = os.ToLowerInvariant();
+        return !LegacyWindowsNames.Any(marker => lowered.Contains(marker, StringComparison.Ordinal));
+    }
+
+    [GeneratedRegex(@"\bNT\s+(\d+)\.(\d+)\.(\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex NtVersionPattern();
+
+    private static string Examples(IEnumerable<string> values) =>
+        string.Join(", ", values.Take(3).Select(value => value.Length <= 40 ? value : value[..40] + "…"));
+
     private static async Task<IResult> Cancel(Guid id, HttpContext http, Store store)
     {
         var directory = Directory() ?? throw new RequestError("Обработчик обслуживания не настроен.", 503);
@@ -443,6 +726,13 @@ internal static partial class Operations
         int? TokenMinutes = null, bool? UseSavedAccount = null, string? BackupName = null,
         string? MaintenanceAction = null);
     internal sealed record InstallAccountInput(string? Username, string? Password);
+    private sealed record InstallPrecheckInput(string? Operation, string? ReleaseId, string[]? Targets);
+    private sealed record PrecheckIssue(string Code, string Level, string Message);
+    private sealed record PrecheckOperation(Guid Id, string Operation, string Status);
+    private sealed record PrecheckTargetInfo(string Target, bool Known, string Hostname, string Group, string SourceKind,
+        string Status, string Version, string Os, bool OsSupported, bool LatestAgent, string? Warning);
+    private sealed record TargetStationRow(string Hostname, string Group, string SourceKind, string Version, string Os,
+        DateTimeOffset? LastSeen);
     internal sealed record InstallPayload(string PackageName, string[] Targets, string Username, string Password,
         string Group, string ServerOrigin, string[] Tokens);
     internal sealed record UninstallPayload(string[] Targets, string Username, string Password, string? ServerOrigin = null);

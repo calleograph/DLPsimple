@@ -32,6 +32,12 @@ fi
 # Keep the heartbeat even when a host counter or archive directory is unavailable.
 snapshot=$(timeout 3 python3 "$repo_root/scripts/operation-journal.py" health "$DLP_STATE_DIR" "$archive_dir") || snapshot=''
 backups=$(timeout 3 python3 "$repo_root/scripts/operation-journal.py" backups "$archive_dir") || backups='{"ts":0,"items":[]}'
+if timeout 3 python3 -c 'import impacket' >/dev/null 2>&1; then
+    impacket_available=true
+else
+    impacket_available=false
+fi
+caps=$(printf '{"checkedAt":"%s","impacket":%s}' "$(date -u +%FT%TZ)" "$impacket_available")
 # Pass only pending bounded files to the host parser.
 # shellcheck disable=SC2016
 job=$(ipc '
@@ -44,6 +50,10 @@ job=$(ipc '
     printf "%s" "$2" >"$marker"
     chmod 0644 "$marker"
     mv -fT -- "$marker" /reports/backups.json
+    marker=$(mktemp /reports/.caps.XXXXXX)
+    printf "%s" "$3" >"$marker"
+    chmod 0644 "$marker"
+    mv -fT -- "$marker" /reports/host-capabilities.json
     for path in /requests/*.json; do
         [ -f "$path" ] && [ ! -L "$path" ] || continue
         name=${path##*/}
@@ -64,7 +74,7 @@ job=$(ipc '
         fi
         printf "\n"
     done
-' sh "$snapshot" "$backups" | python3 "$repo_root/scripts/operation-journal.py" select)
+' sh "$snapshot" "$backups" "$caps" | python3 "$repo_root/scripts/operation-journal.py" select)
 [[ -n "$job" ]] || exit 0
 read -r id job_status operation release_id scheduled started <<<"$job"
 [[ "$id" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || fail "Некорректное имя задания."

@@ -144,6 +144,7 @@ internal sealed class AgentContext : ApplicationContext
         }
         configuredOrigin = registeredClient?.Origin;
         cachedPolicy = storage.ReadState<CachedPolicy>("policy");
+        ProcessProtection.Apply(cachedPolicy?.Policy.TamperProtectionEnabled == true);
         collector = new EventCollector(storage, account);
         networkMonitor = new NetworkMonitor(storage, account,
             (action, at, fields) => Record("network", "windows-network", action, fields, at));
@@ -463,6 +464,7 @@ internal sealed class AgentContext : ApplicationContext
                     ? (storage.RecordingCount > 0 && mediaCapture.Status("microphone") == "ready" ? "recording-pending" : mediaCapture.Status("microphone")) : "disabled";
                 sourceStatus["conference"] = ActivePolicy?.Allows("conference") == true ? conference.Status : "disabled";
                 sourceStatus["watermark"] = ActivePolicy?.Allows("watermark") == true ? watermarkStatus : "disabled";
+                sourceStatus["auto-update"] = AutoUpdateStatus.Read();
                 var reportedGap = sourceStatus["session"] == "sampling-gap" || sourceStatus["focus"] == "sampling-gap"
                     ? session.PendingGap : null;
                 await server.HeartbeatAsync(registered.Credentials, Program.Version, cachedPolicy?.Policy.Version ?? 0,
@@ -496,6 +498,7 @@ internal sealed class AgentContext : ApplicationContext
         finally
         {
             syncing = false;
+            ProcessProtection.Apply(cachedPolicy?.Policy.TamperProtectionEnabled == true);
             if (!stop.IsCancellationRequested)
                 UpdateTray();
         }

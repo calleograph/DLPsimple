@@ -210,12 +210,26 @@ internal static class WindowsRollouts
             return Results.Ok(new { version = item.Version, sha256 = item.LinuxSha256, size = item.LinuxSize,
                 downloadUrl = "/api/v1/device/update/package?version=" + Uri.EscapeDataString(item.Version),
                 signature = item.LinuxSignature });
-        return Results.Ok(new { version = item.Version, sha256 = item.Sha256, size = item.Size,
-            downloadUrl = "/api/v1/device/update/package" });
+        var plan = new Dictionary<string, object?>
+        {
+            ["version"] = item.Version, ["sha256"] = item.Sha256, ["size"] = item.Size,
+            ["downloadUrl"] = "/api/v1/device/update/package"
+        };
+        if (AssetGroupsApi.HasUsableMsi(item))
+        {
+            plan["msiDownloadUrl"] = "/api/v1/device/update/package?version=" + Uri.EscapeDataString(item.Version) +
+                "&format=msi";
+            plan["msiSha256"] = item.MsiSha256;
+            plan["msiSize"] = item.MsiSize;
+        }
+        return Results.Ok(plan);
     }
 
-    private static async Task<IResult> DeviceUpdatePackage(string? version, HttpContext http, Store store)
+    private static async Task<IResult> DeviceUpdatePackage(string? version, string? format, HttpContext http, Store store)
     {
+        var packageFormat = string.IsNullOrEmpty(format) ? "exe" : format;
+        if (packageFormat is not ("exe" or "msi"))
+            throw new RequestError("Укажите формат пакета обновления: exe или msi.");
         await using var db = await store.Open(http.RequestAborted);
         var device = await Devices.Authenticate(db, http);
         var sourceKind = await Store.Scalar<string>(db, "SELECT source_kind FROM devices WHERE id=$1", device);
@@ -225,6 +239,15 @@ internal static class WindowsRollouts
                 : "Подготовленный пакет Windows ещё не сформирован.", 404);
         if (!string.IsNullOrEmpty(version) && version != item.Version)
             throw new RequestError("Пакет обновления изменился. Повторите проверку обновлений.", 409);
+        if (linux && packageFormat != "exe")
+            throw new RequestError("MSI-пакет доступен только агенту Windows.");
+        if (packageFormat == "msi")
+        {
+            if (!AssetGroupsApi.HasUsableMsi(item))
+                throw new RequestError("MSI-пакет недоступен в каталоге.", 404);
+            return await Administration.Package(item, http.RequestAborted,
+                () => Store.Audit(db, $"device:{device:D}", "download_client_update", item.Version), item.MsiName!);
+        }
         var filename = linux ? item.LinuxName! : item.Name;
         return await Administration.Package(item, http.RequestAborted,
             () => Store.Audit(db, $"device:{device:D}", "download_client_update", item.Version), filename);

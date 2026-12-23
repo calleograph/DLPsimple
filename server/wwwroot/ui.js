@@ -45,6 +45,7 @@ const icons = {
   reports: 'M4 4h16v16H4z M8 9h8 M8 13h8 M8 17h5',
   notifications: 'M6 17h12l-1-2V10a5 5 0 0 0-10 0v5z M10 20h4 M12 3v2',
   retention: 'M4 7h16v13H4z M4 7l2-3h12l2 3 M9 12h6',
+  'asset-groups': 'M12 3l9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5',
   more: 'M5 12h.01 M12 12h.01 M19 12h.01',
 };
 

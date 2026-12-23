@@ -10,6 +10,22 @@ if (!(Test-Path -LiteralPath $flag)) { exit 0 }
 $tokenPath = Join-Path $data 'tamper.token'
 if (!(Test-Path -LiteralPath $tokenPath)) { exit 1 }
 $expected = (Get-Content -LiteralPath $tokenPath -Raw -Encoding ASCII).Trim()
-if ($expected.Length -lt 32) { exit 1 }
-if ([string]::Equals($Token.Trim(), $expected, [StringComparison]::OrdinalIgnoreCase)) { exit 0 }
+if ($expected -notmatch '^[0-9A-Fa-f]{32,}$') { exit 1 }
+
+function Test-IsElevatedIdentity {
+    try {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+        if ($identity.User.Value -eq 'S-1-5-18') { return $true }
+        $principal = New-Object Security.Principal.WindowsPrincipal -ArgumentList $identity
+        return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+    catch { return $false }
+}
+
+$provided = ([string]$Token).Trim()
+if ($provided.Length -eq 0 -and (Test-IsElevatedIdentity)) {
+    $provided = $expected
+}
+if ($provided.Length -eq 0) { exit 1 }
+if ([string]::Equals($provided, $expected, [StringComparison]::OrdinalIgnoreCase)) { exit 0 }
 exit 1

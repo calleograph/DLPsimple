@@ -2640,6 +2640,7 @@ def verify_client_releases(call, config, directory):
     old_version, latest_version, future_version = "0.38.0", "0.39.0", "0.40.0"
     old_exe = b"old-windows-installer-fixture"
     latest_exe = b"latest-windows-installer-fixture"
+    latest_msi = b"latest-windows-msi-fixture"
     future_exe = b"future-windows-installer-fixture"
     linux_tar = b"latest-linux-agent-tar-gz-fixture"
     linux_signature = base64.b64encode(bytes(range(64))).decode()
@@ -2664,6 +2665,9 @@ def verify_client_releases(call, config, directory):
         "releasedAt": "2020-01-01T00:00:00Z",
         "notes": "latest fixture",
         "compatibleServer": "0.1.0",
+        "msiName": f"DLPsimple-Agent-v{latest_version}-win-x64.msi",
+        "msiSha256": digest(latest_msi),
+        "msiSize": len(latest_msi),
         "linuxName": f"DLPsimple-Agent-v{latest_version}-linux-x64.tar.gz",
         "linuxSha256": digest(linux_tar),
         "linuxSize": len(linux_tar),
@@ -2678,21 +2682,27 @@ def verify_client_releases(call, config, directory):
         "notes": "incompatible fixture",
         "compatibleServer": "99.0.0",
     }
-    install_release_catalog(config, directory, [
+    catalog_entries = [
         (old_entry, {old_entry["name"]: old_exe}),
-        (latest_entry, {latest_entry["name"]: latest_exe, latest_entry["linuxName"]: linux_tar}),
+        (latest_entry, {latest_entry["name"]: latest_exe,
+                        latest_entry["linuxName"]: linux_tar, latest_entry["msiName"]: latest_msi}),
         (future_entry, {future_entry["name"]: future_exe}),
-    ])
+    ]
+    install_release_catalog(config, directory, catalog_entries)
 
     releases = call("GET", "/client-releases", actor="admin")
     expect(len(releases) == 1 and releases[0]["version"] == latest_version and
            releases[0]["name"] == latest_entry["name"] and
+           releases[0]["msiName"] == latest_entry["msiName"] and
+           releases[0]["msiSha256"] == latest_entry["msiSha256"] and
+           releases[0]["msiSize"] == latest_entry["msiSize"] and
            releases[0]["linuxName"] == latest_entry["linuxName"] and
            releases[0]["linuxSha256"] == latest_entry["linuxSha256"] and
            releases[0]["linuxSize"] == latest_entry["linuxSize"] and
            releases[0]["linuxSignature"] == linux_signature and
            releases[0]["downloadUrl"] == "/api/v1/client-releases/" + latest_entry["name"] and
-           releases[0]["linuxDownloadUrl"] == "/api/v1/client-releases/" + latest_entry["linuxName"],
+           releases[0]["linuxDownloadUrl"] == "/api/v1/client-releases/" + latest_entry["linuxName"] and
+           releases[0]["msiDownloadUrl"] == "/api/v1/client-releases/" + latest_entry["msiName"],
            f"client release catalog exposes only the latest compatible entry: {releases}")
     expect(call("GET", releases[0]["downloadUrl"].removeprefix("/api/v1"), actor="admin", binary=True) == latest_exe,
            "latest Windows release download")
@@ -2732,23 +2742,36 @@ def verify_client_releases(call, config, directory):
     macos = enroll("latest-macos", platform="macos", version=latest_version)
     corporate = call("POST", "/sources", actor="owner", data={"name": "Latest corporate source", "kind": "corporate"})
     windows_plan_url = "/api/v1/device/update/package"
+    windows_msi_plan_url = f"/api/v1/device/update/package?version={latest_version}&format=msi"
     linux_plan_url = f"/api/v1/device/update/package?version={latest_version}"
 
     plan = call("GET", "/device/update", key=windows["deviceToken"])
-    expect(plan == {"version": latest_version, "sha256": digest(latest_exe), "size": len(latest_exe),
-                    "downloadUrl": windows_plan_url}, f"Windows update plan: {plan}")
-    expect(set(plan) == {"version", "sha256", "size", "downloadUrl"} and
-           plan["downloadUrl"] == "/api/v1/device/update/package" and "?" not in plan["downloadUrl"],
+    expected_windows_plan = {
+        "version": latest_version, "sha256": digest(latest_exe), "size": len(latest_exe),
+        "downloadUrl": windows_plan_url,
+        "msiDownloadUrl": windows_msi_plan_url,
+        "msiSha256": digest(latest_msi), "msiSize": len(latest_msi),
+    }
+    expect(plan == expected_windows_plan, f"Windows update plan: {plan}")
+    expect(plan["downloadUrl"] == "/api/v1/device/update/package" and "?" not in plan["downloadUrl"],
            "Windows update plan keeps the legacy plain downloadUrl contract")
     expect(call("GET", plan["downloadUrl"].removeprefix("/api/v1"), key=windows["deviceToken"], binary=True) == latest_exe,
            "Windows update package matches the plan")
+    expect(call("GET", plan["msiDownloadUrl"].removeprefix("/api/v1"), key=windows["deviceToken"],
+                binary=True) == latest_msi,
+           "Windows MSI package matches the plan")
     expect(call("GET", f"/device/update/package?version={latest_version}", key=windows["deviceToken"],
                 binary=True) == latest_exe,
            "Windows update package with the current version returns the same package")
+    expect(call("GET", f"/device/update/package?version={latest_version}&format=exe", key=windows["deviceToken"],
+                binary=True) == latest_exe, "explicit EXE format returns the EXE package")
     expect(call("GET", "/device/update/package", key=windows["deviceToken"], binary=True) == latest_exe,
            "legacy package request without version still serves the latest Windows package")
+    call("GET", "/device/update/package?format=bogus", key=windows["deviceToken"], status=400)
+    call("GET", "/device/update/package?format=msi", key=linux["deviceToken"], status=400)
     call("GET", "/device/update/package?version=" + old_version, key=windows["deviceToken"], status=409)
-    audit = call("GET", "/audit?action=download_client_update&limit=5", actor="owner")
+    call("GET", f"/device/update/package?version={old_version}&format=msi", key=windows["deviceToken"], status=409)
+    audit = call("GET", "/audit?action=download_client_update&limit=8", actor="owner")
     expect(any(row["target"] == latest_version for row in audit), "client update download is audited")
 
     linux_plan = call("GET", "/device/update", key=linux["deviceToken"])
@@ -2817,6 +2840,308 @@ def verify_client_releases(call, config, directory):
     expect(call("POST", "/device/events", key=linux["deviceToken"],
                 data={"events": [linux_event]})["accepted"] == 1,
            "latest Linux agent event accepted after heartbeat")
+    verify_asset_groups_precheck_and_bundle(call, config, directory, latest_entry, latest_version, latest_msi,
+                                            old_entry)
+
+    no_msi_entry = {key: value for key, value in latest_entry.items()
+                    if key not in ("msiName", "msiSha256", "msiSize")}
+    try:
+        install_release_catalog(config, directory, [
+            (old_entry, {old_entry["name"]: old_exe}),
+            (no_msi_entry, {no_msi_entry["name"]: latest_exe, no_msi_entry["linuxName"]: linux_tar}),
+        ])
+        plan_without_msi = call("GET", "/device/update", key=windows["deviceToken"])
+        expect(plan_without_msi == {"version": latest_version, "sha256": digest(latest_exe),
+                                    "size": len(latest_exe), "downloadUrl": windows_plan_url},
+               f"Windows update plan omits MSI fields when catalog has no MSI: {plan_without_msi}")
+        call("GET", "/device/update/package?format=msi", key=windows["deviceToken"], status=404)
+        expect(call("GET", "/device/update/package", key=windows["deviceToken"], binary=True) == latest_exe,
+               "Windows EXE package still works without MSI in catalog")
+        call("GET", "/client-releases/ad-bundle", actor="admin", status=409)
+    finally:
+        install_release_catalog(config, directory, catalog_entries)
+
+    try:
+        container = release_container(config)
+        tampered = (f"printf 'X' | dd of=/var/lib/dlpsimple/releases/{latest_entry['msiName']} "
+                    "bs=1 seek=0 conv=notrunc 2>/dev/null")
+        subprocess.run(["docker", "exec", "--user", "0", container, "sh", "-euc", tampered], check=True)
+        call("GET", "/device/update/package?format=msi", key=windows["deviceToken"], status=409)
+        call("GET", "/client-releases/ad-bundle", actor="admin", status=409)
+    finally:
+        install_release_catalog(config, directory, catalog_entries)
+
+
+def verify_asset_groups_precheck_and_bundle(call, config, directory, latest_entry, latest_version, latest_msi,
+                                            old_entry):
+    mask_group = "Mask Lab"
+    masks = {}
+    for hostname in ("WS-MASK-01", "WS-MASK-1", "WS-MASK-10"):
+        token = call("POST", "/enrollment-tokens", actor="admin",
+                     data={"minutes": 5, "group": mask_group})["token"]
+        masks[hostname] = call("POST", "/enroll", data=dict(token=token, hostname=hostname,
+                                                            os="Windows test", version="0.1.0"))
+
+    def mask_names(**values):
+        page = call("GET", params("/fleet/devices", group=mask_group, **values), actor="admin")
+        return {item["hostname"] for item in page["items"]}, page["total"]
+
+    names, _ = mask_names(q="WS-MASK-0?")
+    expect(names == {"WS-MASK-01"}, f"? matches one character: {names}")
+    names, _ = mask_names(q="ws-mask-0?")
+    expect(names == {"WS-MASK-01"}, f"mask matching is case-insensitive: {names}")
+    names, _ = mask_names(q="WS-MASK-*")
+    expect(names == set(masks), f"* matches any suffix: {names}")
+    names, _ = mask_names(q="WS-MASK-?0")
+    expect(names == {"WS-MASK-10"}, f"? works at a fixed position: {names}")
+    names, _ = mask_names(q="MASK-01")
+    expect(names == {"WS-MASK-01"}, f"plain substring search is preserved: {names}")
+    _, total = mask_names(q="*%*")
+    expect(total == 0, "percent in a mask is literal, not an SQL wildcard")
+    _, total = mask_names(q="WS-MASK-0_")
+    expect(total == 0, "underscore in a mask is literal, not an SQL wildcard")
+
+    call("PATCH", "/fleet/devices/group", actor="admin", status=409,
+         data={"ids": [str(uuid.uuid4()) for _ in range(101)], "group": "Bulk Rollback Group"})
+    call("PATCH", "/fleet/devices/group", actor="admin", status=400,
+         data={"ids": [str(uuid.uuid4()) for _ in range(501)], "group": "Too Many Group"})
+    call("PATCH", "/fleet/devices/group", actor="admin", status=400,
+         data={"ids": [], "group": "Empty Bulk"})
+    groups = {row["name"]: row["parent"] for row in call("GET", "/fleet/groups", actor="admin")}
+    expect("Bulk Rollback Group" not in groups, "failed bulk assignment rolls back group creation")
+    bulk_group = "New Group Via Bulk"
+    mask_ids = [masks[name]["deviceId"] for name in masks]
+    result = call("PATCH", "/fleet/devices/group", actor="admin",
+                  data={"ids": mask_ids, "group": bulk_group})
+    expect(result == {"updated": 3}, f"bulk assignment response: {result}")
+    groups = {row["name"]: row["parent"] for row in call("GET", "/fleet/groups", actor="admin")}
+    expect(bulk_group in groups and groups[bulk_group] is None,
+           "bulk assignment registers the new fleet group")
+    assigned = call("GET", params("/fleet/devices", group=bulk_group), actor="admin")
+    expect({item["id"] for item in assigned["items"]} == set(mask_ids) and
+           all(item["group"] == bulk_group for item in assigned["items"]),
+           "all bulk stations move to the new group")
+    call("PATCH", "/fleet/devices/group", actor="admin", status=409,
+         data={"ids": mask_ids + [str(uuid.uuid4())], "group": "No Partial Move"})
+
+    platform_group = "Precheck Platform"
+    token = call("POST", "/enrollment-tokens", actor="admin",
+                 data={"minutes": 5, "group": platform_group})["token"]
+    linux_device = call("POST", "/enroll", data=dict(token=token, hostname="PRECHECK-LINUX-01",
+                                                      platform="linux", os="Ubuntu 24.04", version="0.1.0"))
+    token = call("POST", "/enrollment-tokens", actor="admin",
+                 data={"minutes": 5, "group": platform_group})["token"]
+    legacy_device = call("POST", "/enroll", data=dict(token=token, hostname="PRECHECK-OLD-01",
+                                                      os="Windows 7 Professional", version="0.1.0"))
+    call("POST", "/device/heartbeat", key=masks["WS-MASK-01"]["deviceToken"], status=204,
+         data=dict(version=latest_version, policyVersion=0, queueDepth=0, error="", sourceStatus={}))
+    call("POST", "/device/heartbeat", key=legacy_device["deviceToken"], status=204,
+         data=dict(version="0.1.0", policyVersion=0, queueDepth=0, error="", sourceStatus={}))
+    call("POST", "/device/heartbeat", key=linux_device["deviceToken"], status=204,
+         data=dict(version="0.1.0", policyVersion=0, queueDepth=0, error="", sourceStatus={}))
+
+    precheck = "/operations/install-precheck"
+    account = "/operations/install-account"
+    container = release_container(config)
+    info = json.loads(subprocess.run(["docker", "inspect", container], capture_output=True, text=True,
+                                     check=True).stdout)[0]
+    mounts = {mount["Destination"]: mount["Name"] for mount in info["Mounts"] if mount.get("Name")}
+    reports_volume = mounts["/var/lib/dlpsimple/operations/reports"]
+    requests_volume = mounts["/var/lib/dlpsimple/operations/requests"]
+
+    def host_files(command):
+        subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh",
+                        "-v", f"{reports_volume}:/reports", "-v", f"{requests_volume}:/requests",
+                        "postgres:17", "-euc", command], check=True)
+
+    try:
+        call("POST", precheck, actor="analyst", status=403, data={"operation": "install_windows"})
+        call("POST", precheck, actor="admin", status=400, data={"operation": "update"})
+        expect(call("GET", account, actor="admin")["configured"] is False, "precheck starts without saved account")
+        before_ids = [item["id"] for item in call("GET", "/operations", actor="admin")["items"]]
+        initial = call("POST", precheck, actor="admin", data={"operation": "install_windows"})
+        expect(initial["ok"] is False and initial["workerRecent"] is False and
+               initial["workerCheckedAt"] is None and initial["impacketKnown"] is False and
+               initial["impacketAvailable"] is False and initial["accountConfigured"] is False and
+               initial["accountUsername"] is None and initial["accountUpdatedAt"] is None and
+               initial["originOk"] is True and initial["serverOrigin"] == "https://dlp.test" and
+               initial["package"] == {"available": True, "version": latest_version,
+                                      "releaseId": latest_entry["name"], "hasMsi": True, "isMsi": False} and
+               initial["conflictActive"] is True and
+               any(op["operation"] == "mount_share" and op["status"] == "queued"
+                   for op in initial["activeOperations"]) and
+               initial["submittedCount"] == 0 and initial["acceptedTargets"] == [] and
+               initial["targetInfos"] == [],
+               f"precheck without helper reports readiness: {initial}")
+        codes = {issue["code"]: issue["level"] for issue in initial["issues"]}
+        expect(codes.get("helper-offline") == "error" and codes.get("impacket-unknown") == "warn" and
+               codes.get("account-missing") == "error" and codes.get("active-conflict") == "error" and
+               codes.get("no-targets") == "error", f"precheck offline issues: {codes}")
+        expect([item["id"] for item in call("GET", "/operations", actor="admin")["items"]] == before_ids,
+               "precheck is read-only and never queues jobs")
+
+        active_ids = [op["id"] for op in initial["activeOperations"]]
+        for op_id in active_ids:
+            uuid.UUID(op_id)
+        remove = "rm -f -- " + " ".join(f"/requests/{op_id}.json /requests/{op_id}.payload"
+                                        for op_id in active_ids) if active_ids else "true"
+        host_files("mkdir -p /reports\n"
+                   "printf '' > /reports/worker.tick\n"
+                   "printf '%s' '{\"impacket\":true}' > /reports/host-capabilities.json\n"
+                   "chmod 0644 /reports/worker.tick /reports/host-capabilities.json\n" + remove)
+        saved = call("PUT", account, actor="admin",
+                     data={"username": "TEST\\svc-admin",
+                           "password": "Synthetic precheck password phrase 77"})
+        expect(saved["configured"] is True and saved["username"] == "TEST\\svc-admin",
+               "precheck account can be saved")
+        ready = call("POST", precheck, actor="admin",
+                     data={"operation": "install_windows", "releaseId": latest_entry["name"],
+                           "targets": ["WS-MASK-01"]})
+        expect(ready["ok"] is True and ready["workerRecent"] is True and ready["workerCheckedAt"] and
+               ready["impacketKnown"] is True and ready["impacketAvailable"] is True and
+               ready["accountConfigured"] is True and ready["accountUsername"] == "TEST\\svc-admin" and
+               ready["accountUpdatedAt"] and ready["originOk"] is True and ready["conflictActive"] is False and
+               ready["activeOperations"] == [] and ready["submittedCount"] == 1 and
+               ready["acceptedTargets"] == ["WS-MASK-01"] and ready["issues"] == [],
+               f"ready install precheck: {ready}")
+        expect(set(ready) == {"ok", "workerRecent", "workerCheckedAt", "impacketKnown", "impacketAvailable",
+                              "accountConfigured", "accountUsername", "accountUpdatedAt", "originOk",
+                              "serverOrigin", "package", "conflictActive", "activeOperations", "submittedCount",
+                              "acceptedTargets", "issues", "targetInfos"} and
+               set(ready["package"]) == {"available", "version", "releaseId", "hasMsi", "isMsi"},
+               "precheck response has the exact documented fields")
+        info = ready["targetInfos"][0]
+        expect(set(info) == {"target", "known", "hostname", "group", "sourceKind", "status", "version", "os",
+                             "osSupported", "latestAgent", "warning"} and
+               info == {"target": "WS-MASK-01", "known": True, "hostname": "WS-MASK-01", "group": bulk_group,
+                        "sourceKind": "windows", "status": "online", "version": latest_version,
+                        "os": "Windows test", "osSupported": True, "latestAgent": True, "warning": None},
+               f"ready precheck target info: {info}")
+
+        msi_choice = call("POST", precheck, actor="admin",
+                          data={"operation": "install_windows", "releaseId": latest_entry["msiName"],
+                                "targets": ["WS-MASK-01"]})
+        expect(msi_choice["package"] == {"available": True, "version": latest_version,
+                                         "releaseId": latest_entry["msiName"], "hasMsi": True, "isMsi": True} and
+               msi_choice["ok"] is True, f"precheck resolves MSI choice: {msi_choice}")
+        uninstall = call("POST", precheck, actor="admin",
+                         data={"operation": "uninstall_windows", "targets": ["WS-MASK-01"]})
+        expect(uninstall["package"] == {"available": True, "version": "", "releaseId": "",
+                                        "hasMsi": False, "isMsi": False} and uninstall["ok"] is True,
+               f"uninstall precheck does not need a package: {uninstall}")
+
+        mixed = call("POST", precheck, actor="admin",
+                     data={"operation": "install_windows",
+                           "targets": ["WS-MASK-01", "ws-mask-01", " WS-MASK-01 ", "PRECHECK-LINUX-01",
+                                       "PRECHECK-OLD-01", "WS-MASK-10", "10.0.0.99"]})
+        expect(mixed["ok"] is False and mixed["submittedCount"] == 7 and
+               mixed["acceptedTargets"] == ["WS-MASK-01", "PRECHECK-LINUX-01", "PRECHECK-OLD-01",
+                                            "WS-MASK-10", "10.0.0.99"],
+               f"precheck trims and deduplicates targets: {mixed}")
+        infos = {row["target"]: row for row in mixed["targetInfos"]}
+        expect(infos["PRECHECK-LINUX-01"]["known"] is True and
+               infos["PRECHECK-LINUX-01"]["sourceKind"] == "linux" and
+               infos["PRECHECK-OLD-01"]["osSupported"] is False and
+               infos["PRECHECK-OLD-01"]["status"] == "online" and
+               infos["WS-MASK-10"]["status"] == "pending" and
+               infos["WS-MASK-10"]["latestAgent"] is False and
+               infos["10.0.0.99"]["known"] is False and
+               infos["10.0.0.99"]["status"] == "unknown" and
+               all(infos[name]["warning"] for name in ("PRECHECK-LINUX-01", "PRECHECK-OLD-01",
+                                                        "WS-MASK-10", "10.0.0.99")),
+               f"precheck target classification: {infos}")
+        mixed_codes = {issue["code"]: issue["level"] for issue in mixed["issues"]}
+        expect(mixed_codes.get("target-not-windows") == "error" and
+               mixed_codes.get("os-unsupported") == "warn" and
+               mixed_codes.get("target-unknown") == "warn" and
+               mixed_codes.get("target-offline") == "warn",
+               f"precheck summary issues: {mixed_codes}")
+
+        invalid = call("POST", precheck, actor="admin",
+                       data={"operation": "install_windows", "targets": ["bad host!", "WS-MASK-01"]})
+        expect(invalid["ok"] is False and
+               any(issue["code"] == "targets-invalid" and issue["level"] == "error" and
+                   "bad host!" in issue["message"] for issue in invalid["issues"]) and
+               invalid["targetInfos"][0]["known"] is False and invalid["targetInfos"][0]["warning"],
+               f"precheck rejects invalid target names: {invalid}")
+        many = [f"PRECHECK-PC-{index:03d}" for index in range(51)]
+        too_many = call("POST", precheck, actor="admin",
+                        data={"operation": "install_windows", "targets": many})
+        expect(too_many["ok"] is False and len(too_many["acceptedTargets"]) == 51 and
+               any(issue["code"] == "too-many-targets" and issue["level"] == "error"
+                   for issue in too_many["issues"]), f"precheck target limit: {too_many['issues']}")
+        call("POST", precheck, actor="admin", status=400,
+             data={"operation": "install_windows",
+                   "targets": [f"PRECHECK-BIG-{index:03d}" for index in range(201)]})
+        missing = call("POST", precheck, actor="admin",
+                       data={"operation": "install_windows", "releaseId": old_entry["name"],
+                             "targets": ["WS-MASK-01"]})
+        expect(missing["ok"] is False and missing["package"]["available"] is False and
+               any(issue["code"] == "package-missing" and issue["level"] == "error"
+                   for issue in missing["issues"]), f"precheck missing package: {missing}")
+    finally:
+        try:
+            call("DELETE", account, actor="admin", status=204)
+        except Exception:
+            pass
+        try:
+            host_files("rm -f -- /reports/worker.tick /reports/host-capabilities.json")
+        except Exception:
+            pass
+
+    bundle_group = "AD Bundle Group"
+    bundle = call("GET", params("/client-releases/ad-bundle", group=bundle_group, hidden="true"),
+                  actor="admin", binary=True)
+    with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+        expect(set(archive.namelist()) == {latest_entry["msiName"], "client.json", "install-gpo.ps1",
+                                           "install-sccm.cmd", "README-GPO.txt"},
+               f"AD bundle entries: {archive.namelist()}")
+        expect(archive.read(latest_entry["msiName"]) == latest_msi, "AD bundle streams the stored MSI")
+        client = json.loads(archive.read("client.json"))
+        enrollment_key = client.get("enrollmentKey")
+        expect(client["serverUrl"] == "https://dlp.test/" and client["managedUi"] is True and
+               client["hidden"] is True and isinstance(enrollment_key, str) and len(enrollment_key) == 64 and
+               set(enrollment_key) <= set("0123456789abcdef"), f"AD bundle client.json: {client}")
+        gpo = archive.read("install-gpo.ps1")
+        expect(all(byte < 128 for byte in gpo) and b"\r\n" in gpo and
+               b"\n" not in gpo.replace(b"\r\n", b""), "GPO script is ASCII with CRLF line endings")
+        gpo_text = gpo.decode("ascii")
+        expect(f"$version = '{latest_version}'" in gpo_text and latest_entry["msiName"] in gpo_text and
+               'SERVER_URL="https://dlp.test"' in gpo_text and "already current" in gpo_text and
+               "exit 0" in gpo_text and "icacls.exe" in gpo_text and "(0, 1641, 3010)" in gpo_text and
+               "{{" not in gpo_text and "@@" not in gpo_text,
+               "GPO script contains validated constants and idempotent installation logic")
+        sccm = archive.read("install-sccm.cmd")
+        expect(all(byte < 128 for byte in sccm) and b"\r\n" in sccm and
+               b"install-gpo.ps1" in sccm and b"%ERRORLEVEL%" in sccm,
+               "SCCM wrapper invokes the GPO script")
+        readme_raw = archive.read("README-GPO.txt")
+        expect(readme_raw.startswith(b"\xef\xbb\xbf"), "GPO readme has a UTF-8 BOM")
+        readme = readme_raw.decode("utf-8-sig")
+        expect("Domain Computers" in readme and "Сценарии" in readme and bundle_group in readme and
+               "Сертификаты" in readme and "dlpsimple-test-signer.cer" in readme and
+               b"\r\n" in readme_raw and b"\n" not in readme_raw.replace(b"\r\n", b""),
+               "GPO readme explains rights, GPO setup, certificates and group")
+
+    first = call("POST", "/enroll", data={"token": enrollment_key, "hostname": "ad-bundle-pc",
+                                          "os": "Windows 11", "version": latest_version})
+    second = call("POST", "/enroll", data={"token": enrollment_key, "hostname": "ad-bundle-pc-2",
+                                           "os": "Windows 11", "version": latest_version})
+    for hostname, device in (("ad-bundle-pc", first), ("ad-bundle-pc-2", second)):
+        page = call("GET", params("/fleet/devices", q=hostname), actor="admin")
+        row = next(item for item in page["items"] if item["hostname"] == hostname)
+        expect(row["id"] == device["deviceId"] and row["group"] == bundle_group,
+               f"AD bundle reusable activation joins the group for {hostname}: {page}")
+    groups = {row["name"]: row["parent"] for row in call("GET", "/fleet/groups", actor="admin")}
+    expect(bundle_group in groups, "AD bundle registers the group")
+    visible = call("GET", params("/client-releases/ad-bundle", group="AD Bundle Visible"),
+                   actor="admin", binary=True)
+    with zipfile.ZipFile(io.BytesIO(visible)) as archive:
+        expect(json.loads(archive.read("client.json"))["hidden"] is False,
+               "AD bundle hidden defaults to false")
+    call("GET", "/client-releases/ad-bundle", actor="analyst", status=403)
+    call("GET", "/client-releases/ad-bundle", status=401)
+    call("GET", params("/client-releases/ad-bundle", group="x" * 81), actor="admin", status=400)
 
 
 def smoke(config):

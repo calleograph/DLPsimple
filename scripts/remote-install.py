@@ -189,7 +189,7 @@ def verify_package(package_path, catalog_path, package_name):
         raise SystemExit(fail("Контрольная сумма пакета не совпадает с локальным каталогом."))
 
 
-def powershell_script(job_prefix, mode, package_filename):
+def powershell_script(job_prefix, mode, package_filename, server_origin=""):
     template = r"""
 $ErrorActionPreference = 'Stop'
 $mode = '@@MODE@@'
@@ -230,10 +230,26 @@ function Restart-Clients {
 }
 try {
     if ($mode -eq 'install') {
+        if (!(Test-Path -LiteralPath $programData -PathType Container)) {
+            New-Item -ItemType Directory -Path $programData -Force | Out-Null
+        }
+        $clientText = [IO.File]::ReadAllText($clientSource, [Text.Encoding]::UTF8)
+        Set-Content -LiteralPath $clientConfig -Value $clientText -Encoding UTF8 -NoNewline -Force
+        & icacls.exe $programData /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' /grant:r '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Result ('ERROR:icacls ' + $LASTEXITCODE)
+            exit 1
+        }
+        & icacls.exe $clientConfig /inheritance:r /grant:r '*S-1-5-18:F' /grant:r '*S-1-5-32-544:F' /grant:r '*S-1-5-32-545:R' | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            Write-Result ('ERROR:icacls ' + $LASTEXITCODE)
+            exit 1
+        }
         if ($installer.EndsWith('.msi', [StringComparison]::OrdinalIgnoreCase)) {
-            $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $installer, '/qn', '/norestart') -Wait -PassThru
+            $msiArgs = '/i "' + $installer + '" /qn /norestart SERVER_URL="@@ORIGIN@@"'
+            $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru
             $code = $process.ExitCode
-            if ($code -notin @(0, 3010)) {
+            if ($code -notin @(0, 1641, 3010)) {
                 Write-Result ('INSTALLER_EXIT:' + $code)
                 exit 1
             }
@@ -255,17 +271,6 @@ try {
         & cmd.exe /d /c 'schtasks.exe /Query /TN "DLPsimple Auto Update" >nul 2>nul'
         if ($LASTEXITCODE -eq 0) {
             Write-Result 'ERROR:legacy-auto-update-task'
-            exit 1
-        }
-        if (!(Test-Path -LiteralPath $programData -PathType Container)) {
-            New-Item -ItemType Directory -Path $programData -Force | Out-Null
-        }
-        $clientText = [IO.File]::ReadAllText($clientSource, [Text.Encoding]::UTF8)
-        Set-Content -LiteralPath $clientConfig -Value $clientText -Encoding UTF8 -NoNewline -Force
-        & icacls.exe $programData /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' /grant:r '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
-        & icacls.exe $clientConfig /inheritance:r /grant:r '*S-1-5-18:F' /grant:r '*S-1-5-32-544:F' /grant:r '*S-1-5-32-545:R' | Out-Null
-        if ($LASTEXITCODE -ne 0) {
-            Write-Result ('ERROR:icacls ' + $LASTEXITCODE)
             exit 1
         }
         $tokenText = [IO.File]::ReadAllText($tokenSource, [Text.Encoding]::ASCII).Trim()
@@ -321,7 +326,13 @@ try {
     $removed = $false
     $uninstaller = Get-ChildItem -LiteralPath $program -Filter 'unins*.exe' -File -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($uninstaller) {
-        $process = Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+        $uninstallArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+        $tamperFile = Join-Path $programData 'tamper.token'
+        if (Test-Path -LiteralPath $tamperFile -PathType Leaf) {
+            $tamper = [IO.File]::ReadAllText($tamperFile, [Text.Encoding]::ASCII).Trim()
+            if ($tamper -match '^[A-Za-z0-9_.-]{1,128}$') { $uninstallArgs += ('/TOKEN=' + $tamper) }
+        }
+        $process = Start-Process -FilePath $uninstaller.FullName -ArgumentList $uninstallArgs -Wait -PassThru
         if ($process.ExitCode -notin @(0, 3010)) {
             Write-Result ('UNINSTALLER_EXIT:' + $process.ExitCode)
             exit 1
@@ -391,7 +402,8 @@ finally {
     }
 }
 """
-    return template.replace("@@ID@@", job_prefix).replace("@@MODE@@", mode).replace("@@PACKAGE@@", package_filename)
+    return (template.replace("@@ID@@", job_prefix).replace("@@MODE@@", mode)
+            .replace("@@PACKAGE@@", package_filename).replace("@@ORIGIN@@", server_origin))
 
 def task_xml(script_path):
     template = """<?xml version="1.0" encoding="UTF-16"?>
@@ -701,7 +713,8 @@ def main():
                 "hidden": False,
             }, ensure_ascii=False).encode("utf-8"),
         })
-    script = powershell_script(id8, mode, context.get("package_filename", ""))
+    server_origin = payload["origin"].rstrip("/") if mode == "install" else ""
+    script = powershell_script(id8, mode, context.get("package_filename", ""), server_origin)
     completed = 0
     success_message = SUCCESS_UNINSTALL_MESSAGE if mode == "uninstall" else SUCCESS_INSTALL_MESSAGE
     suffixes = dns_suffixes(payload.get("origin"))

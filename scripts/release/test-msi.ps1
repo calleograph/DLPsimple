@@ -28,6 +28,30 @@ function Invoke-Msi([string]$Arguments) {
     return $result.ExitCode
 }
 
+function Invoke-MsiQuery([string]$Path, [string]$Query, [int]$ColumnCount) {
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    $db = $installer.GetType().InvokeMember('OpenDatabase', [System.Reflection.BindingFlags]::InvokeMethod, $null, $installer, @($Path, 0))
+    $view = $db.GetType().InvokeMember('OpenView', [System.Reflection.BindingFlags]::InvokeMethod, $null, $db, @($Query))
+    $rows = @()
+    try {
+        $view.GetType().InvokeMember('Execute', [System.Reflection.BindingFlags]::InvokeMethod, $null, $view, @()) | Out-Null
+        while ($true) {
+            $record = $view.GetType().InvokeMember('Fetch', [System.Reflection.BindingFlags]::InvokeMethod, $null, $view, @())
+            if ($null -eq $record) { break }
+            $values = @()
+            for ($index = 1; $index -le $ColumnCount; $index++) {
+                $value = $record.GetType().InvokeMember('StringData', [System.Reflection.BindingFlags]::GetProperty, $null, $record, @($index))
+                $values += [string]$value
+            }
+            $rows += ,$values
+        }
+    }
+    finally {
+        $view.GetType().InvokeMember('Close', [System.Reflection.BindingFlags]::InvokeMethod, $null, $view, @()) | Out-Null
+    }
+    return ,$rows
+}
+
 function New-LegacyTask {
     $action = New-ScheduledTaskAction -Execute 'cmd.exe' -Argument '/c exit 0'
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
@@ -37,6 +61,16 @@ function New-LegacyTask {
 Assert-Signer $msiPath
 if ((Test-Path -LiteralPath $program) -or (Test-Path -LiteralPath $configDir)) {
     throw 'Тесту MSI требуется чистый Windows runner.'
+}
+$launchRows = Invoke-MsiQuery $msiPath 'SELECT Condition, Description FROM LaunchCondition' 2
+$osConditionFound = $false
+foreach ($entry in $launchRows) {
+    if ($entry.Count -ge 2 -and $entry[0] -match 'WINDOWS_BUILD' -and $entry[0] -match '17763' -and $entry[1].Length -gt 10) {
+        $osConditionFound = $true
+    }
+}
+if (!$osConditionFound) {
+    throw 'MSI не содержит условие запуска для 64-разрядной Windows 10 1809 и новее.'
 }
 
 $existing = '{"serverUrl":"https://existing.example.invalid/","managedUi":false,"hidden":false}'
@@ -71,6 +105,12 @@ try {
     }
     if (!(Test-Path -LiteralPath (Join-Path $program 'DeviceControlService.ps1') -PathType Leaf)) {
         throw 'MSI не установил скрипт службы управления USB.'
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $program 'ConfigureAgentProtection.ps1') -PathType Leaf)) {
+        throw 'MSI не установил скрипт настройки защиты агента.'
+    }
+    if (!(Test-Path -LiteralPath (Join-Path $program 'VerifyUninstallToken.ps1') -PathType Leaf)) {
+        throw 'MSI не установил скрипт проверки токена удаления.'
     }
     $deviceService = Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue
     if (!$deviceService -or $deviceService.Status -ne 'Running') {
@@ -130,7 +170,117 @@ try {
     Remove-Item -LiteralPath $config -Force -ErrorAction SilentlyContinue
     $code = Invoke-Msi "/i `"$msiPath`" /qn /norestart SERVER_URL=http://insecure.example.invalid"
     if ($code -eq 0) { throw 'MSI принял HTTP-адрес вместо HTTPS.' }
-    Write-Output 'MSI: тихая установка, сохранение client.json, SERVER_URL, задача автообновления и удаление проверены.'
+
+    $productRows = Invoke-MsiQuery $msiPath "SELECT Value FROM Property WHERE Property='ProductCode'" 1
+    if ($productRows.Count -lt 1 -or [string]::IsNullOrWhiteSpace($productRows[0][0])) {
+        throw 'ProductCode не найден в MSI.'
+    }
+    $msiProductCode = [string]$productRows[0][0]
+    $kitDir = Join-Path $env:TEMP ('dlp-msi-kit-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $kitDir -Force | Out-Null
+    $kitConfigPath = Join-Path $kitDir 'client.json'
+    $kitExpectedOrigin = 'https://gpo-bundle.example.test:8443/'
+    $keyBytes = New-Object byte[] 32
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($keyBytes)
+    $kitKey = ($keyBytes | ForEach-Object { $_.ToString('x2') }) -join ''
+    $kitJson = '{"serverUrl":"https://gpo-bundle.example.test:8443","managedUi":true,"hidden":true,"unexpectedField":"x","enrollmentKey":"' + $kitKey + '"}'
+    [IO.File]::WriteAllText($kitConfigPath, $kitJson, [Text.UTF8Encoding]::new($false))
+    try {
+        Remove-Item -LiteralPath $config -Force -ErrorAction SilentlyContinue
+        $code = Invoke-Msi "/i `"$msiPath`" /qn /norestart CLIENT_JSON=`"$kitConfigPath`" STEALTH=1 TAMPER=1"
+        if ($code -ne 0) { throw "Установка MSI с CLIENT_JSON, STEALTH и TAMPER завершилась кодом $code." }
+        $installed = $true
+        Assert-Signer $executable
+        if (!(Test-Path -LiteralPath $config -PathType Leaf)) { throw 'MSI не создал client.json из CLIENT_JSON.' }
+        $generated = Get-Content -LiteralPath $config -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($generated.serverUrl -ne $kitExpectedOrigin -or $generated.managedUi -ne $true -or $generated.hidden -ne $true) {
+            throw 'MSI создал некорректный client.json из CLIENT_JSON.'
+        }
+        if ($null -ne $generated.PSObject.Properties['unexpectedField']) {
+            throw 'MSI сохранил лишнее поле из CLIENT_JSON.'
+        }
+        if ($generated.enrollmentKey -ne $kitKey) {
+            throw 'MSI не сохранил enrollmentKey из CLIENT_JSON.'
+        }
+        if (!(Get-Acl -LiteralPath $config).AreAccessRulesProtected) {
+            throw 'MSI не защитил ACL client.json после CLIENT_JSON.'
+        }
+        $tokenPath = Join-Path $configDir 'tamper.token'
+        if (!(Test-Path -LiteralPath (Join-Path $configDir 'tamper.flag') -PathType Leaf)) {
+            throw 'TAMPER=1 не создал tamper.flag.'
+        }
+        if (!(Test-Path -LiteralPath $tokenPath -PathType Leaf)) {
+            throw 'TAMPER=1 не создал tamper.token.'
+        }
+        if ((Get-Content -LiteralPath $tokenPath -Raw -Encoding ASCII).Trim() -notmatch '^[0-9a-f]{48}$') {
+            throw 'TAMPER=1 создал некорректный tamper.token.'
+        }
+        $tokenAcl = Get-Acl -LiteralPath $tokenPath
+        if (!$tokenAcl.AreAccessRulesProtected) {
+            throw 'tamper.token наследует разрешения каталога.'
+        }
+        $tokenSids = @()
+        foreach ($rule in $tokenAcl.Access) {
+            $identity = $rule.IdentityReference
+            if ($identity -is [Security.Principal.SecurityIdentifier]) {
+                $tokenSids += $identity.Value
+            }
+            else {
+                try { $tokenSids += $identity.Translate([Security.Principal.SecurityIdentifier]).Value }
+                catch { $tokenSids += [string]$identity.Value }
+            }
+        }
+        foreach ($sid in $tokenSids) {
+            if ($sid -notin @('S-1-5-18', 'S-1-5-32-544')) {
+                throw "tamper.token имеет лишнее право доступа: $sid"
+            }
+        }
+        if ($tokenSids.Count -lt 2) {
+            throw 'tamper.token не имеет прав SYSTEM и Administrators.'
+        }
+        $service = Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue
+        if (!$service -or $service.Status -ne 'Running' -or $service.DisplayName -ne 'Windows Device Management') {
+            throw 'STEALTH=1 не создал скрытую службу управления USB.'
+        }
+        if (!(Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue)) {
+            throw 'MSI с параметрами защиты не зарегистрировал задачу автообновления.'
+        }
+        if (!(Test-Path -LiteralPath (Join-Path $program 'ConfigureAgentProtection.ps1') -PathType Leaf) -or
+            !(Test-Path -LiteralPath (Join-Path $program 'VerifyUninstallToken.ps1') -PathType Leaf)) {
+            throw 'MSI не установил скрипты защиты и токена удаления.'
+        }
+        $configHash = (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash
+        $code = Invoke-Msi "/x $msiProductCode /qn /norestart"
+        if ($code -ne 0) { throw "Удаление MSI по ProductCode завершилось кодом $code." }
+        $installed = $false
+        if (Get-Service -Name 'DLPsimpleDeviceControl' -ErrorAction SilentlyContinue) {
+            throw 'После удаления защищённого MSI осталась служба управления USB.'
+        }
+        if (Get-Process -Name 'DLPsimple.Client' -ErrorAction SilentlyContinue) {
+            throw 'После удаления защищённого MSI остался агент.'
+        }
+        if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
+            throw 'После удаления защищённого MSI осталась задача автообновления.'
+        }
+        if (Test-Path -LiteralPath $executable) {
+            throw 'После удаления защищённого MSI остался исполняемый файл.'
+        }
+        if ((Test-Path -LiteralPath $tokenPath) -or (Test-Path -LiteralPath (Join-Path $configDir 'tamper.flag'))) {
+            throw 'После удаления защищённого MSI остались файлы tamper.'
+        }
+        if ((Test-Path -LiteralPath $config -PathType Leaf) -and
+            (Get-FileHash -LiteralPath $config -Algorithm SHA256).Hash -ne $configHash) {
+            throw 'Удаление защищённого MSI изменило конфигурацию.'
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $kitDir -Recurse -Force -ErrorAction SilentlyContinue
+        if ($installed) {
+            try { Invoke-Msi "/x $msiProductCode /qn /norestart" | Out-Null } catch { }
+            $installed = $false
+        }
+    }
+    Write-Output 'MSI: тихая установка, сохранение client.json, SERVER_URL, задача автообновления, CLIENT_JSON, STEALTH, TAMPER и удаление проверены.'
 }
 finally {
     foreach ($name in @($taskName, 'DLPsimple Auto Update')) {
