@@ -57,6 +57,8 @@ internal static partial class Devices
         FleetGroups.Map(api);
         api.MapGet("/devices", List).RequireAuthorization("manage");
         api.MapPost("/enrollment-tokens", IssueToken).RequireAuthorization("manage");
+        api.MapGet("/enrollment-tokens", ListEnrollmentTokens).RequireAuthorization("manage");
+        api.MapDelete("/enrollment-tokens/{digest}", RevokeEnrollmentToken).RequireAuthorization("manage");
         api.MapPost("/client-releases/kit", ClientKit).RequireAuthorization("manage");
         api.MapGet("/sources", ListSources).RequireAuthorization("manage");
         api.MapPost("/sources", RegisterSource).RequireAuthorization("manage");
@@ -315,6 +317,29 @@ internal static partial class Devices
         return Results.Ok(new { token, expiresAt });
     }
 
+    private static async Task<IResult> ListEnrollmentTokens(Store store)
+    {
+        await using var db = await store.Open();
+        return Results.Ok(await Store.Json(db, """
+            SELECT coalesce(jsonb_agg(jsonb_build_object('digest',encode(d.digest,'hex'),'expiresAt',d.expires_at,
+                'group',d.group_name,'reusable',d.reusable,'issuedBy',d.issued_by) ORDER BY d.expires_at DESC),'[]')::text
+            FROM (SELECT digest,expires_at,group_name,reusable,issued_by FROM enrollment_tokens
+                  WHERE expires_at>now() ORDER BY expires_at DESC LIMIT 1000) d
+            """));
+    }
+
+    private static async Task<IResult> RevokeEnrollmentToken(string digest, HttpContext http, Store store)
+    {
+        if (digest is not { Length: 64 } || !digest.All(Uri.IsHexDigit))
+            throw new RequestError("Укажите SHA-256 дайджест ключа регистрации (64 hex-символа).");
+        var normalized = digest.ToLowerInvariant();
+        await using var db = await store.Open();
+        if (await Store.Execute(db, "DELETE FROM enrollment_tokens WHERE digest=decode($1,'hex')", normalized) != 1)
+            throw new RequestError("Ключ регистрации не найден или уже удалён.", 404);
+        await Store.Audit(db, Accounts.Actor(http), "revoke_enrollment_token", normalized[..12]);
+        return Results.NoContent();
+    }
+
     private static async Task<IResult> ClientKit(KitInput input, HttpContext http, Store store)
     {
         if (input.Minutes is { } supplied && (supplied is < 1 or > 120))
@@ -333,25 +358,32 @@ internal static partial class Devices
                 item.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new RequestError("Проверка контрольной суммы поставки не прошла.", 409);
         source.Position = 0;
-        await using var db = await store.Open();
-        var origin = await Store.Scalar<string>(db, "SELECT public_origin FROM settings WHERE singleton");
-        if (string.IsNullOrWhiteSpace(origin)) origin = Store.Setting("DLP_PUBLIC_ORIGIN");
-        origin = Store.Origin(origin.Length > 0 ? origin : "https://" + http.Request.Host);
         // The package is shared by all workstations: no per-computer codes are issued.
         var token = Secrets.NewToken();
         var expiresAt = DateTime.UtcNow.AddYears(10);
         var hash = Secrets.Digest(token);
-        await using var tx = await db.BeginTransactionAsync();
-        await Store.Execute(db, """
-            INSERT INTO enrollment_tokens(digest,expires_at,issued_by,group_name,reusable) VALUES($1,$2,$3,$4,true)
-            """, hash, expiresAt, Accounts.UserId(http), group);
-        await Store.Audit(db, Accounts.Actor(http), "create_agent_package", $"{item.Version}:{Convert.ToHexStringLower(hash)[..12]}");
-        await tx.CommitAsync();
+        string origin;
+        await using (var db = await store.Open())
+        {
+            origin = await Store.Scalar<string>(db, "SELECT public_origin FROM settings WHERE singleton") ?? "";
+            if (string.IsNullOrWhiteSpace(origin)) origin = Store.Setting("DLP_PUBLIC_ORIGIN");
+            origin = Store.Origin(origin.Length > 0 ? origin : "https://" + http.Request.Host);
+            await using var tx = await db.BeginTransactionAsync();
+            await Store.Execute(db, """
+                INSERT INTO enrollment_tokens(digest,expires_at,issued_by,group_name,reusable) VALUES($1,$2,$3,$4,true)
+                """, hash, expiresAt, Accounts.UserId(http), group);
+            await Store.Audit(db, Accounts.Actor(http), "create_agent_package", $"{item.Version}:{Convert.ToHexStringLower(hash)[..12]}");
+            await tx.CommitAsync();
+        }
 
         var temp = Path.Combine(Path.GetTempPath(), $"dlpsimple-package-{Guid.NewGuid():N}.zip");
         try
         {
             using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                // Set 0600 while the file is still empty, before writing the enrollment key.
+                if (OperatingSystem.IsLinux())
+                    File.SetUnixFileMode(temp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             using (var archive = new ZipArchive(file, ZipArchiveMode.Create))
             {
                 var executable = archive.CreateEntry(item.Name, CompressionLevel.NoCompression);
@@ -369,10 +401,16 @@ internal static partial class Devices
                     1. Не распаковывайте архив при использовании утилиты удалённой установки — выберите его как пакет.
                     2. Для локальной установки распакуйте архив на рабочей станции и запустите установщик рядом с client.json.
                     3. Агент сам подключится к серверу при первом запуске в профиле пользователя. Имя компьютера берётся из Windows.
+
+                    enrollmentKey в client.json — общий многоразовый ключ на 10 лет; на станции он доступен для чтения локальным пользователям.
+                    При утечке сформируйте новый пакет и отзовите прежний ключ: GET /api/v1/enrollment-tokens (список digest) и DELETE /api/v1/enrollment-tokens/<digest>.
+                    Уже зарегистрированные агенты при отзыве ключа регистрации продолжают работать.
                     """, http.RequestAborted);
             }
+            }
             var stream = new FileStream(temp, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024, FileOptions.DeleteOnClose);
-            await Store.Audit(db, Accounts.Actor(http), "download_client_kit", $"{item.Name}:{item.Version}");
+            await using (var auditDb = await store.Open())
+                await Store.Audit(auditDb, Accounts.Actor(http), "download_client_kit", $"{item.Name}:{item.Version}");
             return Results.File(stream, "application/zip", $"DLPsimple-Agent-Package-v{item.Version}-win-x64.zip");
         }
         catch
@@ -537,22 +575,31 @@ internal static partial class Devices
         if (reportedAccounts.Count > 0)
         {
             var existing = await LoadAccountNames(db, id);
-            foreach (var item in reportedAccounts)
-            {
-                if (existing.TryGetValue(item.Key, out var known) && string.Equals(known, item.Value, StringComparison.Ordinal))
-                    continue;
+            var changed = reportedAccounts.Where(item =>
+                !(existing.TryGetValue(item.Key, out var known) && string.Equals(known, item.Value, StringComparison.Ordinal)))
+                .ToArray();
+            foreach (var item in changed)
                 await Store.Execute(db, """
                     INSERT INTO device_accounts(device_id,sid,display_name) VALUES($1,$2,$3)
                     ON CONFLICT(device_id,sid) DO UPDATE SET display_name=excluded.display_name,updated_at=now()
                     """, id, item.Key, item.Value);
+            if (changed.Length > 0)
+            {
+                // Batch historical backfill in two statements instead of 2 UPDATE scans per account.
+                var sids = changed.Select(item => item.Key).ToArray();
+                var names = changed.Select(item => item.Value).ToArray();
                 await Store.Execute(db, """
-                    UPDATE events SET account_name=$3 WHERE device_id=$1 AND lower(account)=$2
-                      AND account_name IS DISTINCT FROM $3
-                    """, id, item.Key, item.Value);
+                    UPDATE events SET account_name=u.name
+                    FROM unnest($2::text[], $3::text[]) AS u(sid,name)
+                    WHERE events.device_id=$1 AND lower(events.account)=u.sid
+                      AND events.account_name IS DISTINCT FROM u.name
+                    """, id, (object)sids, (object)names);
                 await Store.Execute(db, """
-                    UPDATE screenshots SET account_name=$3 WHERE device_id=$1 AND lower(account)=$2
-                      AND account_name IS DISTINCT FROM $3
-                    """, id, item.Key, item.Value);
+                    UPDATE screenshots SET account_name=u.name
+                    FROM unnest($2::text[], $3::text[]) AS u(sid,name)
+                    WHERE screenshots.device_id=$1 AND lower(screenshots.account)=u.sid
+                      AND screenshots.account_name IS DISTINCT FROM u.name
+                    """, id, (object)sids, (object)names);
             }
         }
         var identity = await Store.Json(db, """

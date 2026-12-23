@@ -202,6 +202,17 @@ function Test-PackageLocation([Uri]$Origin, [string]$RawUrl, [string]$TargetVers
     return $true
 }
 
+function Write-AtomicTextFile([string]$Path, [string]$Content) {
+    $tmp = $Path + '.' + $PID + '.tmp'
+    try {
+        [IO.File]::WriteAllText($tmp, $Content, [Text.UTF8Encoding]::new($false))
+        Move-Item -LiteralPath $tmp -Destination $Path -Force -ErrorAction Stop
+    }
+    finally {
+        Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    }
+}
+
 function Write-UpdateStatus($State, $Target, [string]$Code) {
     try {
         $allowed = @('current', 'downloaded', 'applying', 'rolled-back', 'failed')
@@ -218,7 +229,7 @@ function Write-UpdateStatus($State, $Target, [string]$Code) {
             at = [DateTimeOffset]::UtcNow.ToString('o')
         }
         $json = $payload | ConvertTo-Json -Compress
-        [IO.File]::WriteAllText((Get-StatusPath), $json, [Text.UTF8Encoding]::new($false))
+        Write-AtomicTextFile (Get-StatusPath) $json
     }
     catch { }
 }
@@ -264,7 +275,7 @@ function Write-FailureRecord([string]$VersionText, [string]$PackageShaLower, [st
         if (!(Test-Path -LiteralPath $directory -PathType Container)) {
             New-Item -ItemType Directory -Path $directory -Force | Out-Null
         }
-        [IO.File]::WriteAllText((Get-FailuresPath), $json, [Text.UTF8Encoding]::new($false))
+        Write-AtomicTextFile (Get-FailuresPath) $json
     }
     catch { }
 }
@@ -328,7 +339,7 @@ function Register-UpdateTask {
         -RepetitionDuration (New-TimeSpan -Days 3650)
     $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
     $settings = New-ScheduledTaskSettingsSet -Hidden -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-        -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 30)
+        -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 60)
     Remove-UpdateTask $legacyTaskName
     $registration = @{
         TaskName = $taskName; Action = $actions; Trigger = $trigger; Principal = $principal
@@ -339,6 +350,18 @@ function Register-UpdateTask {
         Remove-UpdateTask $taskName
         Register-ScheduledTask @registration -ErrorAction Stop | Out-Null
     }
+}
+
+function Ensure-UpdateTaskLimit {
+    try {
+        $task = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        if ($null -eq $task) { return }
+        $limit = [string]$task.Settings.ExecutionTimeLimit
+        if ($limit -in @('PT1H', 'PT60M', '60:00:00')) { return }
+        Register-UpdateTask
+        Write-AutoUpdateLog 'task-limit-updated: 60m'
+    }
+    catch { }
 }
 
 function Remove-UpdateTask([string]$Name) {
@@ -449,8 +472,19 @@ function Test-AgentProcessesRunning {
     catch { return $false }
 }
 
-function Save-InstallBackup([string]$SourceDir) {
+function Save-InstallBackup([string]$SourceDir, [string]$ExpectedVersion = '') {
     $backupDir = Get-BackupDir
+    $markerPath = $backupDir + '.version.txt'
+    if ($ExpectedVersion.Length -gt 0 -and (Test-Path -LiteralPath $markerPath -PathType Leaf) -and
+        (Test-Path -LiteralPath (Join-Path $backupDir 'DLPsimple.Client.exe') -PathType Leaf)) {
+        $savedVersion = [IO.File]::ReadAllText($markerPath).Trim()
+        $backedExeExisting = Get-Item -LiteralPath (Join-Path $backupDir 'DLPsimple.Client.exe') -ErrorAction SilentlyContinue
+        if ($savedVersion -eq $ExpectedVersion -and $null -ne $backedExeExisting -and $backedExeExisting.Length -gt 0) {
+            Write-AutoUpdateLog ("backup-reused " + $ExpectedVersion)
+            return $backupDir
+        }
+    }
+    Remove-Item -LiteralPath $markerPath -Force -ErrorAction SilentlyContinue
     if (Test-Path -LiteralPath $backupDir) {
         Remove-Item -LiteralPath $backupDir -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -461,6 +495,7 @@ function Save-InstallBackup([string]$SourceDir) {
     if (!(Test-Path -LiteralPath $backedExe -PathType Leaf) -or (Get-Item -LiteralPath $backedExe).Length -le 0) {
         throw 'backup-failed'
     }
+    Write-AtomicTextFile $markerPath $ExpectedVersion
     return $backupDir
 }
 
@@ -469,7 +504,9 @@ function Restore-InstallBackup([string]$DestinationDir) {
     if (!(Test-Path -LiteralPath $backupDir -PathType Container)) { throw 'backup-missing' }
     $entries = @(Get-ChildItem -LiteralPath $backupDir -Force -ErrorAction Stop)
     if ($entries.Count -eq 0) { throw 'backup-empty' }
-    if (!(Test-Path -LiteralPath $DestinationDir -PathType Container)) { throw 'install-dir-missing' }
+    if (!(Test-Path -LiteralPath $DestinationDir -PathType Container)) {
+        New-Item -ItemType Directory -Path $DestinationDir -Force -ErrorAction Stop | Out-Null
+    }
     Copy-Item -Path (Join-Path $backupDir '*') -Destination $DestinationDir -Recurse -Force -ErrorAction Stop
     return $backupDir
 }
@@ -546,9 +583,9 @@ function Invoke-ApplyRollback([string]$Target, [string]$OldVersion, [string]$Pac
 }
 
 function Invoke-Download {
-    if (!(Test-Path -LiteralPath $client -PathType Leaf)) { return }
+    if (!(Test-Path -LiteralPath $client -PathType Leaf)) { Clear-PendingUpdate; return }
     $registration = Read-MachineRegistration
-    if ($null -eq $registration) { return }
+    if ($null -eq $registration) { Clear-PendingUpdate; return }
 
     $current = Get-ClientVersion
     $currentSignature = Get-AuthenticodeSignature -LiteralPath $client
@@ -569,6 +606,7 @@ function Invoke-Download {
     $response = $script:http.GetAsync([Uri]::new($registration.Origin, '/api/v1/device/update'), $script:deadline.Token).GetAwaiter().GetResult()
     try {
         if ($response.StatusCode -eq [Net.HttpStatusCode]::NoContent) {
+            Clear-PendingUpdate
             Write-UpdateStatus 'current' $null 'no-update'
             return
         }
@@ -614,6 +652,7 @@ function Invoke-Download {
         return
     }
     if (Test-UpdateCooldown $target.ToString(3) $packageSha) {
+        Clear-PendingUpdate
         Write-AutoUpdateLog ("cooldown-skipped " + $target)
         return
     }
@@ -697,7 +736,21 @@ function Invoke-Download {
     Write-AutoUpdateLog "downloaded $target"
 }
 
+function Invoke-InstallerWithTimeout([string]$FilePath, [string]$Arguments, [int]$TimeoutSeconds) {
+    $proc = Start-Process -FilePath $FilePath -ArgumentList $Arguments -PassThru
+    if (!$proc.WaitForExit($TimeoutSeconds * 1000)) {
+        Write-AutoUpdateLog ("install-timeout: stopping pid " + $proc.Id)
+        try { & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null } catch { }
+        try { $proc.WaitForExit(10000) | Out-Null } catch { }
+        Start-Sleep -Seconds 3
+        throw ('install-timeout after ' + $TimeoutSeconds + 's')
+    }
+    $proc.Refresh()
+    return [int]$proc.ExitCode
+}
+
 function Invoke-Apply {
+    Ensure-UpdateTaskLimit
     $manifestPath = Get-PendingManifestPath
     if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) { return }
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -719,10 +772,22 @@ function Invoke-Apply {
         [long]$manifestSize -lt 1 -or [long]$manifestSize -gt 256MB) {
         throw 'invalid-pending-manifest'
     }
+    $packageShaLower = $manifestSha.ToLowerInvariant()
+    if (Test-UpdateCooldown $target.ToString(3) $packageShaLower) {
+        Clear-PendingUpdate
+        Write-AutoUpdateLog ("apply-cooldown-skipped " + $target)
+        return
+    }
     $current = Get-ClientVersion
     if ($null -eq $current) { return }
     if ($target -le $current) {
         Clear-PendingUpdate
+        try {
+            $existingService = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+            if ($null -ne $existingService -and $existingService.Status -ne 'Running') {
+                Start-Service -Name $serviceName -ErrorAction SilentlyContinue
+            }
+        } catch { }
         Write-UpdateStatus 'current' $current.ToString(3) 'ok'
         return
     }
@@ -749,7 +814,6 @@ function Invoke-Apply {
     }
     $expectedThumb = $currentSignature.SignerCertificate.Thumbprint
     $oldVersion = $current.ToString(3)
-    $packageShaLower = $manifestSha.ToLowerInvariant()
     $script:applyTarget = $target.ToString(3)
     $script:applyOldVersion = $oldVersion
     $script:applyPackageShaLower = $packageShaLower
@@ -782,22 +846,20 @@ function Invoke-Apply {
         Start-Sleep -Seconds 1
     }
 
-    Save-InstallBackup $installDir | Out-Null
+    Save-InstallBackup $installDir $oldVersion | Out-Null
     Write-AutoUpdateLog "installing $target from $current"
 
     $exitCode = -1
     if ($kind -eq 'msi') {
         $msiArgs = Get-MsiInstallerArguments -PackagePath $packagePath -DataDir (Get-DataDir)
         $script:installerStarted = $true
-        $result = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru
-        $exitCode = [int]$result.ExitCode
+        $exitCode = Invoke-InstallerWithTimeout -FilePath 'msiexec.exe' -Arguments $msiArgs -TimeoutSeconds 1200
         $exitOk = $exitCode -in @(0, 1641, 3010)
     }
     else {
         $exeArgs = Get-ExeInstallerArguments
         $script:installerStarted = $true
-        $result = Start-Process -FilePath $packagePath -ArgumentList $exeArgs -Wait -PassThru
-        $exitCode = [int]$result.ExitCode
+        $exitCode = Invoke-InstallerWithTimeout -FilePath $packagePath -Arguments $exeArgs -TimeoutSeconds 1200
         $exitOk = $exitCode -in @(0, 3010)
     }
 
@@ -817,7 +879,7 @@ function Invoke-Apply {
     if ($null -eq $failCode) {
         Clear-PendingUpdate
         Remove-Item -LiteralPath (Get-FailuresPath) -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath (Get-BackupDir) -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath (Get-BackupDir), ((Get-BackupDir) + '.version.txt') -Recurse -Force -ErrorAction SilentlyContinue
         try { Register-UpdateTask } catch { Write-AutoUpdateLog 'task-repair-failed' }
         Write-UpdateStatus 'current' $target.ToString(3) 'ok'
         Write-AutoUpdateLog "updated $oldVersion -> $target"
@@ -933,6 +995,24 @@ function Invoke-SelfTest {
         $checks++
         Assert-SelfTest (!(Test-MsiOleHeader (Join-Path $root 'missing.msi'))) 'missing file rejected as msi'
         $checks++
+
+        [IO.File]::WriteAllText((Join-Path $source 'DLPsimple.Client.exe'), 'GOOD-OLD', [Text.UTF8Encoding]::new($false))
+        Save-InstallBackup $source '0.40.0' | Out-Null
+        [IO.File]::WriteAllText((Join-Path $source 'DLPsimple.Client.exe'), 'HALF-MIXED', [Text.UTF8Encoding]::new($false))
+        Save-InstallBackup $source '0.40.0' | Out-Null
+        $dest2 = Join-Path $root 'restored-new-dir'
+        Restore-InstallBackup $dest2 | Out-Null
+        Assert-SelfTest ([IO.File]::ReadAllText((Join-Path $dest2 'DLPsimple.Client.exe')) -eq 'GOOD-OLD') 'existing good backup preserved on retry'
+        $checks++
+        Assert-SelfTest (!(Test-Path -LiteralPath (Join-Path $dest2 'backup-version.txt'))) 'backup marker not copied into install dir'
+        $checks++
+        [IO.File]::WriteAllText((Join-Path $source 'DLPsimple.Client.exe'), 'NEWER-OLD-VERSION', [Text.UTF8Encoding]::new($false))
+        Save-InstallBackup $source '0.40.1' | Out-Null
+        Restore-InstallBackup $dest2 | Out-Null
+        Assert-SelfTest ([IO.File]::ReadAllText((Join-Path $dest2 'DLPsimple.Client.exe')) -eq 'NEWER-OLD-VERSION') 'backup replaced for different version'
+        $checks++
+        Assert-SelfTest (@(Get-ChildItem -LiteralPath $root -Filter '*.tmp' -Force -ErrorAction SilentlyContinue).Count -eq 0) 'no leftover atomic write temp files'
+        $checks++
     }
     finally {
         $script:dataDirOverride = $null
@@ -995,6 +1075,8 @@ catch {
             if ($restored) { $failed = $false }
         }
         elseif (!$script:rollbackDone) {
+            Clear-PendingUpdate
+            Write-AutoUpdateLog 'pre-install-validation-failed: pending update cleared'
             $code = Get-AsciiCode ([string]$failure.Message)
             Write-UpdateStatus 'failed' $script:applyTarget $code
         }

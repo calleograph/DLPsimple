@@ -31,8 +31,9 @@ if ! compose run --rm --no-deps -T operations "cat /requests/$id.payload" >"$pay
     payload_ok=0
 fi
 # The payload holds the installation password and is deleted before anything else.
-if ! compose exec -T web rm -f -- "/var/lib/dlpsimple/operations/requests/$id.payload" >/dev/null; then
-    fail "Не удалось удалить файл параметров установки."
+if ! compose exec -T web rm -f -- "/var/lib/dlpsimple/operations/requests/$id.payload" >/dev/null 2>&1; then
+    compose run --rm --no-deps -T --entrypoint rm web -f "/var/lib/dlpsimple/operations/requests/$id.payload" >/dev/null 2>&1 ||
+        fail "Не удалось удалить файл параметров установки."
 fi
 if [[ "$payload_ok" != 1 || ! -s "$payload" ]]; then
     fail "Файл параметров установки отсутствует."

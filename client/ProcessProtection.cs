@@ -1,12 +1,14 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Security.AccessControl;
 
 namespace DLPsimple.Client;
 
 internal static class ProcessProtection
 {
-    private const int SeKernelObject = 5;
+    // accctrl.h SE_OBJECT_TYPE: SeLmShare=5, SeKernelObject=6. Passing 5 made GetSecurityInfo treat a process handle as an LM-share handle and crash (AV).
+    private const int SeKernelObject = 6;
     private const uint OwnerSecurityInformation = 0x00000001;
     private const uint GroupSecurityInformation = 0x00000002;
     private const uint DaclSecurityInformation = 0x00000004;
@@ -60,6 +62,7 @@ internal static class ProcessProtection
         }
     }
 
+    [SupportedOSPlatform("windows")]
     private static bool TryCaptureOriginal(out byte[] descriptor)
     {
         descriptor = [];
@@ -85,6 +88,7 @@ internal static class ProcessProtection
         }
     }
 
+    [SupportedOSPlatform("windows")]
     private static bool TryBuildHardened(out byte[] descriptor)
     {
         descriptor = [];
@@ -96,6 +100,7 @@ internal static class ProcessProtection
         return true;
     }
 
+    [SupportedOSPlatform("windows")]
     private static bool ApplyDescriptorDacl(byte[] descriptor)
     {
         if (descriptor.Length == 0)

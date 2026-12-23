@@ -24,24 +24,24 @@ temporary=$(mktemp -d)
 trap 'rm -rf -- "$temporary"' EXIT
 
 base="https://github.com/calleograph/DLPsimple/releases/download/$tag"
-for item in DLPsimple-Setup-win-x64.exe SHA256SUMS SHA256SUMS.sig server-release.json server-release.json.sig; do
+for item in SHA256SUMS SHA256SUMS.sig server-release.json server-release.json.sig; do
     curl --fail --silent --show-error --location --max-redirs 3 \
-        --proto '=https' --proto-redir '=https' --max-time 300 \
+        --proto '=https' --proto-redir '=https' --max-filesize 65536 --max-time 300 \
         --output "$temporary/$item" "$base/$item"
 done
-if ! curl --fail --silent --show-error --location --max-redirs 3 \
-    --proto '=https' --proto-redir '=https' --max-time 300 \
-    --output "$temporary/DLPsimple-Agent-win-x64.msi" "$base/DLPsimple-Agent-win-x64.msi"; then
-    rm -f -- "$temporary/DLPsimple-Agent-win-x64.msi"
-fi
-if ! curl --fail --silent --show-error --location --max-redirs 3 \
-    --proto '=https' --proto-redir '=https' --max-time 300 \
-    --output "$temporary/DLPsimple-InstallerTool-win-x64.exe" "$base/DLPsimple-InstallerTool-win-x64.exe"; then
-    rm -f -- "$temporary/DLPsimple-InstallerTool-win-x64.exe"
-fi
+curl --fail --silent --show-error --location --max-redirs 3 \
+    --proto '=https' --proto-redir '=https' --max-filesize 268435456 --max-time 900 \
+    --output "$temporary/DLPsimple-Setup-win-x64.exe" "$base/DLPsimple-Setup-win-x64.exe"
+for item in DLPsimple-Agent-win-x64.msi DLPsimple-InstallerTool-win-x64.exe; do
+    if ! curl --fail --silent --show-error --location --max-redirs 3 \
+        --proto '=https' --proto-redir '=https' --max-filesize 268435456 --max-time 900 \
+        --output "$temporary/$item" "$base/$item"; then
+        rm -f -- "$temporary/$item"
+    fi
+done
 for item in DLPsimple-Agent-linux-x64.tar.gz DLPsimple-Agent-linux-x64.tar.gz.sig; do
     if ! curl --fail --silent --show-error --location --max-redirs 3 \
-        --proto '=https' --proto-redir '=https' --max-time 300 \
+        --proto '=https' --proto-redir '=https' --max-filesize 67108864 --max-time 300 \
         --output "$temporary/$item" "$base/$item"; then
         rm -f -- "$temporary/$item"
     fi

@@ -24,7 +24,7 @@ DLPsimple — self-hosted система DLP, мониторинга рабоч�
 
 ## Презентация и схемы потоков данных
 
-- Презентация продукта: [слайды в Markdown](https://github.com/calleograph/DLPsimple/blob/main/docs/PRESENTATION.md) · [HTML-версия (16:9, открывается в браузере)](https://github.com/calleograph/DLPsimple/blob/main/docs/presentation/DLPsimple-0.40.0.html) · [PDF для скачивания](https://github.com/calleograph/DLPsimple/blob/main/docs/presentation/DLPsimple-0.40.0.pdf).
+- Презентация продукта: [слайды в Markdown](https://github.com/calleograph/DLPsimple/blob/main/docs/PRESENTATION.md) · [HTML-версия (16:9, открывается в браузере)](https://github.com/calleograph/DLPsimple/blob/main/docs/presentation/DLPsimple-0.40.1.html) · [PDF для скачивания](https://github.com/calleograph/DLPsimple/blob/main/docs/presentation/DLPsimple-0.40.1.pdf).
 - Схемы в векторе и растре (SVG и PNG): архитектура и потоки ниже, [установка и автообновление](https://github.com/calleograph/DLPsimple/blob/main/docs/images/install-update-flow.png), [предотвращение передачи и роли](https://github.com/calleograph/DLPsimple/blob/main/docs/images/prevention-access-model.png) (исходники SVG рядом в `docs/images/`).
 
 ## Основные возможности

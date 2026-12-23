@@ -126,10 +126,12 @@ export async function openAssetPicker(options = {}) {
   }
   const confirmBtn = button(confirmLabel, { tone: 'primary', onclick: () => void confirm() });
 
+  const closeBtn = button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() });
+  const cancelBtn = button('Отмена', { tone: 'quiet', onclick: () => dialog.close() });
   dialog.append(h('div', { class: 'ws-dialog-shell' },
     h('header', { class: 'ws-dialog-head' },
       h('div', {}, h('h2', { id: titleId }, title)),
-      button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() })),
+      closeBtn),
     h('div', { class: 'ws-dialog-body' },
       h('p', { class: 'ws-dialog-lead' }, 'Маска: * — любая часть имени, ? — один символ (например WS-BUH-*). Можно выбрать все найденные сразу.'),
       filterForm,
@@ -141,11 +143,13 @@ export async function openAssetPicker(options = {}) {
       pagesHost,
       h('div', { class: 'ag-picker-footer' }, targetHost,
         h('div', { class: 'actions' },
-          button('Отмена', { tone: 'quiet', onclick: () => dialog.close() }),
+          cancelBtn,
           confirmBtn)))));
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
+  dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
   document.body.append(dialog);
   dialog.showModal();
+  qInput.focus();
 
   function buildParams(pageNumber) {
     const params = new URLSearchParams();
@@ -265,6 +269,8 @@ export async function openAssetPicker(options = {}) {
     selectPageBtn.disabled = loading || fetchingAll || busy || !currentItems.length;
     clearBtn.disabled = loading || fetchingAll || busy || selected.size === 0;
     confirmBtn.disabled = busy || fetchingAll || selected.size === 0;
+    closeBtn.disabled = busy || fetchingAll;
+    cancelBtn.disabled = busy || fetchingAll;
     confirmBtn.replaceChildren(`${confirmLabel} (${number(selected.size)})`);
   }
 
@@ -341,7 +347,7 @@ export async function openAssetPicker(options = {}) {
 }
 
 export async function assetGroups(main, { session, key, refresh }) {
-  void session;
+  const canInvestigate = session?.role === 'analyst' || session?.role === 'owner';
   void refresh;
   const hashQuery = new URLSearchParams(location.hash.split('?')[1] || '');
   const [hierarchyRaw, releasesRaw, initialDevices] = await Promise.all([
@@ -402,14 +408,22 @@ export async function assetGroups(main, { session, key, refresh }) {
   }
 
   function renderLeft() {
+    const activeEl = document.activeElement;
+    const focusedGroupView = leftNav.contains(activeEl) ? activeEl?.dataset?.agView || '' : '';
+    const focusInCreate = createHost.contains(activeEl);
+    const focusedFieldName = focusInCreate ? (activeEl?.getAttribute('name') || '') : '';
+    const oldDetails = createHost.querySelector('details');
+    const createWasOpen = Boolean(oldDetails?.open);
+    const savedGroupName = createHost.querySelector('[name="newGroupName"]')?.value ?? '';
+    const savedGroupParent = createHost.querySelector('[name="newGroupParent"]')?.value ?? '__root__';
     const entries = [
-      h('button', { type: 'button', class: 'ag-group-item', 'aria-pressed': String(currentView === '__all__'),
+      h('button', { type: 'button', class: 'ag-group-item', 'data-ag-view': '__all__', 'aria-pressed': String(currentView === '__all__'),
         onclick: () => selectView('__all__') }, h('strong', {}, 'Все активы')),
-      h('button', { type: 'button', class: 'ag-group-item', 'aria-pressed': String(currentView === '__none__'),
+      h('button', { type: 'button', class: 'ag-group-item', 'data-ag-view': '__none__', 'aria-pressed': String(currentView === '__none__'),
         onclick: () => selectView('__none__') }, h('strong', {}, 'Без группы')),
       ...[...groupNames].map(name => {
         const nested = groupPath(name) !== name;
-        return h('button', { type: 'button', class: 'ag-group-item', 'aria-pressed': String(currentView === name),
+        return h('button', { type: 'button', class: 'ag-group-item', 'data-ag-view': name, 'aria-pressed': String(currentView === name),
           onclick: () => selectView(name) },
           h('strong', {}, name),
           nested && h('small', {}, groupPath(name)));
@@ -434,6 +448,19 @@ export async function assetGroups(main, { session, key, refresh }) {
     }, { compact: true });
     createHost.replaceChildren(h('details', { class: 'disclosure' },
       h('summary', {}, 'Новая группа активов'), h('div', { class: 'disclosure-body' }, createForm)));
+    const details = createHost.querySelector('details');
+    if (details) details.open = createWasOpen;
+    const nameInput = createHost.querySelector('[name="newGroupName"]');
+    const parentSelect = createHost.querySelector('[name="newGroupParent"]');
+    if (nameInput) nameInput.value = savedGroupName;
+    if (parentSelect && [...parentSelect.options].some(option => option.value === savedGroupParent))
+      parentSelect.value = savedGroupParent;
+    if (focusedGroupView)
+      leftNav.querySelector(`[data-ag-view="${CSS.escape(focusedGroupView)}"]`)?.focus();
+    else if (focusInCreate) {
+      const fieldNode = focusedFieldName ? createHost.querySelector(`[name="${CSS.escape(focusedFieldName)}"]`) : null;
+      (fieldNode || details?.querySelector('summary'))?.focus();
+    }
   }
 
   const kpiRow = h('div', { class: 'ag-kpis' });
@@ -459,6 +486,7 @@ export async function assetGroups(main, { session, key, refresh }) {
     filter.status = values.get('agStatus') || 'active';
     page = 1;
     selectedIds.clear();
+    pageFeedback.replaceChildren();
     await loadView();
   }, { compact: true });
   const qInput = filterForm.querySelector('input[name="agQ"]');
@@ -502,6 +530,7 @@ export async function assetGroups(main, { session, key, refresh }) {
     qInput.value = '';
     statusSelect.value = 'active';
     viewFeedback.replaceChildren();
+    pageFeedback.replaceChildren();
     renderLeft();
     renderViewChrome();
     updateSelectionBar();
@@ -543,6 +572,7 @@ export async function assetGroups(main, { session, key, refresh }) {
 
   function countParams(view, desc) {
     const params = new URLSearchParams({ page: '1', size: '1' });
+    if (filter.q) params.set('q', filter.q);
     if (view === '__none__') params.set('group', '');
     else if (view !== '__all__') {
       params.set('group', view);
@@ -649,7 +679,8 @@ export async function assetGroups(main, { session, key, refresh }) {
           h('small', {}, `Очередь: ${number(item.queueDepth ?? 0)}`)),
         item.lastSeen ? date(item.lastSeen) : '—',
         autoUpdateBadge(item.sourceStatus?.['auto-update']),
-        link('Хронология', `#events?subjectDeviceId=${encodeURIComponent(item.id)}`, { tone: 'quiet', symbol: 'history' })];
+        canInvestigate ? link('Хронология', `#events?subjectDeviceId=${encodeURIComponent(item.id)}`, { tone: 'quiet', symbol: 'history' })
+          : h('span', { class: 'subtle' }, '—')];
     });
     const tableEl = table('Активы группы', [selectPage, 'Актив', 'Группа', 'Статус', 'Версия агента',
       'Последний сигнал', 'Автообновление', 'Управление'], rows, 'В группе пока нет активов.', { sortable: false });
@@ -701,8 +732,10 @@ export async function assetGroups(main, { session, key, refresh }) {
       return;
     }
     const targets = hostnames.slice(0, 50);
+    const selectedValid = currentItems.filter(item => selectedIds.has(String(item.id)) && !item.revoked).length;
+    const skipped = Math.max(0, selectedValid - hostnames.length);
     try {
-      sessionStorage.setItem('dlp-remote-install-prefill', JSON.stringify({ mode, targets, total: hostnames.length }));
+      sessionStorage.setItem('dlp-remote-install-prefill', JSON.stringify({ mode, targets, total: hostnames.length, skipped }));
     } catch (error) {
       viewFeedback.replaceChildren(errorMessage(error));
       return;
@@ -732,6 +765,7 @@ export async function assetGroups(main, { session, key, refresh }) {
       title: 'Выбор активов',
       targetGroup: groupName,
       groups: pickerGroups(),
+      initialSelectedIds: [...selectedIds],
       onConfirm: async (items) => {
         const ids = items.map(item => item?.id).filter(Boolean);
         if (!ids.length) throw new Error('Не выбраны активы.');
@@ -752,6 +786,7 @@ export async function assetGroups(main, { session, key, refresh }) {
       targetGroupChoices: choices,
       groups: pickerGroups(),
       confirmLabel: 'Переместить в группу',
+      initialSelectedIds: [...selectedIds],
       onConfirm: async (items, chosenGroup) => {
         const ids = items.map(item => item?.id).filter(Boolean);
         if (!ids.length) throw new Error('Не выбраны активы.');
@@ -765,7 +800,8 @@ export async function assetGroups(main, { session, key, refresh }) {
   }
 
   async function refreshAll() {
-    if (refreshButton) refreshButton.disabled = true;
+    if (refreshButton?.getAttribute('aria-busy') === 'true') return;
+    if (refreshButton) refreshButton.setAttribute('aria-busy', 'true');
     try {
       const [nextHierarchy, releases, devices] = await Promise.all([
         api('/fleet/groups'),
@@ -790,7 +826,7 @@ export async function assetGroups(main, { session, key, refresh }) {
     } catch (error) {
       if (main.isConnected) pageFeedback.replaceChildren(errorMessage(error));
     } finally {
-      if (refreshButton) refreshButton.disabled = false;
+      if (refreshButton) refreshButton.removeAttribute('aria-busy');
     }
   }
 }

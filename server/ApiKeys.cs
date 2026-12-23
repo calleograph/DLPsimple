@@ -9,9 +9,9 @@ internal static class ApiKeys
         api.MapGet("/api-keys", List).RequireAuthorization("manage");
         api.MapPost("/api-keys", Create).RequireAuthorization("manage");
         api.MapDelete("/api-keys/{id:guid}", Revoke).RequireAuthorization("manage");
-        api.MapGet("/public/events", PublicEvents);
-        api.MapGet("/public/incidents", PublicIncidents);
-        api.MapGet("/public/reports/{id:guid}/run", PublicReport);
+        api.MapGet("/public/events", PublicEvents).RequireRateLimiting("public-api");
+        api.MapGet("/public/incidents", PublicIncidents).RequireRateLimiting("public-api");
+        api.MapGet("/public/reports/{id:guid}/run", PublicReport).RequireRateLimiting("public-api");
     }
 
     private static async Task<IResult> List(Store store)
@@ -77,7 +77,10 @@ internal static class ApiKeys
         if (!key.GetProperty("scopes").EnumerateArray().Any(item => item.GetString() == scope))
             throw new RequestError("У ключа нет права на это действие.", 403);
         var name = key.GetProperty("name").GetString()!;
-        await Store.Execute(db, "UPDATE api_keys SET last_used_at=now() WHERE id=$1", key.GetProperty("id").GetGuid());
+        await Store.Execute(db, """
+            UPDATE api_keys SET last_used_at=now() WHERE id=$1
+              AND (last_used_at IS NULL OR last_used_at < now() - interval '1 minute')
+            """, key.GetProperty("id").GetGuid());
         await Store.Audit(db, "api:" + name, "api_access", scope);
         return name;
     }

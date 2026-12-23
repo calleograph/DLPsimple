@@ -19,8 +19,8 @@ internal static class WindowsRollouts
         management.MapPost("/{id:guid}/approve-main", ApproveMain);
         management.MapPost("/key", RotateKey);
         management.MapDelete("/{id:guid}", Stop);
-        api.MapGet("/windows-deployment/assignment", Assignment);
-        api.MapGet("/windows-deployment/package/{id:guid}", Download);
+        api.MapGet("/windows-deployment/assignment", Assignment).RequireRateLimiting("capture");
+        api.MapGet("/windows-deployment/package/{id:guid}", Download).RequireRateLimiting("capture");
         api.MapGet("/device/update", DeviceUpdate).RequireRateLimiting("capture");
         api.MapGet("/device/update/package", DeviceUpdatePackage).RequireRateLimiting("capture");
     }

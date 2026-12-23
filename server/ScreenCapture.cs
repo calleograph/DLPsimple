@@ -32,11 +32,7 @@ internal static partial class ScreenCapture
             throw new RequestError("Недопустимый адрес страницы.");
 
         var token = http.RequestAborted;
-        var bytes = new byte[checked((int)http.Request.ContentLength.Value)];
-        await http.Request.Body.ReadExactlyAsync(bytes, token);
-        var (width, height) = Investigations.ValidateJpeg(bytes);
-        var sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
-
+        // Authenticate and check policy before allocating buffers or reading request body (DoS guard).
         await using var db = await store.Open(token);
         await using var tx = await db.BeginTransactionAsync(token);
         var device = await Devices.Authenticate(db, http, lockRow: true);
@@ -62,6 +58,11 @@ internal static partial class ScreenCapture
         if (!policy.GetProperty("enabled").GetBoolean() ||
             !policy.GetProperty("categories").EnumerateArray().Any(item => accepted.Contains(item.GetString())))
             throw new RequestError("Действующая политика не разрешает этот снимок.", 403);
+
+        var bytes = new byte[checked((int)http.Request.ContentLength.Value)];
+        await http.Request.Body.ReadExactlyAsync(bytes, token);
+        var (width, height) = Investigations.ValidateJpeg(bytes);
+        var sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes));
 
         await limits.Check(db, token);
         var existing = await Store.Json(db, """

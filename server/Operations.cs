@@ -27,7 +27,7 @@ internal static partial class Operations
         var items = Recent(directory).Select(request => Item(directory, request, now)).ToArray();
         var errors = items.Where(item => item.Error is not null);
         var marker = Read<OperationReport>(Path.Combine(directory, "reports", "last-error.json"));
-        if (marker?.Id is { } failedId &&
+        if (marker?.Id is { } failedId && !items.Any(item => item.Id == failedId) &&
             Read<OperationRequest>(Path.Combine(directory, "requests", $"{failedId:D}.json")) is { } failed)
             errors = errors.Append(Item(directory, failed, now));
         var lastError = errors.OrderByDescending(item => item.FinishedAt ?? item.CreatedAt).FirstOrDefault();
@@ -59,18 +59,19 @@ internal static partial class Operations
     private static OperationItem Item(string directory, OperationRequest request, DateTimeOffset now)
     {
         var report = Report(directory, request.Id);
-        var status = CurrentStatus(directory, request, now);
+        var status = CurrentStatus(directory, request, now, report);
         return new OperationItem(request.Id, request.Operation, request.CreatedAt, request.ReleaseId, request.ScheduledAt,
             status, report?.Stage ?? status, report?.Log ?? [], report?.StartedAt, report?.FinishedAt, report?.Message,
             report?.BackupName, report?.Error ?? (status == "failed" ? report?.Message : null), request.Actor);
     }
 
-    private static string CurrentStatus(string directory, OperationRequest request, DateTimeOffset now)
-    {
-        var report = Report(directory, request.Id);
-        return report?.Status ?? (File.Exists(Cancellation(directory, request.Id)) ? "cancellationRequested"
+    private static string CurrentStatus(string directory, OperationRequest request, DateTimeOffset now) =>
+        CurrentStatus(directory, request, now, Report(directory, request.Id));
+
+    private static string CurrentStatus(string directory, OperationRequest request, DateTimeOffset now,
+        OperationReport? report) =>
+        report?.Status ?? (File.Exists(Cancellation(directory, request.Id)) ? "cancellationRequested"
             : request.ScheduledAt > now ? "scheduled" : "queued");
-    }
 
     private static async Task<IResult> Submit(OperationInput input, HttpContext http, Store store, Secrets secrets)
     {
@@ -84,10 +85,11 @@ internal static partial class Operations
             (releaseId is null || !ReleasePattern().IsMatch(releaseId)))
             throw new RequestError("Укажите подтверждённый тег релиза вида v1.2.3.");
         string? payload = null;
+        List<byte[]> installDigests = [];
         if (operation == "install_windows")
         {
             releaseId = await ResolveInstallPackage(releaseId);
-            payload = await BuildInstallPayload(input, http, store, releaseId, now, secrets);
+            (payload, installDigests) = await BuildInstallPayload(input, http, store, releaseId, now, secrets);
         }
         else if (operation == "uninstall_windows")
         {
@@ -121,7 +123,29 @@ internal static partial class Operations
                 throw new RequestError("Для обновления укажите будущие дату и время ISO 8601 с часовым смещением.");
             schedule = time.ToUniversalTime();
         }
-        var request = await Enqueue(store, Accounts.Actor(http), operation, releaseId, schedule, payload, now);
+        OperationRequest request;
+        try
+        {
+            request = await Enqueue(store, Accounts.Actor(http), operation, releaseId, schedule, payload, now);
+        }
+        catch
+        {
+            // Do not leave unused one-time registration tokens behind when Enqueue rejects (e.g. 409 conflict).
+            if (installDigests.Count > 0)
+            {
+                try
+                {
+                    await using var cleanupDb = await store.Open();
+                    foreach (var digest in installDigests)
+                        await Store.Execute(cleanupDb, "DELETE FROM enrollment_tokens WHERE digest=$1 AND NOT reusable", digest);
+                }
+                catch (Exception ex) when (ex is NpgsqlException or InvalidOperationException)
+                {
+                    // Preserve the original enqueue failure.
+                }
+            }
+            throw;
+        }
         return Results.Accepted($"/api/v1/operations", new { request.Id, request.Operation, request.CreatedAt,
             request.ReleaseId, request.ScheduledAt, status = request.ScheduledAt is null ? "queued" : "scheduled" });
     }
@@ -172,8 +196,11 @@ internal static partial class Operations
                 await File.WriteAllBytesAsync(temp, JsonSerializer.SerializeToUtf8Bytes(request, JsonSerializerOptions.Web));
                 if (payload is not null)
                 {
-                    // One-time payload: the host worker deletes it when it claims the job.
-                    await File.WriteAllBytesAsync(pending, JsonSerializer.SerializeToUtf8Bytes(
+                    // One-time payload with credentials: set 0600 while empty, before writing secrets.
+                    await using var pendingStream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    if (OperatingSystem.IsLinux())
+                        File.SetUnixFileMode(pending, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+                    await pendingStream.WriteAsync(JsonSerializer.SerializeToUtf8Bytes(
                         JsonSerializer.Deserialize<JsonElement>(payload), JsonSerializerOptions.Web));
                 }
                 await Store.Audit(db, actor, request.ScheduledAt is null ? "queue_" + operation : "schedule_update",
@@ -356,8 +383,8 @@ internal static partial class Operations
         return JsonSerializer.Serialize(new UninstallPayload(targets, username, password, origin), JsonSerializerOptions.Web);
     }
 
-    private static async Task<string> BuildInstallPayload(OperationInput input, HttpContext http, Store store,
-        string packageName, DateTimeOffset now, Secrets secrets)
+    private static async Task<(string Payload, List<byte[]> TokenDigests)> BuildInstallPayload(OperationInput input,
+        HttpContext http, Store store, string packageName, DateTimeOffset now, Secrets secrets)
     {
         var (username, password) = await InstallCredentials(input, store, secrets);
         var targets = InstallTargets(input);
@@ -368,20 +395,24 @@ internal static partial class Operations
         await using var db = await store.Open();
         await using var tx = await db.BeginTransactionAsync();
         var origin = await Store.Scalar<string>(db, "SELECT public_origin FROM settings WHERE singleton");
-        if (string.IsNullOrWhiteSpace(origin) || origin == "https://dlp.example.invalid")
+        if (string.IsNullOrWhiteSpace(origin) || !OriginReady(origin))
             throw new RequestError("Сначала укажите основной адрес сервера в разделе «Доступ и настройки».");
         var tokens = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var digests = new List<byte[]>();
         foreach (var target in targets)
         {
             var token = Secrets.NewToken();
             tokens[target] = token;
+            var digest = Secrets.Digest(token);
+            digests.Add(digest);
             await Store.Execute(db, """
                 INSERT INTO enrollment_tokens(digest,expires_at,issued_by,group_name) VALUES($1,$2,$3,$4)
-                """, Secrets.Digest(token), now.AddMinutes(minutes), Accounts.UserId(http), group);
+                """, digest, now.AddMinutes(minutes), Accounts.UserId(http), group);
         }
         await tx.CommitAsync();
-        return JsonSerializer.Serialize(new InstallPayload(packageName, targets, username, password,
+        var serialized = JsonSerializer.Serialize(new InstallPayload(packageName, targets, username, password,
             group, origin, tokens.Select(pair => $"{pair.Key}={pair.Value}").ToArray()), JsonSerializerOptions.Web);
+        return (serialized, digests);
     }
 
     private static readonly string[] LegacyWindowsNames =
@@ -492,7 +523,8 @@ internal static partial class Operations
             issues.Add(new PrecheckIssue("too-many-targets", "error",
                 "В одном задании допустимо от 1 до 50 целей — выберите не более 50 активов."));
 
-        var lowerTargets = acceptedTargets.Select(value => value.ToLowerInvariant()).Distinct().ToArray();
+        var lowerTargets = acceptedTargets.Where(value => value.Length <= 128 && TargetPattern().IsMatch(value))
+            .Select(value => value.ToLowerInvariant()).Distinct().ToArray();
         var stations = new Dictionary<string, TargetStationRow>(StringComparer.Ordinal);
         if (lowerTargets.Length > 0)
         {
@@ -660,11 +692,14 @@ internal static partial class Operations
         try
         {
             await File.WriteAllTextAsync(temp, "", http.RequestAborted);
-            await using var db = await store.Open();
-            await Store.Audit(db, Accounts.Actor(http), "cancel_scheduled_update", id.ToString());
             File.Move(temp, marker, overwrite: true);
             if (Report(directory, id) is { Status: not "cancelled" })
+            {
+                try { File.Delete(marker); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 throw new RequestError("Обработчик уже забрал задание. Проверьте его итоговый статус.", 409);
+            }
+            await using var db = await store.Open();
+            await Store.Audit(db, Accounts.Actor(http), "cancel_scheduled_update", id.ToString());
         }
         catch (IOException)
         {
@@ -705,7 +740,7 @@ internal static partial class Operations
                 ? JsonSerializer.Deserialize<T>(File.ReadAllBytes(file), JsonSerializerOptions.Web)
                 : default;
         }
-        catch (Exception ex) when (ex is IOException or JsonException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             return default;
         }

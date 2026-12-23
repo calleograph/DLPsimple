@@ -43,7 +43,7 @@ sudo bash agent/macos/agent-macos.sh install https://dlp.example.org <ключ-�
 
 | Источник | Категория | Событие и данные |
 | --- | --- | --- |
-| `linux-preload` / `linux-file` / `macos-file` | `file` | `file-opened`, `file-created`, `file-written`, `file-changed`, `file-deleted`, `file-renamed`; область из `unixPaths` (`id|/путь`), относительный путь, предыдущий путь, приложение |
+| `linux-preload` / `linux-file` / `macos-file` | `file` | `file-opened`, `file-created`, `file-written`, `file-changed`, `file-deleted`, `file-renamed`; область из `unixPaths` (`id\|/путь`), относительный путь, предыдущий путь, приложение |
 | `linux-logfile` / `macos-logfile` | `file` | `log-changed`: новые строки (до 240 символов) только из файлов `unixLogPaths` |
 | `linux-window` / `macos-window` | `application` | `foreground-observed`: приложение и `WM_CLASS` (Linux, X11 `xprop`) или bundle id/имя (macOS `osascript`), с учётом `applications` и `unixExcludedApplications` |
 | `linux-tty` / `macos-tty` | `process` | `command-observed`: новые команды из файлов истории `bash`/`zsh`/`fish` |

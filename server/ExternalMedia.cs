@@ -4,7 +4,8 @@ internal static class ExternalMedia
 {
     internal static void Map(RouteGroupBuilder api)
     {
-        api.MapGet("/external-media", List).RequireAuthorization("investigate");
+        // Console shows «Внешние носители» to admin, owner and analyst (editing stays under "manage").
+        api.MapGet("/external-media", List).RequireAuthorization();
         api.MapPatch("/external-media/{id:guid}", Update).RequireAuthorization("manage");
     }
 

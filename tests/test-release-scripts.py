@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+"""Offline unit tests for release, helper and remote-install scripts. No Docker, root or network needed."""
+import ast
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.parse
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load_remote_functions():
+    tree = ast.parse((ROOT / "scripts/remote-install.py").read_text(encoding="utf-8"))
+    namespace = {
+        "re": re, "json": json, "time": time,
+        "urllib": type("UrlLib", (), {"parse": urllib.parse}),
+        "fail": lambda message: message,
+    }
+    wanted = {"load_payload", "powershell_script"}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in wanted:
+            exec(compile(ast.Module(body=[node], type_ignores=[]), "<remote-install>", "exec"), namespace)
+    return namespace["load_payload"], namespace["powershell_script"]
+
+
+def sync_helper_code():
+    source = (ROOT / "scripts/apply-release.sh").read_text(encoding="utf-8")
+    match = re.search(r"python3 - <<'PY'\n(import os\nimport re\nimport shlex\nimport subprocess.*?)\nPY\n",
+                      source, re.S)
+    assert match, "sync_maintenance_script python block not found"
+    return match.group(1)
+
+
+class RemoteInstallPayload(unittest.TestCase):
+    def test_origin_allowlist_and_template_safety(self):
+        load_payload, powershell_script = load_remote_functions()
+        token = "a" * 64
+        base = {"targets": ["PC-1"], "username": "admin", "password": "synthetic-secret",
+                "packageName": "pkg.msi", "tokens": [f"PC-1={token}"]}
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "payload.json"
+            for origin in ("https://dlp.example.test", "https://dlp.example.test:8443",
+                           "https://192.0.2.10", "https://[2001:db8::1]:443"):
+                path.write_text(json.dumps(dict(base, serverOrigin=origin)), encoding="utf-8")
+                self.assertTrue(load_payload(str(path), "install")["origin"].startswith("https://"))
+            bad = [
+                "https://a'b.example", "https://a$b.example", "https://a`b.example",
+                'https://a"b.example', "https://a;b.example", "https://a&b.example",
+                "https://user:pw@host.example", "https://host.example/path",
+                "https://host.example:99999", "https://host.example:0", "https://host.example:-2",
+                "http://host.example", "https://host.example?x=1", "https://host.example\\evil",
+            ]
+            for origin in bad:
+                path.write_text(json.dumps(dict(base, serverOrigin=origin)), encoding="utf-8")
+                with self.assertRaises(SystemExit, msg=f"unsafe origin accepted: {origin}"):
+                    load_payload(str(path), "install")
+
+        script = powershell_script("12345678", "install", "pkg.msi", "https://dlp.example.test:8443")
+        self.assertIn('SERVER_URL="https://dlp.example.test:8443"', script)
+        self.assertIn("icacls.exe $work", script)
+        self.assertIn("*S-1-5-18:(OI)(CI)F", script)
+
+
+class MaintenanceScriptSync(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.td = Path(self.tmp.name)
+        self.bin_dir = self.td / "bin"
+        self.bin_dir.mkdir()
+        self.dropins = self.td / "dropins"
+        self.dropins.mkdir()
+        self.state = self.td / "state"
+        self.state.mkdir()
+        self.frag = self.td / "base.service"
+        self.d10 = self.dropins / "10-runtime.conf"
+        self.frag.write_text("[Service]\nExecStart=/opt/dlpsimple/v0.9.1/scripts/operations.sh /s\n", encoding="utf-8")
+        target_dir = self.td / "release-bundles/v0.40.1/scripts"
+        target_dir.mkdir(parents=True)
+        self.target = target_dir / "operations.sh"
+        self.target.write_text("#!/bin/sh\n", encoding="utf-8")
+        self.target.chmod(0o755)
+        self.out = self.dropins / "30-dlp-release-script.conf"
+        self.systemctl_stub()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def systemctl_stub(self):
+        stub = self.bin_dir / "systemctl"
+        stub.write_text("""#!/usr/bin/env python3
+import json, os, shlex, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[0] == 'daemon-reload':
+    sys.exit(0)
+if args[0] == 'show':
+    if os.environ.get('FAKE_FORCE_PATH'):
+        p = os.environ['FAKE_FORCE_PATH']
+        print('{ path=' + p + ' ; argv[]=' + p + ' arg ; }')
+        sys.exit(0)
+    vals = []
+    for p in json.loads(os.environ['FAKE_UNIT_PATHS']):
+        if not Path(p).is_file():
+            continue
+        for raw in Path(p).read_text().splitlines():
+            if raw.startswith('ExecStart='):
+                v = raw[len('ExecStart='):].strip()
+                if not v:
+                    vals = []
+                else:
+                    vals.append(v)
+    eff = vals[-1] if vals else ''
+    first = shlex.split(eff)[0] if eff else ''
+    print('{ path=' + first + ' ; argv[]=' + eff + ' ; }')
+""", encoding="utf-8")
+        stub.chmod(0o755)
+
+    def run_sync(self, extra_env=None):
+        paths = [str(self.frag), str(self.d10), str(self.out)]
+        env = dict(os.environ,
+                   PATH=str(self.bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+                   DLP_UNIT_FILES=f"{self.frag} {self.d10}",
+                   DLP_TARGET_SCRIPT=str(self.target),
+                   DLP_EXPECTED_STATE=str(self.state),
+                   DLP_DROPIN_DIR=str(self.dropins),
+                   FAKE_UNIT_PATHS=json.dumps(paths))
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run([sys.executable, "-c", sync_helper_code()], env=env,
+                              capture_output=True, text=True, timeout=20)
+
+    def test_switches_and_preserves_args(self):
+        self.d10.write_text(
+            f"[Service]\nExecStart=\nExecStart=/opt/dlpsimple/v0.39.0/scripts/operations.sh "
+            f"{self.state} '/dir with space' pass 'key \"q\"'\n", encoding="utf-8")
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = [l for l in self.out.read_text().splitlines()
+                 if l.startswith("ExecStart=") and len(l) > 11]
+        parsed = shlex.split(lines[-1][len("ExecStart="):])
+        self.assertEqual(parsed, [str(self.target), str(self.state), "/dir with space", "pass", 'key "q"'])
+        self.assertEqual(self.out.stat().st_mode & 0o777, 0o644)
+
+    def test_leaves_other_instance_and_operator_file(self):
+        self.d10.write_text(
+            f"[Service]\nExecStart=\nExecStart=/opt/dlpsimple/v0.39.0/scripts/operations.sh /other/state /b p\n",
+            encoding="utf-8")
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0)
+        self.assertFalse(self.out.exists())
+
+        self.d10.write_text(
+            f"[Service]\nExecStart=\nExecStart=/opt/dlpsimple/v0.39.0/scripts/operations.sh {self.state} /b p\n",
+            encoding="utf-8")
+        self.out.write_text("[Service]\nExecStart=/operator/custom\n", encoding="utf-8")
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(self.out.read_text(), "[Service]\nExecStart=/operator/custom\n")
+
+    def test_higher_dropin_override_rolls_back_managed_dropin(self):
+        self.d10.write_text(
+            f"[Service]\nExecStart=\nExecStart=/opt/dlpsimple/v0.39.0/scripts/operations.sh {self.state} /b p\n",
+            encoding="utf-8")
+        result = self.run_sync({"FAKE_FORCE_PATH": "/opt/dlpsimple/v0.39.0/scripts/operations.sh"})
+        self.assertEqual(result.returncode, 0)
+        self.assertFalse(self.out.exists())
+        self.assertIn("не переключён", result.stderr)
+
+
+class ShellSyntaxAndPrune(unittest.TestCase):
+    def test_bash_syntax_and_prune_protection(self):
+        scripts = ["apply-release.sh", "install-release.sh", "remote-install.sh", "download-client-release.sh"]
+        for name in scripts:
+            subprocess.run(["bash", "-n", str(ROOT / "scripts" / name)], check=True, timeout=15)
+
+        install_src = (ROOT / "scripts/install-release.sh").read_text(encoding="utf-8")
+        start = install_src.index("prune_stale_bundles() {")
+        end = install_src.index("\n}\n", start) + 3
+        func = install_src[start:end]
+        with tempfile.TemporaryDirectory() as td:
+            install_dir = Path(td)
+            tags = ("v0.40.0", "v0.39.0", "v0.38.0", "v0.37.0")
+            for tag in tags:
+                (install_dir / tag / "scripts").mkdir(parents=True)
+            base_time = 1000000
+            for index, tag in enumerate(tags):
+                ts = base_time - index * 100
+                for p in (install_dir / tag, install_dir / tag / "scripts"):
+                    os.utime(p, (ts, ts))
+            # keep=2 keeps newest two; target v0.38.0 is also protected from pruning while v0.37.0 is pruned.
+            script = (f"install_dir={shlex.quote(str(install_dir))}\n"
+                      "tag=v0.38.0\nDLP_KEEP_RELEASE_BUNDLES=2\n" + func + "\nprune_stale_bundles\n")
+            subprocess.run(["bash", "-euc", script], check=True, timeout=15)
+            self.assertTrue((install_dir / "v0.40.0").is_dir())
+            self.assertTrue((install_dir / "v0.38.0").is_dir(), "target bundle must be protected from prune")
+            self.assertFalse((install_dir / "v0.37.0").exists(), "stale bundle should be pruned")
+
+
+class InstallReleaseOfflineStaging(unittest.TestCase):
+    def test_full_stage_only_image_load_and_bundle_only(self):
+        import hashlib
+        import io
+        import tarfile
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            bin_dir = td / "bin"
+            bin_dir.mkdir()
+            tag = "v0.40.1"
+            version = "0.40.1"
+            image_repo = f"ghcr.io/calleograph/dlpsimple-server:{version}"
+            cfg_digest = "b" * 64
+            marker = td / "image-loaded.flag"
+            docker_stub = bin_dir / "docker"
+            docker_stub.write_text(f"""#!/usr/bin/env bash
+set -e
+if [[ "$1" == info ]]; then echo linux/x86_64; exit 0; fi
+if [[ "$1" == compose ]]; then exit 0; fi
+if [[ "$1" == image && "$2" == inspect ]]; then
+  target="${{@: -1}}"
+  if [[ "$target" != *dlpsimple-server* ]] || [[ -f {marker} ]]; then
+    if [[ "$3" == --format || "$3" == -f ]]; then
+      echo "sha256:{cfg_digest} linux/amd64"
+    else
+      echo "[]"
+    fi
+    exit 0
+  fi
+  exit 1
+fi
+if [[ "$1" == image && "$2" == load ]]; then
+  [[ -f "${{@: -1}}" ]] || {{ echo "image archive missing" >&2; exit 1; }}
+  touch {marker}
+  exit 0
+fi
+exit 1
+""", encoding="utf-8")
+            docker_stub.chmod(0o755)
+
+            src_bundle = td / "bundle-src"
+            (src_bundle / "scripts").mkdir(parents=True)
+            (src_bundle / "VERSION").write_text(version + "\n", encoding="utf-8")
+            (src_bundle / "install.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+            (src_bundle / "scripts/operations.sh").write_text("#!/bin/bash\n", encoding="utf-8")
+            (src_bundle / "scripts/operations.sh").chmod(0o755)
+
+            assets = td / "assets"
+            assets.mkdir()
+            with tarfile.open(assets / f"dlpsimple-server-linux-{tag}.tar.gz", "w:gz") as tf:
+                for item in ("VERSION", "install.sh", "scripts"):
+                    tf.add(src_bundle / item, arcname=item)
+            manifest = {"version": version, "image": f"ghcr.io/calleograph/dlpsimple-server@sha256:{'a' * 64}",
+                        "schema": 52, "minimumServer": "0.39.0"}
+            (assets / "server-release.json").write_text(json.dumps(manifest), encoding="utf-8")
+            key, pub = td / "key.pem", td / "pub.pem"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "RSA", "-pkeyopt", "rsa_keygen_bits:2048",
+                            "-out", str(key)], check=True, capture_output=True, timeout=30)
+            subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-out", str(pub)],
+                           check=True, capture_output=True, timeout=15)
+            subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key), "-out",
+                            str(assets / "server-release.json.sig"), str(assets / "server-release.json")],
+                           check=True, timeout=15)
+            with tarfile.open(assets / "server-image.tar.gz", "w:gz") as tf:
+                meta = json.dumps([{"Config": f"blobs/sha256/{cfg_digest}.json",
+                                    "RepoTags": [image_repo]}]).encode()
+                info = tarfile.TarInfo("manifest.json")
+                info.size = len(meta)
+                tf.addfile(info, io.BytesIO(meta))
+            names = [f"dlpsimple-server-linux-{tag}.tar.gz", "server-release.json", "server-release.json.sig",
+                     "server-image.tar.gz"]
+            (assets / "SHA256SUMS").write_text("".join(
+                f"{hashlib.sha256((assets / n).read_bytes()).hexdigest()}  {n}\n" for n in names), encoding="utf-8")
+            subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key), "-out",
+                            str(assets / "SHA256SUMS.sig"), str(assets / "SHA256SUMS")], check=True, timeout=15)
+
+            install_dir = td / "bundles"
+            install_dir.mkdir(mode=0o700)
+            env = dict(os.environ, PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+            script = str(ROOT / "scripts/install-release.sh")
+            r_full = subprocess.run([script, tag, "--verify-key", str(pub), "--install-dir", str(install_dir),
+                                     "--assets-dir", str(assets), "--stage-only"],
+                                    env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r_full.returncode, 0, r_full.stderr)
+            self.assertTrue(marker.exists(), "full stage-only must load server image from staged destination")
+            self.assertTrue((install_dir / tag / ".release/server-image.tar.gz").is_file())
+
+            # Bundle-only into a separate dir never needs server-image.tar.gz and touches no image.
+            install_dir2 = td / "bundles2"
+            install_dir2.mkdir(mode=0o700)
+            assets2 = td / "assets-no-image"
+            assets2.mkdir()
+            for n in names[:3] + ["SHA256SUMS"]:
+                if n != "server-image.tar.gz":
+                    (assets2 / n).write_bytes((assets / n).read_bytes())
+            # Rebuild SHA256SUMS without image hash for bundle-only subset test
+            names_no_img = names[:3]
+            (assets2 / "SHA256SUMS").write_text("".join(
+                f"{hashlib.sha256((assets2 / n).read_bytes()).hexdigest()}  {n}\n" for n in names_no_img), encoding="utf-8")
+            subprocess.run(["openssl", "dgst", "-sha256", "-sign", str(key), "-out",
+                            str(assets2 / "SHA256SUMS.sig"), str(assets2 / "SHA256SUMS")], check=True, timeout=15)
+            marker.unlink()
+            r_bo = subprocess.run([script, tag, "--verify-key", str(pub), "--install-dir", str(install_dir2),
+                                   "--assets-dir", str(assets2), "--bundle-only"],
+                                  env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r_bo.returncode, 0, r_bo.stderr)
+            self.assertFalse(marker.exists(), "bundle-only must not load image")
+            self.assertTrue((install_dir2 / tag / "scripts/operations.sh").is_file())
+            self.assertFalse((install_dir2 / tag / ".release/server-image.tar.gz").exists())
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

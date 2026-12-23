@@ -131,6 +131,10 @@ try {
     if (Get-ScheduledTask -TaskName 'DLPsimple Auto Update' -ErrorAction SilentlyContinue) {
         throw 'MSI не удалил устаревшую задачу автообновления.'
     }
+    if ([string]$task.Settings.MultipleInstances -ne 'IgnoreNew' -or -not $task.Settings.StartWhenAvailable -or
+        [Xml.XmlConvert]::ToTimeSpan([string]$task.Settings.ExecutionTimeLimit).TotalMinutes -ne 60) {
+        throw 'MSI зарегистрировал неверные параметры надёжности задачи автообновления.'
+    }
 
     New-LegacyTask
     $code = Invoke-Msi "/x `"$msiPath`" /qn /norestart"
@@ -170,6 +174,10 @@ try {
     Remove-Item -LiteralPath $config -Force -ErrorAction SilentlyContinue
     $code = Invoke-Msi "/i `"$msiPath`" /qn /norestart SERVER_URL=http://insecure.example.invalid"
     if ($code -eq 0) { throw 'MSI принял HTTP-адрес вместо HTTPS.' }
+    $missingCfg = Join-Path $env:TEMP ('dlp-missing cfg ' + [guid]::NewGuid().ToString('N') + '.json')
+    $code = Invoke-Msi "/i `"$msiPath`" /qn /norestart CLIENT_JSON=`"$missingCfg`" SERVER_URL=https://ignored.example.invalid"
+    if ($code -eq 0) { throw 'MSI подменил отсутствующий CLIENT_JSON примером вместо ошибки.' }
+    if (Test-Path -LiteralPath $config -PathType Leaf) { throw 'После отказа MSI по CLIENT_JSON остался client.json.' }
 
     $productRows = Invoke-MsiQuery $msiPath "SELECT Value FROM Property WHERE Property='ProductCode'" 1
     if ($productRows.Count -lt 1 -or [string]::IsNullOrWhiteSpace($productRows[0][0])) {

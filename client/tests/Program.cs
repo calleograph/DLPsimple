@@ -710,6 +710,7 @@ if (OperatingSystem.IsWindows())
         invitation.Complete();
         Require(invitation.Claim() is null, "claimed enrollment token was not removed");
         Console.WriteLine("DLPsimple Client: Windows enrollment file ACL, retained retry, and cleanup passed.");
+        ProcessProtectionSmoke.Verify();
     }
     finally
     {

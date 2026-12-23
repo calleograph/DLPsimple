@@ -769,7 +769,7 @@ export async function remoteInstalls(main) {
       if (parsed && Array.isArray(parsed.targets)) {
         const targets = parsed.targets.map(value => String(value || '').trim()).filter(Boolean).slice(0, 50);
         if (targets.length) prefill = { mode: parsed.mode === 'uninstall' ? 'uninstall' : 'install',
-          targets, total: Number(parsed.total) || targets.length };
+          targets, total: Number(parsed.total) || targets.length, skipped: Number(parsed.skipped) || 0 };
       }
     }
   } catch { /* Ignore unavailable storage or malformed prefill. */ }
@@ -788,6 +788,7 @@ export async function remoteInstalls(main) {
   let snapshot = initial;
   let account = initialAccount || { configured: false, username: null, updatedAt: null };
   let loading = false;
+  let reloadQueued = false;
   let guidedSync = null;
   const feedback = h('div', { role: 'status', class: 'stack' });
   const history = h('div');
@@ -858,6 +859,7 @@ export async function remoteInstalls(main) {
               accountFeedback.replaceChildren(h('p', { class: 'notice success', role: 'status' }, 'Учётная запись удалена.'));
               renderInstallPanels();
               renderUninstallHint();
+              schedulePrecheck(0);
             } catch (error) { accountFeedback.replaceChildren(errorMessage(error)); }
           } })));
       return;
@@ -876,6 +878,7 @@ export async function remoteInstalls(main) {
       accountFeedback.replaceChildren(h('p', { class: 'notice success', role: 'status' }, 'Учётная запись сохранена на сервере в зашифрованном виде.'));
       renderInstallPanels();
       renderUninstallHint();
+      schedulePrecheck(0);
     });
     if (account.configured)
       accountForm.querySelector('.form-actions')?.prepend(button('Отмена', { tone: 'quiet', onclick: () => renderAccount(false) }));
@@ -900,8 +903,9 @@ export async function remoteInstalls(main) {
     const exeUrl = safeDownload(latest.downloadUrl);
     const msiUrl = safeDownload(latest.msiDownloadUrl);
     const toolUrl = safeDownload(latest.toolDownloadUrl);
+    const packageFeedback = h('div', { class: 'stack', role: 'status' });
     const formats = h('div', { class: 'actions' },
-      button('Пакет агента', { tone: 'primary', symbol: 'releases', title: 'Скачать сформированный пакет агента', onclick: event => downloadAgentPackage(latest, feedback, event.currentTarget) }),
+      button('Пакет агента', { tone: 'primary', symbol: 'releases', title: 'Скачать сформированный пакет агента', onclick: event => downloadAgentPackage(latest, packageFeedback, event.currentTarget) }),
       exeUrl && link('Скачать EXE', exeUrl, { symbol: 'releases', download: true }),
       msiUrl && link('Скачать MSI', msiUrl, { symbol: 'releases', download: true }),
       toolUrl && link('Скачать утилиту установки', toolUrl, { symbol: 'releases', download: true }));
@@ -920,7 +924,8 @@ export async function remoteInstalls(main) {
         ['Форматы', formats],
       ]),
       h('p', { class: 'subtle' }, 'Этот же последний пакет используют задания сервера. ZIP — для всех ПК без ключей, EXE — ручная установка, MSI — GPO/SCCM/Intune, утилита — удалённая установка с рабочей станции администратора.'),
-      h('div', { class: 'actions' }, link('Импортировать новый пакет', '#releases', { tone: 'quiet', symbol: 'upload' })));
+      h('div', { class: 'actions' }, link('Импортировать новый пакет', '#releases', { tone: 'quiet', symbol: 'upload' })),
+      packageFeedback);
   }
 
   async function queueInstall(targets, control, message) {
@@ -1323,6 +1328,19 @@ export async function remoteInstalls(main) {
 
   async function runPrecheck() {
     if (!main.isConnected) return;
+    const { targets: initialTargets } = readTargets();
+    if (!initialTargets.length) {
+      clearTimeout(precheckTimer);
+      precheckTimer = null;
+      precheck = null;
+      precheckError = null;
+      precheckLoading = false;
+      precheckStale = false;
+      precheckSeq += 1;
+      renderPrecheck();
+      updatePrimaryButton();
+      return;
+    }
     const seq = ++precheckSeq;
     clearTimeout(precheckTimer);
     precheckTimer = null;
@@ -1395,7 +1413,7 @@ export async function remoteInstalls(main) {
       return;
     }
     if (!precheck) {
-      readyHost.replaceChildren();
+      readyHost.replaceChildren(h('p', { class: 'subtle' }, 'Выберите цели, чтобы проверить готовность сервера.'));
       issuesHost.replaceChildren();
       targetStats.textContent = statsText();
       return;
@@ -1506,8 +1524,9 @@ export async function remoteInstalls(main) {
     candidateMeta = { loading: true, total: 0, fetched: 0, excluded: 0, error: null, message: '' };
     candidateSummaryEl = null;
     candidateAllCheckbox = null;
+    precheckStale = true;
     renderCandidates();
-    schedulePrecheck(0);
+    updatePrimaryButton();
     try {
       const { items, total } = await fetchAllPages(() => {
         const params = new URLSearchParams({ group });
@@ -1542,8 +1561,9 @@ export async function remoteInstalls(main) {
       return;
     }
     candidateMeta = { loading: true, total: 0, fetched: 0, excluded: 0, error: null, message: '' };
+    precheckStale = true;
     renderCandidates();
-    schedulePrecheck(0);
+    updatePrimaryButton();
     try {
       const { items, total } = await fetchAllPages(() => new URLSearchParams({ q: mask }));
       if (gen !== candidateSeq || !main.isConnected) return;
@@ -1657,6 +1677,9 @@ export async function remoteInstalls(main) {
         const parts = [`Список целей перенесён из другого раздела: ${number(prefill.targets.length)}.`];
         if (prefill.total > prefill.targets.length) {
           parts.push(`Показаны первые ${number(prefill.targets.length)} из ${number(prefill.total)} выбранных активов — в одно задание помещается не более 50 целей.`);
+        }
+        if (prefill.skipped > 0) {
+          parts.push(`Пропущено активов без Windows-агента или с некорректным именем компьютера: ${number(prefill.skipped)}.`);
         }
         modeHost.append(h('p', { class: 'notice' }, parts.join(' ')));
       }
@@ -1833,7 +1856,7 @@ export async function remoteInstalls(main) {
       return;
     }
     if (!await confirmAction('Удалить агент на выбранных компьютерах?',
-      `Компьютеры: ${preview}. Удаляются файлы агента, служба, задачи обновления и автозапуск. Файл client.json и общая регистрация сохраняются; запись устройства в консоли остаётся со статусом «Вне сети».`,
+      `Компьютеры (${number(targets.length)}): ${targets.join(', ')}. Удаляются файлы агента, служба, задачи обновления и автозапуск. Файл client.json и общая регистрация сохраняются; запись устройства в консоли остаётся со статусом «Вне сети».`,
       'Удалить агент')) return;
     submitting = true;
     updatePrimaryButton();
@@ -1852,13 +1875,13 @@ export async function remoteInstalls(main) {
   }
 
   main.replaceChildren(
-    title('Установка и удаление агента', 'Скачайте пакет и утилиту или используйте задания сервера: установка и удаление на компьютеры без ключей.',
+    title('Установка и удаление агента', 'Основной сценарий — задания сервера по группе или маске (панель ниже). Локальная установка утилитой и прежние формы расположены под учётной записью.',
       link('Пакеты Windows', '#releases', { tone: 'quiet', symbol: 'releases' }),
       link('Устройства', '#devices', { tone: 'quiet', symbol: 'devices' })),
     guidedPanel,
-    feedback,
-    installAgentPanel(latest, feedback),
     accountPanel,
+    installAgentPanel(latest, feedback),
+    feedback,
     uninstallPanel,
     legacySteps,
     jobsPanel);
@@ -1881,6 +1904,10 @@ export async function remoteInstalls(main) {
   }
 
   function draw() {
+    const openJobIds = new Set([...history.querySelectorAll('details[data-job-id][open]')].map(el => el.dataset.jobId));
+    const focused = history.contains(document.activeElement) ? document.activeElement : null;
+    const focusJobId = focused?.closest('[data-job-id]')?.dataset?.jobId || '';
+    const focusKind = focused?.tagName === 'SUMMARY' ? 'summary' : focused?.tagName === 'BUTTON' ? 'button' : '';
     const jobs = list(snapshot.items).filter(item => item.operation === 'install_windows' || item.operation === 'uninstall_windows')
       .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 20);
     const rows = jobs.map(item => {
@@ -1901,7 +1928,11 @@ export async function remoteInstalls(main) {
         : null;
       const logEntries = log.map(entry => h('li', {}, h('time', { datetime: entry.at, class: 'tabular' }, date(entry.at)),
         ' · ', h('strong', {}, stages[entry.stage] || states[entry.stage]?.[0] || val(entry.stage)), h('p', {}, val(entry.message))));
-      const actions = h('div', { class: 'cell-stack' },
+      const journal = disclosure('Журнал задания', [targetList, logEntries.length ? h('ol', { class: 'operation-log' }, logEntries)
+        : h('p', { class: 'subtle' }, 'Подробные записи появятся после выполнения.')]);
+      journal.dataset.jobId = item.id;
+      journal.open = openJobIds.has(item.id);
+      const actions = h('div', { class: 'cell-stack', 'data-job-id': item.id },
         failedTargets.length > 0 && ['failed', 'succeeded'].includes(item.status)
           ? button('Повторить для неуспешных', { tone: 'quiet', symbol: 'refresh',
               onclick: event => {
@@ -1909,8 +1940,7 @@ export async function remoteInstalls(main) {
                 else void queueInstall(failedTargets, event.currentTarget, jobsFeedback);
               } })
           : null,
-        disclosure('Журнал задания', [targetList, logEntries.length ? h('ol', { class: 'operation-log' }, logEntries)
-          : h('p', { class: 'subtle' }, 'Подробные записи появятся после выполнения.')]));
+        journal);
       return [h('div', { class: 'cell-stack' }, h('span', {}, date(item.createdAt)), mono(item.id.slice(0, 8))),
         val(item.actor || '—'),
         h('div', { class: 'cell-stack' }, h('strong', {}, version),
@@ -1925,9 +1955,13 @@ export async function remoteInstalls(main) {
     fill(history, table('Задания установки и удаления',
       ['Создано', 'Инициатор', 'Пакет', 'Компьютеры и прогресс', 'Статус', 'Управление'],
       rows, 'Заданий ещё нет. Сохраните учётную запись, укажите компьютеры выше и нажмите «Установить» или «Удалить агент».', { sortable: false }));
+    if (focusJobId && focusKind) {
+      const scope = history.querySelector(`[data-job-id="${CSS.escape(focusJobId)}"]`);
+      (focusKind === 'summary' ? scope?.querySelector('summary') : scope?.querySelector('button'))?.focus();
+    }
   }
   async function reload() {
-    if (loading) return;
+    if (loading) { reloadQueued = true; return; }
     loading = true;
     try {
       const next = await api('/operations');
@@ -1939,7 +1973,13 @@ export async function remoteInstalls(main) {
       jobsFeedback.replaceChildren();
     } catch (error) {
       if (main.isConnected) jobsFeedback.replaceChildren(errorMessage(error));
-    } finally { loading = false; }
+    } finally {
+      loading = false;
+      if (reloadQueued) {
+        reloadQueued = false;
+        if (main.isConnected) void reload();
+      }
+    }
   }
   function tick() {
     if (!main.isConnected) return;

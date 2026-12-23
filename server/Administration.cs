@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
@@ -965,6 +966,9 @@ internal static class Administration
         return await Package(item, http.RequestAborted, () => Store.Audit(db, Accounts.Actor(http), "download_client", filename), filename);
     }
 
+    private static readonly ConcurrentDictionary<string, (long Length, long LastWriteTicks, string Expected, string Actual)>
+        VerifiedPackageHashes = new(StringComparer.Ordinal);
+
     internal static async Task<IResult> Package(ClientRelease item, CancellationToken ct, Func<Task>? audit = null,
         string? filename = null)
     {
@@ -980,10 +984,21 @@ internal static class Administration
         var stream = File.OpenRead(path);
         try
         {
-            if (stream.Length != size ||
-                !string.Equals(Convert.ToHexString(await SHA256.HashDataAsync(stream, ct)),
-                    sha256, StringComparison.OrdinalIgnoreCase))
+            if (stream.Length != size)
                 throw new RequestError("Проверка контрольной суммы поставки не прошла.", 409);
+            var cacheKey = Path.GetFullPath(path);
+            var lastWriteTicks = new FileInfo(path).LastWriteTimeUtc.Ticks;
+            if (!VerifiedPackageHashes.TryGetValue(cacheKey, out var cached) ||
+                cached.Length != stream.Length || cached.LastWriteTicks != lastWriteTicks ||
+                !string.Equals(cached.Expected, sha256, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(cached.Actual, sha256, StringComparison.OrdinalIgnoreCase))
+            {
+                var actual = Convert.ToHexString(await SHA256.HashDataAsync(stream, ct));
+                if (!string.Equals(actual, sha256, StringComparison.OrdinalIgnoreCase))
+                    throw new RequestError("Проверка контрольной суммы поставки не прошла.", 409);
+                if (VerifiedPackageHashes.Count > 256) VerifiedPackageHashes.Clear();
+                VerifiedPackageHashes[cacheKey] = (stream.Length, lastWriteTicks, sha256, actual);
+            }
             stream.Position = 0;
             if (audit is not null) await audit();
             return Results.File(stream, "application/octet-stream", name, enableRangeProcessing: false);

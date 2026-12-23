@@ -181,7 +181,11 @@ try {
 
     if (!(Test-Path -LiteralPath $config -PathType Leaf)) {
         $bundleConfig = $ClientJson.Trim()
-        if ($bundleConfig.Length -gt 0 -and (Test-Path -LiteralPath $bundleConfig -PathType Leaf)) {
+        if ($bundleConfig.Length -gt 0) {
+            if (!(Test-Path -LiteralPath $bundleConfig -PathType Leaf) -or
+                (Get-Item -LiteralPath $bundleConfig -Force).Length -gt 65536) {
+                throw 'CLIENT_JSON file is missing or larger than 64 KiB.'
+            }
             New-ClientConfigurationFromBundle $bundleConfig $stealthOn
         }
         elseif ($ServerUrl.Trim().Length -gt 0) {

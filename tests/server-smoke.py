@@ -1113,6 +1113,8 @@ def verify_usb_control(call, item):
            stored[mtp["id"]]["context"]["deviceClass"] == "mtp",
            "USB control events are displayed with labels, initiator metadata and evidence")
     media = call("GET", "/external-media", actor="analyst")
+    expect(isinstance(call("GET", "/external-media", actor="admin"), list),
+           "admin role can read external media registry as shown in console")
     flash = next(row for row in media if row["volumeSerial"] == "1A2B3C4D")
     expect(flash["deviceClass"] == "flash" and flash["hardwareSerial"] == "SERIAL123" and
            flash["vidPid"] == "VID_1234&PID_ABCD" and flash["volumeLabel"] == "SYNTHETIC" and
@@ -3079,6 +3081,53 @@ def verify_asset_groups_precheck_and_bundle(call, config, directory, latest_entr
         expect(missing["ok"] is False and missing["package"]["available"] is False and
                any(issue["code"] == "package-missing" and issue["level"] == "error"
                    for issue in missing["issues"]), f"precheck missing package: {missing}")
+
+        long_name = "A" * 180
+        long_pre = call("POST", precheck, actor="admin",
+                        data={"operation": "install_windows", "targets": [long_name, "WS-MASK-01"]})
+        expect(long_pre["ok"] is False and long_pre["submittedCount"] == 2 and
+               any(issue["code"] == "targets-invalid" for issue in long_pre["issues"]) and
+               next(r for r in long_pre["targetInfos"] if r["target"] == long_name)["known"] is False,
+               "precheck flags oversized target names without failing")
+
+        queued = call("POST", "/operations", actor="admin", status=202, data={
+            "operation": "install_windows", "releaseId": latest_entry["name"],
+            "targets": ["PC-AUDIT-1"], "useSavedAccount": True, "group": "audit-tokens"})
+        queued_id = queued["id"]
+        try:
+            mode_out = subprocess.run(
+                ["docker", "run", "--rm", "--network", "none", "--entrypoint", "stat",
+                 "-v", f"{requests_volume}:/requests", "postgres:17", "-c", "%a",
+                 f"/requests/{queued_id}.payload"], capture_output=True, text=True, check=True).stdout.strip()
+            expect(mode_out == "600", f"install payload file with credentials must be 0600, got {mode_out!r}")
+            req_json = subprocess.run(
+                ["docker", "run", "--rm", "--network", "none", "--entrypoint", "cat",
+                 "-v", f"{requests_volume}:/requests", "postgres:17",
+                 f"/requests/{queued_id}.json"], capture_output=True, text=True, check=True).stdout
+            expect("Synthetic precheck password phrase 77" not in req_json,
+                   "saved install password is never written into request metadata json")
+
+            tokens_for_group = [row for row in call("GET", "/enrollment-tokens", actor="admin")
+                               if row["group"] == "audit-tokens"]
+            expect(len(tokens_for_group) == 1 and tokens_for_group[0]["reusable"] is False and
+                   len(tokens_for_group[0]["digest"]) == 64,
+                   f"accepted install issued one scoped one-time token: {tokens_for_group}")
+
+            call("POST", "/operations", actor="admin", status=409, data={
+                "operation": "install_windows", "releaseId": latest_entry["name"],
+                "targets": ["PC-AUDIT-2"], "useSavedAccount": True, "group": "audit-orphan-group"})
+            orphan_tokens = [row for row in call("GET", "/enrollment-tokens", actor="admin")
+                             if row["group"] == "audit-orphan-group"]
+            expect(orphan_tokens == [],
+                   f"409-rejected install must not leave orphan enrollment tokens behind: {orphan_tokens}")
+
+            tok_digest = tokens_for_group[0]["digest"]
+            call("DELETE", f"/enrollment-tokens/{tok_digest}", actor="analyst", status=403)
+            call("DELETE", f"/enrollment-tokens/{tok_digest}", actor="admin", status=204)
+            expect(all(row["digest"] != tok_digest for row in call("GET", "/enrollment-tokens", actor="admin")),
+                   "revoked enrollment token removed from active list")
+        finally:
+            host_files(f"rm -f -- /requests/{queued_id}.json /requests/{queued_id}.payload")
     finally:
         try:
             call("DELETE", account, actor="admin", status=204)
@@ -3142,6 +3191,62 @@ def verify_asset_groups_precheck_and_bundle(call, config, directory, latest_entr
     call("GET", "/client-releases/ad-bundle", actor="analyst", status=403)
     call("GET", "/client-releases/ad-bundle", status=401)
     call("GET", params("/client-releases/ad-bundle", group="x" * 81), actor="admin", status=400)
+
+    # Enrollment token inventory and revocation API (manage only).
+    call("GET", "/enrollment-tokens", status=401)
+    call("GET", "/enrollment-tokens", actor="analyst", status=403)
+    call("DELETE", "/enrollment-tokens/not-a-digest", actor="admin", status=400)
+    single_token = call("POST", "/enrollment-tokens", actor="admin",
+                        data={"minutes": 15, "group": "single-revoke"})["token"]
+    single_digest = hashlib.sha256(single_token.encode()).hexdigest()
+    listed = call("GET", "/enrollment-tokens", actor="admin")
+    row = next((item for item in listed if item["digest"] == single_digest), None)
+    expect(row is not None and row["group"] == "single-revoke" and row["reusable"] is False and row["expiresAt"],
+           f"issued token appears in inventory by digest: {row}")
+    call("DELETE", f"/enrollment-tokens/{single_digest}", actor="admin", status=204)
+    call("DELETE", f"/enrollment-tokens/{single_digest}", actor="admin", status=404)
+    call("POST", "/enroll", status=401,
+         data={"token": single_token, "hostname": "revoked-one-time-pc", "os": "Windows test", "version": "0.40.1"})
+
+    # Revoking a leaked shared AD bundle key blocks new enrollments without breaking installed agents.
+    bundle_digest = hashlib.sha256(enrollment_key.encode()).hexdigest()
+    expect(any(item["digest"] == bundle_digest and item["reusable"] is True
+               for item in call("GET", "/enrollment-tokens", actor="admin")),
+           "AD bundle reusable key is visible as reusable in token inventory")
+    call("DELETE", f"/enrollment-tokens/{bundle_digest}", actor="admin", status=204)
+    call("POST", "/enroll", status=401,
+         data={"token": enrollment_key, "hostname": "after-bundle-revoke", "os": "Windows test", "version": latest_version})
+    call("POST", "/device/heartbeat", key=first["deviceToken"], status=204,
+         data={"version": latest_version, "policyVersion": 0, "queueDepth": 0, "error": "", "sourceStatus": {}})
+
+    # Batch account-name backfill maps two different SIDs to their own events in one heartbeat.
+    batch_group = "Batch Account Scope"
+    call("POST", "/policies", actor="owner", data=dict(enabled=True, categories=["application"],
+        applications=["explorer.exe"], group=batch_group, description="Synthetic batch backfill"))
+    batch_token = call("POST", "/enrollment-tokens", actor="admin",
+                       data={"minutes": 5, "group": batch_group})["token"]
+    batch_dev = call("POST", "/enroll",
+                     data={"token": batch_token, "hostname": "batch-account-pc", "os": "Windows 11", "version": latest_version})
+    sid_a = "S-1-5-21-99-1-1001"
+    sid_b = "S-1-5-21-99-1-1002"
+    ev_a, ev_b = uuid.uuid4(), uuid.uuid4()
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+    ingested = call("POST", "/device/events", key=batch_dev["deviceToken"], data={"events": [
+        {"id": str(ev_a), "occurredAt": now_iso, "category": "application", "source": "windows-session",
+         "account": sid_a.upper(), "session": "1", "action": "foreground-entered", "result": "observed",
+         "context": {"application": "explorer.exe"}},
+        {"id": str(ev_b), "occurredAt": now_iso, "category": "application", "source": "windows-session",
+         "account": sid_b, "session": "1", "action": "foreground-entered", "result": "observed",
+         "context": {"application": "explorer.exe"}},
+    ]})
+    expect(ingested.get("accepted") == 2, f"both batch backfill events accepted: {ingested}")
+    call("POST", "/device/heartbeat", key=batch_dev["deviceToken"], status=204,
+         data={"version": latest_version, "policyVersion": 0, "queueDepth": 0, "error": "", "sourceStatus": {},
+               "accounts": {sid_a: "Alpha Batch User", sid_b: "Beta Batch User"}})
+    rows = {r["id"]: r for r in call("GET", params("/events", deviceId=batch_dev["deviceId"]), actor="owner")}
+    expect(rows[str(ev_a)]["accountName"] == "Alpha Batch User" and
+           rows[str(ev_b)]["accountName"] == "Beta Batch User",
+           "batched heartbeat backfill assigns distinct display names to matching accounts")
 
 
 def smoke(config):

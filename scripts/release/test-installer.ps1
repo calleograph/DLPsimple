@@ -91,6 +91,11 @@ try {
             $actionArgs[0] -notmatch ' -Download$' -or $actionArgs[1] -notmatch ' -Apply$') {
             throw 'Задача автообновления должна выполнять загрузку и установку отдельными действиями.'
         }
+        if ([string]$autoUpdateTask.Settings.MultipleInstances -ne 'IgnoreNew' -or
+            -not $autoUpdateTask.Settings.StartWhenAvailable -or
+            [Xml.XmlConvert]::ToTimeSpan([string]$autoUpdateTask.Settings.ExecutionTimeLimit).TotalMinutes -ne 60) {
+            throw 'Задача автообновления должна иметь StartWhenAvailable, IgnoreNew и лимит времени 60 минут.'
+        }
         $autoUpdatePath = Join-Path $program 'AutoUpdateClient.ps1'
         if (!(Test-Path -LiteralPath $autoUpdatePath -PathType Leaf)) {
             throw 'Установщик не установил скрипт автообновления.'

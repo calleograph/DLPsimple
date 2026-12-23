@@ -159,9 +159,19 @@ def load_payload(path, mode):
             raise SystemExit(fail("Не выдан код регистрации для компьютера " + target + "."))
     origin = origin.rstrip("/")
     parsed = urllib.parse.urlsplit(origin)
+    port_valid = True
+    try:
+        port = parsed.port
+        if port is not None and not 1 <= port <= 65535:
+            port_valid = False
+    except ValueError:
+        port_valid = False
+    netloc_ok = re.fullmatch(
+        r"(?:[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?|\[[0-9A-Fa-f:]+\])(?::[0-9]{1,5})?", parsed.netloc)
     if (parsed.scheme != "https" or not parsed.netloc or parsed.username is not None or
             parsed.password is not None or parsed.path not in ("", "/") or
-            parsed.query or parsed.fragment or any(ch.isspace() for ch in origin)):
+            parsed.query or parsed.fragment or any(ch.isspace() for ch in origin) or
+            not port_valid or not netloc_ok):
         raise SystemExit(fail("Некорректный основной адрес сервера в параметрах установки."))
     result.update({"package": package, "origin": origin + "/", "tokens": mapping})
     return result
@@ -229,6 +239,11 @@ function Restart-Clients {
     }
 }
 try {
+    & icacls.exe $work /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' /grant:r '*S-1-5-32-544:(OI)(CI)F' | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Result ('ERROR:icacls work ' + $LASTEXITCODE)
+        exit 1
+    }
     if ($mode -eq 'install') {
         if (!(Test-Path -LiteralPath $programData -PathType Container)) {
             New-Item -ItemType Directory -Path $programData -Force | Out-Null
@@ -403,7 +418,7 @@ finally {
 }
 """
     return (template.replace("@@ID@@", job_prefix).replace("@@MODE@@", mode)
-            .replace("@@PACKAGE@@", package_filename).replace("@@ORIGIN@@", server_origin))
+            .replace("@@PACKAGE@@", package_filename).replace("@@ORIGIN@@", server_origin.replace("'", "''")))
 
 def task_xml(script_path):
     template = """<?xml version="1.0" encoding="UTF-16"?>
@@ -718,7 +733,11 @@ def main():
     completed = 0
     success_message = SUCCESS_UNINSTALL_MESSAGE if mode == "uninstall" else SUCCESS_INSTALL_MESSAGE
     suffixes = dns_suffixes(payload.get("origin"))
+    job_deadline = time.monotonic() + 3600
     for target in payload["targets"]:
+        if time.monotonic() >= job_deadline:
+            print(f"TARGET {target}: ошибка — превышен общий лимит времени задания (60 минут)", flush=True)
+            continue
         token = payload["tokens"][target.lower()] if mode == "install" else None
         endpoint = resolve_endpoint(target, suffixes)
         try:

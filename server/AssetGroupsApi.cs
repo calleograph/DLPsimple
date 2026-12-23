@@ -26,7 +26,8 @@ internal static class AssetGroupsApi
             return false;
         try
         {
-            return new FileInfo(Path.Combine(Administration.ReleaseDir(), name)) is { Exists: true, LinkTarget: null };
+            return new FileInfo(Path.Combine(Administration.ReleaseDir(), name)) is { Exists: true, LinkTarget: null } info &&
+                info.Length == item.MsiSize;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -51,9 +52,12 @@ internal static class AssetGroupsApi
         if (!info.Exists || info.LinkTarget is not null || info.Length != msiSize)
             throw new RequestError("Файл MSI не прошёл проверку целостности.", 409);
 
-        await using var db = await store.Open(http.RequestAborted);
-        var origin = await Store.Scalar<string>(db, "SELECT public_origin FROM settings WHERE singleton");
-        if (string.IsNullOrWhiteSpace(origin)) origin = Store.Setting("DLP_PUBLIC_ORIGIN");
+        string origin;
+        await using (var dbRead = await store.Open(http.RequestAborted))
+        {
+            origin = await Store.Scalar<string>(dbRead, "SELECT public_origin FROM settings WHERE singleton") ?? "";
+            if (string.IsNullOrWhiteSpace(origin)) origin = Store.Setting("DLP_PUBLIC_ORIGIN");
+        }
         origin = Store.Origin(origin.Length > 0 ? origin : "https://" + http.Request.Host);
         if (!OriginPattern.IsMatch(origin))
             throw new RequestError("Основной адрес сервера должен быть HTTPS-адресом латиницей без пути и параметров.");
@@ -71,6 +75,9 @@ internal static class AssetGroupsApi
                     throw new RequestError("Файл MSI не прошёл проверку целостности.", 409);
                 await using var file = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None,
                     64 * 1024, FileOptions.SequentialScan);
+                // Set 0600 while the file is still empty, before writing the enrollment key.
+                if (OperatingSystem.IsLinux())
+                    File.SetUnixFileMode(temp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
                 using (var archive = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true))
                 {
                     var msiEntry = archive.CreateEntry(msiName, CompressionLevel.Fastest);
@@ -103,6 +110,7 @@ internal static class AssetGroupsApi
                 }
             }
 
+            await using var db = await store.Open(http.RequestAborted);
             await using var tx = await db.BeginTransactionAsync(http.RequestAborted);
             if (groupName.Length > 0)
                 await Store.Execute(db, """
@@ -234,6 +242,8 @@ internal static class AssetGroupsApi
 
             Сертификаты и доверие
             Установите корневой сертификат HTTPS-сервера через GPO в «Доверенные корневые центры сертификации». Для выпуска test-authenticode дополнительно импортируйте dlpsimple-test-signer.cer (из релиза на GitHub) в «Доверенные корневые центры сертификации» и «Доверенные издатели» — иначе строгая проверка Authenticode автообновления остановит установку пакета. Для промышленного контура используйте production-сертификат подписи.
+
+            Ключ регистрации (enrollmentKey) — общий многоразовый ключ на 10 лет. На установленной станции client.json доступен для чтения локальным пользователям (его читает агент в сеансе пользователя), поэтому не публикуйте архив и папку SYSVOL шире Domain Computers. Если ключ мог утечь, сформируйте новый комплект и отзовите прежний ключ через API: список активных дайджестов — GET /api/v1/enrollment-tokens (manage), отзыв — DELETE /api/v1/enrollment-tokens/<digest> (поле digest из ответа списка). Уже зарегистрированные агенты продолжают работать со своими индивидуальными ключами устройства.
 
             Группа и проверка
             {groupText}

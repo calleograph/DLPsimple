@@ -78,6 +78,7 @@ jobs:
           python3 tests/test-nextcloud-operations.py
           python3 tests/test-postfix-delivery.py
           python3 tests/test-maintenance-health.py
+          python3 tests/test-release-scripts.py
       - name: Test Unix agent and build the Linux package
         run: |
           python3 -m unittest discover -s agent/unix/tests -v

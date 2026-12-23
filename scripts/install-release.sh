@@ -11,11 +11,13 @@ if [[ ${1:-} == --help ]]; then
     cat <<'HELP'
 Использование:
   install-release.sh vX.Y.Z --verify-key ПУБЛИЧНЫЙ_PEM [--install-dir DIR]
-    [--assets-dir DIR] [--stage-only] [--no-maintenance] -- ПАРАМЕТРЫ_INSTALL.SH
+    [--assets-dir DIR] [--stage-only] [--bundle-only] [--no-maintenance] -- ПАРАМЕТРЫ_INSTALL.SH
 
 Каталог комплектов по умолчанию /opt/dlpsimple. --assets-dir использует
 локальные файлы релиза и уже загруженные образы PostgreSQL и Caddy.
 --stage-only сохраняет комплект и выводит проверенный идентификатор образа.
+--bundle-only (вместе с --stage-only или отдельно) сохраняет только проверенные
+скрипты и метаданные комплекта без скачивания server-image.tar.gz; образ не меняется.
 При первой установке от root в стандартные каталоги помощник обслуживания
 сервера включается автоматически через systemd. --no-maintenance пропускает этот шаг.
 HELP
@@ -30,6 +32,7 @@ verify_key=''
 assets_dir=''
 install_dir=/opt/dlpsimple
 stage_only=false
+bundle_only=false
 maintenance=true
 while (( $# )); do
     case "$1" in
@@ -42,6 +45,7 @@ while (( $# )); do
             esac
             shift 2 ;;
         --stage-only) stage_only=true; shift ;;
+        --bundle-only) bundle_only=true; stage_only=true; shift ;;
         --no-maintenance) maintenance=false; shift ;;
         --) shift; break ;;
         *) fail "Неизвестный параметр: $1. Параметры install.sh передавайте после --." ;;
@@ -75,7 +79,13 @@ prune_stale_bundles() {
         find "$install_dir" -mindepth 1 -maxdepth 1 -type d -name 'v*' -printf '%T@ %p\n' |
             sort -rn | tail -n +$((keep + 1)) | cut -d' ' -f2-
     )
+    local helper_exec=''
+    if [[ $EUID == 0 ]] && command -v systemctl >/dev/null 2>&1; then
+        helper_exec=$(systemctl show dlpsimple-maintenance.service -p ExecStart --value 2>/dev/null || true)
+    fi
     for stale in "${stale_bundles[@]}"; do
+        [[ "$stale" == "$install_dir/$tag" ]] && continue
+        [[ -n "$helper_exec" && "$helper_exec" == *"$stale/scripts/operations.sh"* ]] && continue
         case "$stale" in
             "$install_dir"/v*) rm -rf -- "$stale" ;;
         esac
@@ -92,7 +102,9 @@ if (( free_kib < auto_free_kib )); then
     free_kib=$(df -Pk -- "$install_dir" | awk 'END { print $4 }')
     [[ "$free_kib" =~ ^[0-9]+$ ]] || fail "Не удалось проверить свободное место для комплекта."
 fi
-(( free_kib >= 1048576 )) || fail "На разделе каталога комплектов нужен 1 ГиБ свободного места для загрузки."
+min_free_kib=1048576
+"$bundle_only" && min_free_kib=262144
+(( free_kib >= min_free_kib )) || fail "Недостаточно свободного места на разделе каталога комплектов."
 exec 8>"$install_dir/.install.lock"
 flock -n 8 || fail "В этот каталог уже устанавливается релиз."
 stage=$(mktemp -d -- "$install_dir/.download.XXXXXX")
@@ -126,7 +138,7 @@ get_asset SHA256SUMS.sig 16384
 verify SHA256SUMS
 
 bundle="dlpsimple-server-linux-$tag.tar.gz"
-python3 - "$stage/SHA256SUMS" "$bundle" >"$stage/expected" <<'PY'
+python3 - "$stage/SHA256SUMS" "$bundle" "$bundle_only" >"$stage/expected" <<'PY'
 import pathlib
 import re
 import sys
@@ -137,14 +149,19 @@ for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
     if not match or match[2] in checksums:
         raise SystemExit("Некорректный файл контрольных сумм релиза.")
     checksums[match[2]] = match[1]
-for name in (sys.argv[2], "server-image.tar.gz", "server-release.json", "server-release.json.sig"):
+required = [sys.argv[2], "server-release.json", "server-release.json.sig"]
+if sys.argv[3] != "true":
+    required.append("server-image.tar.gz")
+for name in required:
     if name not in checksums:
         raise SystemExit(f"В подписанных контрольных суммах отсутствует файл {name}.")
     print(f"{checksums[name]}  {name}")
 PY
 
 get_asset "$bundle" 67108864
-get_asset server-image.tar.gz 2147483648
+if ! "$bundle_only"; then
+    get_asset server-image.tar.gz 2147483648
+fi
 get_asset server-release.json 16384
 get_asset server-release.json.sig 16384
 (
@@ -171,6 +188,8 @@ PY
 )
 
 image="ghcr.io/calleograph/dlpsimple-server:$version"
+archive_ids=''
+if ! "$bundle_only"; then
 archive_ids=$(python3 - "$stage/server-image.tar.gz" "$image" <<'PY'
 import json
 import re
@@ -207,6 +226,7 @@ if "index.json" in metadata:
 print(" ".join(ids))
 PY
 )
+fi
 
 check_local_image() {
     local metadata id platform
@@ -231,14 +251,33 @@ mkdir -- "$staged_bundle"
     fail "Установочный архив не содержит комплект версии $version."
 mkdir -m 700 -- "$staged_bundle/.release"
 cp -- "$stage/"{SHA256SUMS,SHA256SUMS.sig,server-release.json,server-release.json.sig} "$staged_bundle/.release/"
-mv -- "$stage/$bundle" "$stage/server-image.tar.gz" "$staged_bundle/.release/"
+mv -- "$stage/$bundle" "$staged_bundle/.release/"
+if ! "$bundle_only"; then
+    mv -- "$stage/server-image.tar.gz" "$staged_bundle/.release/"
+fi
 
 destination="$install_dir/$tag"
 if [[ -e "$destination" || -L "$destination" ]]; then
     [[ -d "$destination" && ! -L "$destination" ]] ||
         fail "Каталог $destination недоступен."
-    diff -qr -- "$staged_bundle" "$destination" >/dev/null ||
+    diff -qr -x .release -- "$staged_bundle" "$destination" >/dev/null ||
         fail "В каталоге $destination уже находится другой комплект."
+    mkdir -p -- "$destination/.release"
+    for meta in "$staged_bundle/.release"/*; do
+        [[ -e "$destination/.release/$(basename "$meta")" ]] ||
+            cp -- "$(realpath "$meta")" "$destination/.release/$(basename "$meta")"
+    done
+fi
+
+if [[ ! -e "$destination" ]]; then
+    mv -T --no-clobber -- "$staged_bundle" "$destination"
+    [[ ! -e "$staged_bundle" ]] || fail "Каталог $destination уже создан другим процессом."
+fi
+
+if "$bundle_only"; then
+    printf 'Проверенные скрипты Linux-релиза сохранены (без образа): %s\n' "$destination" >&2
+    printf '%s\n' "$registry_digest"
+    exit 0
 fi
 
 for prerequisite in postgres:17 caddy:2-alpine; do
@@ -250,15 +289,10 @@ done
 if docker image inspect "$image" >/dev/null 2>&1; then
     check_local_image >/dev/null || fail "Тег $image уже занят другим образом."
 else
-    docker image load --input "$staged_bundle/.release/server-image.tar.gz" >&2
+    docker image load --input "$destination/.release/server-image.tar.gz" >&2
 fi
 verified_image=$(check_local_image) ||
     fail "Загруженный образ не соответствует подписанному комплекту."
-
-if [[ ! -e "$destination" ]]; then
-    mv -T --no-clobber -- "$staged_bundle" "$destination"
-    [[ ! -e "$staged_bundle" ]] || fail "Каталог $destination уже создан другим процессом."
-fi
 
 printf 'Проверенный комплект Linux-релиза сохранён: %s\n' "$destination" >&2
 if "$stage_only"; then

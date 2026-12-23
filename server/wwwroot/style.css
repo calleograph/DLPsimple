@@ -1776,6 +1776,7 @@ td { line-height: 1.32; }
   button, .button, .nav-link, summary { min-height: 40px !important; }
   .icon-button, .theme-control, .ws-cal-nav, .ws-action-menu > summary, .density-control, .column-sort { min-width: 40px !important; }
   input:not([type='checkbox']):not([type='radio']), select, textarea { min-height: 40px !important; font-size: 16px !important; }
+  .table-scroll input[type='checkbox'], input[type='checkbox'] { width: 24px; height: 24px; }
   .event-thumb { width: 72px; height: 40px !important; }
   .event-thumb.is-compact { width: 70px; }
   .chronology-modes label span { display: flex; align-items: center; justify-content: center; min-height: 40px; }

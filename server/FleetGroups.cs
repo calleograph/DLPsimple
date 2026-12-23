@@ -2,7 +2,7 @@ internal static class FleetGroups
 {
     private const string Known = """
         SELECT name FROM fleet_groups
-        UNION SELECT group_name FROM devices WHERE source_kind='windows' AND group_name<>''
+        UNION SELECT group_name FROM devices WHERE source_kind IN ('windows','linux','macos') AND group_name<>''
         UNION SELECT group_name FROM policies WHERE group_name<>''
         """;
 
