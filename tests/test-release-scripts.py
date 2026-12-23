@@ -381,6 +381,67 @@ curl() {{
                                capture_output=True, text=True, timeout=30)
             self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_apply_release_local_assets_partial_bundle_only_stage(self):
+        src = (ROOT / "scripts/apply-release.sh").read_text(encoding="utf-8")
+        start = src.index('        bundle_dir="$DLP_STATE_DIR/release-bundles"')
+        end = src.index('        base="https://github.com/', start)
+        block = src[start:end]
+        rel_files = ["SHA256SUMS", "SHA256SUMS.sig", "server-release.json", "server-release.json.sig",
+                     "dlpsimple-server-linux-v0.40.3.tar.gz", "server-image.tar.gz"]
+
+        with tempfile.TemporaryDirectory() as td:
+            state = Path(td)
+
+            def run_block(staged_only=False, create=True, omit_image=False, symlink_image=False, symlink_bundle=False):
+                import shutil
+                shutil.rmtree(state / "release-bundles", ignore_errors=True)
+                rel = state / "release-bundles/v0.40.3/.release"
+                if create:
+                    rel.mkdir(parents=True)
+                    for name in rel_files:
+                        if omit_image and name == "server-image.tar.gz":
+                            continue
+                        p = rel / name
+                        p.write_text("x\n", encoding="utf-8")
+                        if symlink_image and name == "server-image.tar.gz":
+                            p.unlink()
+                            target = state / "real-image.tar.gz"
+                            target.write_text("img", encoding="utf-8")
+                            p.symlink_to(target)
+                    if symlink_bundle:
+                        lb = state / "release-bundles/v0.40.3"
+                        lb.rename(state / "real-bundle")
+                        lb.symlink_to(state / "real-bundle", target_is_directory=True)
+                args = ["state", "update", "v0.40.3", "id", "arch", "pass", "key"] + (["--staged-only"] if staged_only else [])
+                harness = ("set -euo pipefail\n"
+                           "fail() { printf '%s\\n' \"$*\" >&2; exit 1; }\n"
+                           f"DLP_STATE_DIR={shlex.quote(str(state))} requested_version=0.40.3\n"
+                           "set -- " + " ".join(shlex.quote(a) for a in args) + "\n"
+                           + block + "\nprintf 'ASSETS:%s\\n' \"${asset_args[*]}\"\n")
+                return subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=15)
+
+            # Complete --stage-only set: use local --assets-dir.
+            r = run_block()
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(f"ASSETS:--assets-dir {state}/release-bundles/v0.40.3/.release", r.stdout)
+
+            # Partial --bundle-only pre-stage (no server-image.tar.gz): do NOT force --assets-dir, allow full merge.
+            r = run_block(omit_image=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("ASSETS:\n", r.stdout)
+
+            # Symlinked server-image.tar.gz never trusted via --assets-dir.
+            r = run_block(symlink_image=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("ASSETS:\n", r.stdout)
+
+            # Scheduled (--staged-only) with partial or missing bundle must refuse before network.
+            self.assertNotEqual(run_block(staged_only=True, omit_image=True).returncode, 0)
+            self.assertNotEqual(run_block(staged_only=True, create=False).returncode, 0)
+
+            # Symlink bundle directory itself is rejected in all modes.
+            self.assertNotEqual(run_block(symlink_bundle=True).returncode, 0)
+
     def test_caddyfile_accepts_forwarded_host_and_keeps_default_sni(self):
         caddy = (ROOT / "deploy/Caddyfile").read_text(encoding="utf-8")
         self.assertIn("default_sni {$DLP_HOST}", caddy)

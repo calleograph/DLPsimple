@@ -59,9 +59,22 @@ case "$operation" in
         if [[ -e "$local_bundle" || -L "$local_bundle" ]]; then
             [[ ! -L "$bundle_dir" && ! -L "$local_bundle" && ! -L "$local_bundle/.release" &&
                 -d "$local_bundle/.release" ]] || fail "Локальный комплект релиза недоступен."
-            asset_args=(--assets-dir "$local_bundle/.release")
-        elif [[ "${8:-}" == --staged-only ]]; then
-            fail "Для обновления по расписанию подготовьте утверждённый подписанный комплект $local_bundle."
+            # After run_apply_release pre-stages scripts via --bundle-only, .release has no server-image.tar.gz:
+            # use --assets-dir only for a complete --stage-only set so full staging merges the image archive.
+            local_assets_complete=true
+            for rel_file in SHA256SUMS SHA256SUMS.sig server-release.json server-release.json.sig \
+                "dlpsimple-server-linux-v$requested_version.tar.gz" server-image.tar.gz; do
+                if [[ ! -f "$local_bundle/.release/$rel_file" || -L "$local_bundle/.release/$rel_file" ]]; then
+                    local_assets_complete=false
+                    break
+                fi
+            done
+            if "$local_assets_complete"; then
+                asset_args=(--assets-dir "$local_bundle/.release")
+            fi
+        fi
+        if (( ! ${#asset_args[@]} )) && [[ "${8:-}" == --staged-only ]]; then
+            fail "Для обновления по расписанию подготовьте утверждённый подписанный комплект $local_bundle (с server-image.tar.gz в .release)."
         fi
         base="https://github.com/calleograph/DLPsimple/releases/download/v$requested_version"
         for asset in server-release.json server-release.json.sig; do
