@@ -1980,3 +1980,101 @@ td { line-height: 1.32; }
 .ag-bundle-form { width: 100%; }
 .ag-bundle-form .form-actions { min-width: 0; }
 .ag-bundle-form .button { flex: 1 1 auto; min-width: 0; max-width: 100%; white-space: normal; text-align: left; }
+
+/* Screenshot viewer */
+.dialog.ws-shot-viewer {
+  width: min(100% - 24px, 1440px);
+  max-width: calc(100% - 24px);
+  height: min(calc(100dvh - 24px), 1024px);
+  max-height: calc(100dvh - 24px);
+}
+.ws-shot-viewer .ws-dialog-shell { height: 100%; max-height: none; }
+.ws-lightbox-head { flex-wrap: wrap; align-items: center; }
+.ws-lightbox-title { flex: 1 1 220px; min-width: 0; }
+.ws-lightbox-tools { flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+.ws-shot-viewer .ws-lightbox-tools .button,
+.ws-shot-viewer .ws-lightbox-tools .icon-button { flex: none; min-height: 40px; }
+.ws-lightbox-tools .icon-button { min-width: 40px; }
+.ws-lightbox-zoom-value { min-width: 58px; padding-inline: 8px; font-variant-numeric: tabular-nums; }
+.ws-shot-viewer .ws-lightbox-body {
+  flex: 1 1 auto; min-height: 0; padding: 0; overflow: hidden;
+  display: flex; flex-direction: column; gap: 0; align-items: stretch; justify-items: stretch;
+}
+.ws-lightbox-viewport {
+  position: relative; flex: 1 1 auto; min-height: 0; overflow: auto; display: flex;
+  padding: 12px; background: var(--muted-surface); outline-offset: -4px; overscroll-behavior: contain;
+}
+.ws-lightbox-viewport.is-zoomed { cursor: grab; touch-action: none; }
+.ws-lightbox-viewport.is-panning { cursor: grabbing; }
+.ws-lightbox-stage {
+  flex: none; margin: auto; line-height: 0; border-radius: 6px; overflow: hidden;
+  background: var(--surface); box-shadow: var(--shadow);
+}
+.ws-lightbox-stage[hidden] { display: none; }
+.ws-shot-viewer .ws-lightbox-img {
+  display: block; width: auto; height: auto; max-width: none; max-height: none;
+  border-radius: 0; background: var(--surface); user-select: none; -webkit-user-drag: none;
+}
+.ws-shot-viewer .ws-lightbox-status { padding: 10px 14px; flex: none; }
+.ws-lightbox-nav {
+  flex: none; display: grid; gap: 8px; min-width: 0;
+  padding: 8px 12px 10px; border-top: 1px solid var(--border); background: var(--surface);
+}
+.ws-lightbox-nav[hidden] { display: none; }
+.ws-lightbox-timeline { display: grid; gap: 3px; cursor: pointer; border-radius: 6px; outline-offset: 2px; }
+.ws-lightbox-timeline-labels {
+  display: flex; justify-content: space-between; gap: 12px;
+  color: var(--muted); font-size: max(11px, .72rem); font-variant-numeric: tabular-nums;
+}
+.ws-lightbox-canvas { display: block; width: 100%; height: 32px; border-radius: 6px; }
+.ws-lightbox-note { margin: 0; color: var(--muted); font-size: max(11px, .72rem); }
+.ws-lightbox-note[hidden] { display: none; }
+.ws-lightbox-strip {
+  position: relative; display: flex; gap: 6px; overflow-x: auto; overflow-y: hidden;
+  padding: 2px 2px 4px; scrollbar-width: thin; overscroll-behavior-x: contain;
+}
+.ws-lightbox-slide {
+  flex: 0 0 auto; display: grid; gap: 2px; padding: 3px; border: 1px solid transparent;
+  border-radius: 6px; background: var(--muted-surface); color: var(--muted);
+  font: inherit; cursor: pointer;
+}
+.ws-lightbox-slide:hover { border-color: var(--border-form); color: var(--ink); }
+.ws-lightbox-slide[aria-current='true'] { border-color: var(--accent); background: var(--accent-wash); color: var(--accent); }
+.ws-lightbox-slide:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.ws-lightbox-slide-img { display: block; width: 96px; height: 54px; object-fit: cover; border-radius: 4px; background: var(--surface); }
+.ws-lightbox-slide-time { font-size: max(10px, .68rem); text-align: center; font-variant-numeric: tabular-nums; }
+.dialog.ws-shot-viewer.is-expanded {
+  inset: 0; width: 100vw; max-width: none; height: 100dvh; max-height: none;
+  margin: 0; border: 0; border-radius: 0; padding: 0;
+}
+.ws-shot-viewer.is-expanded .ws-dialog-shell { height: 100dvh; max-height: 100dvh; }
+
+@media (max-width: 760px) {
+  .ws-lightbox-fs-label { display: none; }
+  .ws-lightbox-title { flex-basis: 100%; }
+  .ws-shot-viewer .ws-lightbox-tools { width: 100%; justify-content: space-between; }
+  .ws-lightbox-canvas { height: 28px; }
+  .ws-lightbox-slide-img { width: 76px; height: 44px; }
+}
+@media (max-width: 560px) {
+  .dialog.ws-shot-viewer {
+    width: min(100% - 12px, 1440px);
+    max-width: calc(100% - 12px);
+    height: min(calc(100dvh - 12px), 1024px);
+    max-height: calc(100dvh - 12px);
+  }
+  .ws-shot-viewer .ws-lightbox-head { padding: 8px 9px; gap: 6px; }
+  .ws-shot-viewer .ws-lightbox-tools { gap: 2px; }
+  .ws-shot-viewer .ws-lightbox-tools .button { padding-inline: 6px; min-width: 40px; min-height: 40px; }
+  .ws-shot-viewer .ws-lightbox-tools .icon-button { min-height: 40px; min-width: 40px; }
+  .ws-lightbox-zoom-value { min-width: 50px; padding-inline: 6px; }
+  .ws-lightbox-viewport { padding: 8px; }
+  .ws-lightbox-nav { padding: 6px 8px 8px; gap: 5px; }
+  .ws-lightbox-slide-img { width: 68px; height: 40px; }
+  .ws-lightbox-slide-time { font-size: max(10px, .64rem); }
+  .ws-lightbox-timeline-labels { font-size: max(10px, .66rem); }
+}
+@media (max-width: 380px) {
+  .ws-shot-viewer .ws-lightbox-tools { gap: 1px; }
+  .ws-shot-viewer .ws-lightbox-tools .button { padding-inline: 5px; }
+}

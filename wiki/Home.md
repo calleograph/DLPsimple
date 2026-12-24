@@ -2,7 +2,7 @@
 
 DLPsimple — self-hosted система DLP, мониторинга рабочих станций и расследования инцидентов информационной безопасности. Она собирает разрешённые политикой события с Windows-станций, Linux/macOS-агентов, управляемого браузера Chromium и корпоративных систем, проверяет передачу документов на подключённых каналах и объединяет данные в хронологию, инциденты, дела расследований и отчёты.
 
-Документация описывает [выпуск v0.40.3](https://github.com/calleograph/DLPsimple/releases/tag/v0.40.3) (схема БД 52). [Журнал изменений](https://github.com/calleograph/DLPsimple/blob/main/CHANGELOG.md) · [Репозиторий](https://github.com/calleograph/DLPsimple) · [Выпуски](https://github.com/calleograph/DLPsimple/releases)
+Документация описывает [выпуск v0.41.0](https://github.com/calleograph/DLPsimple/releases/tag/v0.41.0) (схема БД 52). [Журнал изменений](https://github.com/calleograph/DLPsimple/blob/main/CHANGELOG.md) · [Репозиторий](https://github.com/calleograph/DLPsimple) · [Выпуски](https://github.com/calleograph/DLPsimple/releases)
 
 ## С чего начать
 

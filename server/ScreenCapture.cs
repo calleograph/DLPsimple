@@ -13,6 +13,7 @@ internal static partial class ScreenCapture
         api.MapPost("/device/screenshots/{id:guid}", Submit).RequireRateLimiting("capture");
         api.MapGet("/screenshots/{id:guid}", Read).RequireAuthorization("owner");
         api.MapGet("/fleet/devices/{deviceId:guid}/screenshots", ListForDevice).RequireAuthorization("manage");
+        api.MapGet("/fleet/devices/{deviceId:guid}/screenshots/timeline", TimelineForDevice).RequireAuthorization("manage");
         api.MapGet("/fleet/devices/{deviceId:guid}/screenshots/{id:guid}", ReadForDevice).RequireAuthorization("owner");
         api.MapDelete("/fleet/devices/{deviceId:guid}/screenshots/{id:guid}", DeleteForDevice).RequireAuthorization("manage");
         api.MapPost("/fleet/devices/{deviceId:guid}/screenshots/delete", DeleteRange).RequireAuthorization("manage");
@@ -133,6 +134,44 @@ internal static partial class ScreenCapture
                 ORDER BY occurred_at DESC,id DESC) FROM entries),'[]'::jsonb))::text
             FROM totals t
             """, deviceId, (currentPage - 1) * pageSize, pageSize, currentPage));
+    }
+
+    private static async Task<IResult> TimelineForDevice(Guid deviceId, Guid? around, HttpContext http, Store store)
+    {
+        await using var db = await store.Open(http.RequestAborted);
+        if (!await Store.Scalar<bool>(db, "SELECT EXISTS(SELECT 1 FROM devices WHERE id=$1)", deviceId))
+            throw new RequestError("Компьютер не найден.", 404);
+        await Store.Audit(db, Accounts.Actor(http), "view_device_screenshots", deviceId.ToString());
+        // Ограничиваем ленту 5000 снимками с каждой стороны от открытого, чтобы не отдавать весь архив.
+        return Results.Ok(await Store.Json(db, """
+            WITH target AS (
+              SELECT e.occurred_at,s.id FROM screenshots s JOIN events e ON e.id=s.id
+              WHERE e.device_id=$1 AND s.id=$2::uuid
+            ), older AS (
+              SELECT s.id,e.occurred_at,s.account,s.account_name
+              FROM screenshots s JOIN events e ON e.id=s.id
+              WHERE e.device_id=$1 AND (
+                NOT EXISTS(SELECT 1 FROM target)
+                OR (e.occurred_at,s.id) <= (SELECT occurred_at,id FROM target))
+              ORDER BY e.occurred_at DESC,s.id DESC LIMIT 5001
+            ), newer AS (
+              SELECT s.id,e.occurred_at,s.account,s.account_name
+              FROM screenshots s JOIN events e ON e.id=s.id
+              WHERE e.device_id=$1 AND EXISTS(SELECT 1 FROM target)
+                AND (e.occurred_at,s.id) > (SELECT occurred_at,id FROM target)
+              ORDER BY e.occurred_at ASC,s.id ASC LIMIT 5001
+            ), older_trim AS (
+              SELECT * FROM older ORDER BY occurred_at DESC,id DESC LIMIT 5000
+            ), newer_trim AS (
+              SELECT * FROM newer ORDER BY occurred_at ASC,id ASC LIMIT 5000
+            ), chosen AS (
+              SELECT * FROM older_trim UNION ALL SELECT * FROM newer_trim
+            )
+            SELECT jsonb_build_object(
+              'truncated',(SELECT count(*) FROM older) > 5000 OR (SELECT count(*) FROM newer) > 5000,
+              'items',coalesce((SELECT jsonb_agg(jsonb_build_object('id',id,'occurredAt',occurred_at,
+                'account',account,'accountName',account_name) ORDER BY occurred_at,id) FROM chosen),'[]'::jsonb))::text
+            """, deviceId, around));
     }
 
     private static async Task<IResult> DeleteForDevice(Guid deviceId, Guid id, HttpContext http, Store store)

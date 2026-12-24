@@ -131,7 +131,8 @@ function eventDetail(event, { caseId, forSubject, canReadScreenshots } = {}) {
     h('ul', { class: 'event-materials' }, materials), event.moreMaterials && h('a', { href: `#cases/${id(caseId)}` }, 'Открыть все материалы дела')),
   screenshotUrl && h('div', { class: 'actions' },
     button('Открыть снимок экрана', { symbol: 'images', onclick: () => openScreenshotDialog({
-      src: screenshotUrl, deviceName: event.eventHostname || event.deliveryHostname || event.hostname || '',
+      src: screenshotUrl, deviceId: event.deviceId, screenshotId: event.context.screenshotId,
+      deviceName: event.eventHostname || event.deliveryHostname || event.hostname || '',
       userName: person, occurredAt: event.occurredAt,
     }) })),
   event.context?.recordingId && h('div', { class: 'actions' },
@@ -789,8 +790,8 @@ function userActivityView(subject, { canReadScreenshots = false } = {}) {
                 const src = apiPath(`/fleet/devices/${id(item.deviceId)}/screenshots/${id(item.context.screenshotId)}`);
                 const caption = `${date(item.occurredAt)} · ${hostOf(item) || '—'} · ${eventPerson(item)}`;
                 return h('button', { type: 'button', class: 'user-shot', title: 'Открыть снимок экрана',
-                  onclick: () => openScreenshotDialog({ src, deviceName: hostOf(item), userName: eventPerson(item),
-                    occurredAt: item.occurredAt }) },
+                  onclick: () => openScreenshotDialog({ src, deviceId: item.deviceId, screenshotId: item.context.screenshotId,
+                    deviceName: hostOf(item), userName: eventPerson(item), occurredAt: item.occurredAt }) },
                   h('img', { src, alt: caption, loading: 'lazy', decoding: 'async' }),
                   h('span', {}, caption));
               }))

@@ -225,6 +225,7 @@ function openLightbox(item, device) {
   if (!screenshotId) return;
   openScreenshotDialog({
     src: apiPath(`/fleet/devices/${id(device.id)}/screenshots/${id(screenshotId)}`),
+    deviceId: device.id, screenshotId,
     deviceName: item.eventHostname || device.hostname || '',
     userName: eventPerson(item),
     occurredAt: item.occurredAt,

@@ -137,6 +137,13 @@ def smoke(config, scratch):
     assert listing["total"] >= 3 and listing["inCases"] == 1 and listing["retentionDays"] == 14
     assert listing["totalBytes"] == sum(item["size"] for item in listing["items"])
     assert any(item["id"] == str(screenshot_id) and item["inCase"] for item in listing["items"])
+    call("GET", screenshots_path + "/timeline", actor="reader", status=403)
+    call("GET", "/fleet/devices/" + str(uuid.uuid4()) + "/screenshots/timeline", actor="owner", status=404)
+    timeline = call("GET", screenshots_path + "/timeline?around=" + str(screenshot_id), actor="owner")
+    assert timeline["truncated"] is False and len(timeline["items"]) >= 3
+    times = [item["occurredAt"] for item in timeline["items"]]
+    assert times == sorted(times), "timeline must be ordered by time ascending"
+    assert any(item["id"] == str(screenshot_id) and item["account"] == ACCOUNT for item in timeline["items"])
     call("DELETE", screenshots_path + "/" + str(screenshot_id), actor="owner", status=409)
     deleted = call("DELETE", screenshots_path + "/" + trigger_shots[0], actor="owner")
     assert deleted == {"deleted": 1, "bytes": len(jpeg), "kept": 0}

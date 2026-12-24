@@ -47,6 +47,10 @@ const icons = {
   retention: 'M4 7h16v13H4z M4 7l2-3h12l2 3 M9 12h6',
   'asset-groups': 'M12 3l9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5',
   more: 'M5 12h.01 M12 12h.01 M19 12h.01',
+  'zoom-in': 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z M16 16l5 5 M11 8v6 M8 11h6',
+  'zoom-out': 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z M16 16l5 5 M8 11h6',
+  expand: 'M8 3H3v5 M16 3h5v5 M8 21H3v-5 M16 21h5v-5',
+  collapse: 'M3 8h5V3 M21 8h-5V3 M3 16h5v5 M21 16h-5v5',
 };
 
 export function icon(name, size = 20) {
@@ -381,6 +385,7 @@ export function eventThumb(event, { canReadScreenshots = false, userName = '', c
   const control = h('button', { type: 'button', class: `event-thumb${compact ? ' is-compact' : ''}`,
     title: 'Открыть снимок экрана', 'aria-label': 'Открыть снимок экрана',
     onclick: eventClick => { eventClick.stopPropagation(); openScreenshotDialog({ src,
+      deviceId: event.deviceId, screenshotId,
       deviceName: event.eventHostname || event.deliveryHostname || event.hostname || '', userName,
       occurredAt: event.occurredAt }); } }, image);
   image.addEventListener('error', () => {
@@ -392,24 +397,545 @@ export function eventThumb(event, { canReadScreenshots = false, userName = '', c
   return control;
 }
 
-export function openScreenshotDialog({ src, deviceName = '', userName = '', occurredAt, alt = '' }) {
-  const image = h('img', { class: 'ws-lightbox-img', src,
-    alt: alt || `Снимок экрана${occurredAt ? ' за ' + date(occurredAt) : ''}` });
+const shotAxisTime = new Intl.DateTimeFormat('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const shotSlideTime = new Intl.DateTimeFormat('ru-RU', { hour: '2-digit', minute: '2-digit' });
+
+function shotFormat(value, formatter) {
+  const parsed = value ? new Date(value) : null;
+  return parsed && !Number.isNaN(parsed.valueOf()) ? formatter.format(parsed) : '—';
+}
+
+export function openScreenshotDialog({ src, deviceId = '', screenshotId = '', deviceName = '', userName = '', occurredAt, alt = '' }) {
+  const initialItem = { id: screenshotId || '', occurredAt: occurredAt || null, accountName: userName || '', account: '' };
+  let items = [initialItem];
+  let currentIndex = 0;
+  let current = initialItem;
+  let zoom = 1;
+  let naturalWidth = 0;
+  let naturalHeight = 0;
+  let desiredSrc = src;
+  let expanded = false;
+  let closed = false;
+  let dragging = null;
+  let stripWindow = { start: -1, end: -1 };
+  let fullscreenGuardUntil = 0;
+
+  const viewport = h('div', {
+    class: 'ws-lightbox-viewport', tabindex: '0', role: 'region',
+    'aria-label': 'Область просмотра снимка: колесо мыши — масштаб, перетаскивание — перемещение',
+  });
+  const image = h('img', {
+    class: 'ws-lightbox-img', src, draggable: 'false',
+    alt: alt || `Снимок экрана${occurredAt ? ' за ' + date(occurredAt) : ''}`,
+  });
+  const stage = h('div', { class: 'ws-lightbox-stage' }, image);
   const status = h('div', { class: 'ws-lightbox-status', role: 'status' });
-  image.addEventListener('error', () => status.replaceChildren(h('p', { class: 'notice error' },
-    'Не удалось загрузить снимок. Возможно, он удалён по сроку хранения.')));
-  image.addEventListener('load', () => status.replaceChildren());
-  const subtitle = [deviceName, userName, occurredAt ? date(occurredAt) : null].filter(Boolean).join(' · ');
-  const dialog = h('dialog', { class: 'dialog ws-modal ws-lightbox', 'aria-label': 'Снимок экрана' },
+  viewport.append(stage);
+
+  const subtitle = h('p', { class: 'ws-dialog-sub' });
+  const prevButton = h('button', { type: 'button', class: 'icon-button', title: 'Предыдущий снимок (←)',
+    'aria-label': 'Предыдущий снимок', onclick: () => selectIndex(currentIndex - 1) }, icon('back', 18));
+  const nextButton = h('button', { type: 'button', class: 'icon-button', title: 'Следующий снимок (→)',
+    'aria-label': 'Следующий снимок', onclick: () => selectIndex(currentIndex + 1) }, icon('arrow', 18));
+  const zoomOutButton = h('button', { type: 'button', class: 'icon-button', title: 'Уменьшить (не меньше исходного размера)',
+    'aria-label': 'Уменьшить снимок', onclick: () => setZoom(zoom / 1.25) }, icon('zoom-out', 18));
+  const zoomResetButton = h('button', { type: 'button', class: 'button quiet ws-lightbox-zoom-value',
+    title: 'Вернуть исходный масштаб (снимок целиком)', 'aria-label': 'Вернуть исходный масштаб',
+    onclick: () => setZoom(1) }, '100%');
+  const zoomInButton = h('button', { type: 'button', class: 'icon-button', title: 'Увеличить',
+    'aria-label': 'Увеличить снимок', onclick: () => setZoom(zoom * 1.25) }, icon('zoom-in', 18));
+  const fullscreenLabel = h('span', { class: 'ws-lightbox-fs-label' }, 'Во весь экран');
+  const fullscreenButton = h('button', { type: 'button', class: 'button quiet', title: 'Открыть на весь экран',
+    'aria-label': 'Открыть на весь экран', 'aria-pressed': 'false', onclick: () => void toggleFullscreen() },
+    icon('expand', 17), fullscreenLabel);
+  const closeButton = button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() });
+
+  const timelineFrom = h('span', {});
+  const timelineTo = h('span', {});
+  const timelineLabels = h('div', { class: 'ws-lightbox-timeline-labels' }, timelineFrom, timelineTo);
+  const canvas = h('canvas', { class: 'ws-lightbox-canvas', 'aria-hidden': 'true' });
+  const timeline = h('div', { class: 'ws-lightbox-timeline', role: 'slider', tabindex: '0',
+    'aria-label': 'Линия времени снимков', 'aria-valuemin': '1', 'aria-valuemax': '1', 'aria-valuenow': '1' },
+    timelineLabels, canvas);
+  const timelineNote = h('p', { class: 'ws-lightbox-note', hidden: true });
+  const strip = h('div', { class: 'ws-lightbox-strip', role: 'group', 'aria-label': 'Лента снимков' });
+  const footer = h('footer', { class: 'ws-lightbox-nav', hidden: true }, timeline, timelineNote, strip);
+  const dialog = h('dialog', { class: 'dialog ws-modal ws-lightbox ws-shot-viewer', 'aria-label': 'Снимок экрана' },
     h('div', { class: 'ws-dialog-shell' },
-      h('header', { class: 'ws-dialog-head' }, h('div', {},
-        h('h2', {}, 'Снимок экрана'),
-        h('p', { class: 'ws-dialog-sub' }, subtitle)),
-        button('Закрыть', { tone: 'quiet', onclick: () => dialog.close() })),
-      h('div', { class: 'ws-lightbox-body' }, image, status)));
-  dialog.addEventListener('close', () => dialog.remove(), { once: true });
+      h('header', { class: 'ws-dialog-head ws-lightbox-head' },
+        h('div', { class: 'ws-lightbox-title' }, h('h2', {}, 'Снимок экрана'), subtitle),
+        h('div', { class: 'actions ws-lightbox-tools' },
+          prevButton, nextButton, zoomOutButton, zoomResetButton, zoomInButton, fullscreenButton, closeButton)),
+      h('div', { class: 'ws-lightbox-body' }, viewport, status),
+      footer));
+
+  function itemTime(item) {
+    const value = Date.parse(item?.occurredAt || '');
+    return Number.isFinite(value) ? value : 0;
+  }
+  function itemSrc(item) {
+    if (item === initialItem) return src;
+    if (deviceId && item?.id) return apiPath(`/fleet/devices/${id(deviceId)}/screenshots/${id(item.id)}`);
+    return src;
+  }
+  function displayName(item) {
+    return accountDisplay({ accountName: item?.accountName, account: item?.account }) ||
+      (item?.id === screenshotId ? userName : '');
+  }
+  function updateNav() {
+    prevButton.disabled = currentIndex <= 0;
+    nextButton.disabled = currentIndex < 0 || currentIndex >= items.length - 1;
+    if (prevButton.disabled && document.activeElement === prevButton)
+      (nextButton.disabled ? zoomResetButton : nextButton).focus({ preventScroll: true });
+    else if (nextButton.disabled && document.activeElement === nextButton)
+      (prevButton.disabled ? zoomResetButton : prevButton).focus({ preventScroll: true });
+  }
+  function renderCurrent() {
+    const parts = [deviceName, current ? displayName(current) : userName,
+      current?.occurredAt ? date(current.occurredAt) : null].filter(Boolean);
+    if (items.length > 1 && currentIndex >= 0) parts.push(`${currentIndex + 1} из ${items.length}`);
+    subtitle.textContent = parts.join(' · ') || 'Снимок экрана';
+    image.alt = alt || `Снимок экрана${current?.occurredAt ? ' за ' + date(current.occurredAt) : ''}`;
+    updateNav();
+  }
+  function updateZoomUi() {
+    zoomResetButton.textContent = `${Math.round(zoom * 100)}%`;
+    zoomOutButton.disabled = zoom <= 1.0001;
+    zoomInButton.disabled = zoom >= 7.999;
+    viewport.classList.toggle('is-zoomed', zoom > 1.0001);
+    if (zoomOutButton.disabled && document.activeElement === zoomOutButton)
+      (zoomInButton.disabled ? zoomResetButton : zoomInButton).focus({ preventScroll: true });
+    else if (zoomInButton.disabled && document.activeElement === zoomInButton)
+      (zoomOutButton.disabled ? zoomResetButton : zoomOutButton).focus({ preventScroll: true });
+  }
+  function updateImageSize() {
+    if (!naturalWidth || !naturalHeight) return;
+    const style = getComputedStyle(viewport);
+    const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+    const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+    const availW = Math.max(40, viewport.clientWidth - padX);
+    const availH = Math.max(40, viewport.clientHeight - padY);
+    const fitScale = Math.min(1, availW / naturalWidth, availH / naturalHeight);
+    const width = Math.max(1, Math.round(naturalWidth * fitScale * zoom));
+    const height = Math.max(1, Math.round(naturalHeight * fitScale * zoom));
+    stage.style.width = `${width}px`;
+    stage.style.height = `${height}px`;
+    image.style.width = `${width}px`;
+    image.style.height = `${height}px`;
+  }
+  function setZoom(value, clientX = null, clientY = null) {
+    const target = Math.min(8, Math.max(1, value));
+    if (!naturalWidth || !naturalHeight) {
+      zoom = target;
+      updateZoomUi();
+      return;
+    }
+    if (Math.abs(target - zoom) < 0.0001) {
+      updateZoomUi();
+      return;
+    }
+    const viewportRect = viewport.getBoundingClientRect();
+    const pointX = Number.isFinite(clientX) ? clientX : viewportRect.left + viewportRect.width / 2;
+    const pointY = Number.isFinite(clientY) ? clientY : viewportRect.top + viewportRect.height / 2;
+    const rect = image.getBoundingClientRect();
+    const insideX = pointX >= rect.left && pointX <= rect.right;
+    const insideY = pointY >= rect.top && pointY <= rect.bottom;
+    const ratioX = insideX && rect.width ? (pointX - rect.left) / rect.width : 0.5;
+    const ratioY = insideY && rect.height ? (pointY - rect.top) / rect.height : 0.5;
+    zoom = target;
+    updateImageSize();
+    updateZoomUi();
+    if (zoom <= 1.0001) {
+      viewport.scrollLeft = 0;
+      viewport.scrollTop = 0;
+    } else {
+      const nextRect = image.getBoundingClientRect();
+      viewport.scrollLeft += (nextRect.left + ratioX * nextRect.width) - pointX;
+      viewport.scrollTop += (nextRect.top + ratioY * nextRect.height) - pointY;
+    }
+  }
+
+  function timelineRange() {
+    return {
+      t0: items.length ? itemTime(items[0]) : 0,
+      t1: items.length ? itemTime(items[items.length - 1]) : 0,
+    };
+  }
+  function timeFraction(time) {
+    const { t0, t1 } = timelineRange();
+    return t1 <= t0 ? 0.5 : Math.min(1, Math.max(0, (time - t0) / (t1 - t0)));
+  }
+  function cssColor(name, fallback) {
+    const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return value || fallback;
+  }
+  function resizeTimelineCanvas() {
+    if (footer.hidden || !items.length) return;
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(1, Math.round(rect.width || 300));
+    const height = Math.max(1, Math.round(rect.height || 32));
+    const dpr = window.devicePixelRatio || 1;
+    const targetW = Math.round(width * dpr);
+    const targetH = Math.round(height * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    canvas._w = width;
+    canvas._h = height;
+  }
+  function drawTimeline() {
+    if (footer.hidden || !items.length) return;
+    const width = canvas._w || Math.round(canvas.getBoundingClientRect().width) || 300;
+    const height = canvas._h || Math.round(canvas.getBoundingClientRect().height) || 32;
+    const dpr = window.devicePixelRatio || 1;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    const accent = cssColor('--accent', '#2052c2');
+    const muted = cssColor('--muted', '#667085');
+    const border = cssColor('--border', '#d0d5dd');
+    const surface = cssColor('--muted-surface', '#eef2f7');
+    ctx.fillStyle = surface;
+    ctx.fillRect(0, 0, width, height);
+    const pad = 8;
+    const mid = height / 2;
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(pad, Math.round(mid) + 0.5);
+    ctx.lineTo(width - pad, Math.round(mid) + 0.5);
+    ctx.stroke();
+    const marks = new Set();
+    for (const item of items) marks.add(Math.round(pad + timeFraction(itemTime(item)) * (width - pad * 2)));
+    ctx.strokeStyle = muted;
+    ctx.globalAlpha = 0.75;
+    ctx.beginPath();
+    for (const x of marks) {
+      ctx.moveTo(x + 0.5, mid - 6);
+      ctx.lineTo(x + 0.5, mid + 6);
+    }
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    if (currentIndex >= 0 && items[currentIndex]) {
+      const x = Math.round(pad + timeFraction(itemTime(items[currentIndex])) * (width - pad * 2));
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(x + 0.5, 3);
+      ctx.lineTo(x + 0.5, height - 3);
+      ctx.stroke();
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(x, mid, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    timeline.setAttribute('aria-valuemin', '1');
+    timeline.setAttribute('aria-valuemax', String(items.length));
+    timeline.setAttribute('aria-valuenow', String(currentIndex + 1));
+    timeline.setAttribute('aria-valuetext', items[currentIndex] ? date(items[currentIndex].occurredAt) : '');
+  }
+  function pickNearest(targetTime) {
+    let lo = 0;
+    let hi = items.length - 1;
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      if (itemTime(items[mid]) < targetTime) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0 && Math.abs(itemTime(items[lo - 1]) - targetTime) <= Math.abs(itemTime(items[lo]) - targetTime)) return lo - 1;
+    return lo;
+  }
+  function selectFromTimelineX(clientX) {
+    if (!items.length) return;
+    const rect = canvas.getBoundingClientRect();
+    const pad = 8;
+    const usable = Math.max(1, rect.width - pad * 2);
+    const fraction = Math.min(1, Math.max(0, (clientX - rect.left - pad) / usable));
+    const { t0, t1 } = timelineRange();
+    if (t1 <= t0) {
+      selectIndex(0);
+      return;
+    }
+    selectIndex(pickNearest(t0 + fraction * (t1 - t0)));
+  }
+  function slideButton(item, index) {
+    const thumb = h('img', {
+      class: 'ws-lightbox-slide-img', src: itemSrc(item), alt: '',
+      loading: 'lazy', decoding: 'async', draggable: 'false',
+    });
+    return h('button', {
+      type: 'button', class: 'ws-lightbox-slide', title: date(item.occurredAt),
+      'aria-label': `Открыть снимок за ${date(item.occurredAt)}`,
+      'data-index': String(index),
+      'aria-current': index === currentIndex ? 'true' : null,
+      onclick: () => selectIndex(index),
+    }, thumb, h('span', { class: 'ws-lightbox-slide-time' }, shotFormat(item.occurredAt, shotSlideTime)));
+  }
+  function updateStrip(recenter = false) {
+    if (footer.hidden || !items.length) return;
+    const start = Math.max(0, currentIndex - 20);
+    const end = Math.min(items.length, currentIndex + 21);
+    let changed = false;
+    if (stripWindow.start !== start || stripWindow.end !== end || strip.childElementCount !== end - start) {
+      stripWindow = { start, end };
+      const fragment = document.createDocumentFragment();
+      for (let index = start; index < end; index += 1) fragment.append(slideButton(items[index], index));
+      strip.replaceChildren(fragment);
+      changed = true;
+    } else {
+      for (const slide of strip.children) {
+        const index = Number(slide.dataset.index);
+        if (index === currentIndex) slide.setAttribute('aria-current', 'true');
+        else slide.removeAttribute('aria-current');
+      }
+    }
+    const active = strip.querySelector('[aria-current="true"]');
+    if (active && (changed || recenter)) {
+      const left = active.offsetLeft - (strip.clientWidth - active.offsetWidth) / 2;
+      strip.scrollLeft = Math.max(0, left);
+    }
+  }
+  function preloadNeighbors() {
+    if (!deviceId || !items.length) return;
+    for (const offset of [-1, 1]) {
+      const item = items[currentIndex + offset];
+      if (!item) continue;
+      const preload = new Image();
+      preload.src = itemSrc(item);
+    }
+  }
+  function selectIndex(index) {
+    if (!items.length) return;
+    const target = Math.max(0, Math.min(items.length - 1, index));
+    if (target === currentIndex) return;
+    currentIndex = target;
+    current = items[target];
+    zoom = 1;
+    naturalWidth = 0;
+    naturalHeight = 0;
+    stage.hidden = false;
+    stage.style.width = '';
+    stage.style.height = '';
+    image.style.width = '';
+    image.style.height = '';
+    viewport.scrollLeft = 0;
+    viewport.scrollTop = 0;
+    status.replaceChildren();
+    desiredSrc = itemSrc(current);
+    if (image.getAttribute('src') !== desiredSrc) image.setAttribute('src', desiredSrc);
+    updateZoomUi();
+    renderCurrent();
+    drawTimeline();
+    updateStrip(true);
+    preloadNeighbors();
+  }
+
+  function isFullscreen() {
+    return expanded;
+  }
+  function updateFullscreenUi() {
+    const active = isFullscreen();
+    fullscreenButton.replaceChildren(icon(active ? 'collapse' : 'expand', 17), fullscreenLabel);
+    fullscreenLabel.textContent = active ? 'Свернуть' : 'Во весь экран';
+    const label = active ? 'Выйти из полноэкранного режима (Esc)' : 'Открыть на весь экран';
+    fullscreenButton.title = label;
+    fullscreenButton.setAttribute('aria-label', label);
+    fullscreenButton.setAttribute('aria-pressed', active ? 'true' : 'false');
+  }
+  function refitAfterFullscreen() {
+    requestAnimationFrame(() => {
+      if (closed) return;
+      updateImageSize();
+      resizeTimelineCanvas();
+      drawTimeline();
+    });
+  }
+  async function exitFullscreen() {
+    expanded = false;
+    dialog.classList.remove('is-expanded');
+    updateFullscreenUi();
+    refitAfterFullscreen();
+    if (document.fullscreenElement === document.documentElement) {
+      try { await document.exitFullscreen(); } catch { /* ignore */ }
+    }
+  }
+  async function toggleFullscreen() {
+    if (expanded) {
+      await exitFullscreen();
+      return;
+    }
+    expanded = true;
+    dialog.classList.add('is-expanded');
+    updateFullscreenUi();
+    refitAfterFullscreen();
+    if (typeof document.documentElement.requestFullscreen === 'function') {
+      try {
+        await document.documentElement.requestFullscreen();
+        if (closed || !expanded) {
+          if (document.fullscreenElement === document.documentElement) await document.exitFullscreen().catch(() => {});
+        }
+      } catch { /* остаёмся в CSS-режиме на весь экран */ }
+    }
+  }
+  function onFullscreenChange() {
+    if (document.fullscreenElement === document.documentElement || !expanded) return;
+    fullscreenGuardUntil = performance.now() + 400;
+    expanded = false;
+    dialog.classList.remove('is-expanded');
+    updateFullscreenUi();
+    refitAfterFullscreen();
+  }
+
+  image.addEventListener('load', () => {
+    if (closed || image.getAttribute('src') !== desiredSrc) return;
+    naturalWidth = image.naturalWidth;
+    naturalHeight = image.naturalHeight;
+    stage.hidden = false;
+    status.replaceChildren();
+    updateImageSize();
+  });
+  image.addEventListener('error', () => {
+    if (closed || image.getAttribute('src') !== desiredSrc) return;
+    naturalWidth = 0;
+    naturalHeight = 0;
+    stage.hidden = true;
+    status.replaceChildren(h('p', { class: 'notice error' },
+      'Не удалось загрузить снимок. Возможно, он удалён по сроку хранения.'));
+  });
+  viewport.addEventListener('wheel', event => {
+    if (!naturalWidth || event.deltaY === 0) return;
+    event.preventDefault();
+    const factor = event.deltaMode === 1
+      ? (event.deltaY < 0 ? 1.2 : 1 / 1.2)
+      : Math.exp(-event.deltaY * 0.0015);
+    setZoom(zoom * factor, event.clientX, event.clientY);
+  }, { passive: false });
+  viewport.addEventListener('pointerdown', event => {
+    if (zoom <= 1.0001 || event.button !== 0) return;
+    dragging = { pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+      left: viewport.scrollLeft, top: viewport.scrollTop };
+    try { viewport.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+    viewport.classList.add('is-panning');
+    event.preventDefault();
+  });
+  viewport.addEventListener('pointermove', event => {
+    if (!dragging || event.pointerId !== dragging.pointerId) return;
+    viewport.scrollLeft = dragging.left - (event.clientX - dragging.x);
+    viewport.scrollTop = dragging.top - (event.clientY - dragging.y);
+  });
+  function endPan(event) {
+    if (!dragging || (event && event.pointerId !== dragging.pointerId)) return;
+    const pointerId = dragging.pointerId;
+    dragging = null;
+    viewport.classList.remove('is-panning');
+    try { viewport.releasePointerCapture(pointerId); } catch { /* ignore */ }
+  }
+  viewport.addEventListener('pointerup', endPan);
+  viewport.addEventListener('pointercancel', endPan);
+  canvas.addEventListener('pointerdown', event => {
+    if (event.button !== undefined && event.button !== 0) return;
+    event.preventDefault();
+    selectFromTimelineX(event.clientX);
+  });
+
+  function onKeydown(event) {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key === 'ArrowLeft') { event.preventDefault(); selectIndex(currentIndex - 1); }
+    else if (event.key === 'ArrowRight') { event.preventDefault(); selectIndex(currentIndex + 1); }
+    else if (event.key === 'Home') { event.preventDefault(); selectIndex(0); }
+    else if (event.key === 'End') { event.preventDefault(); selectIndex(items.length - 1); }
+    else if (event.key === '+' || event.key === '=') { event.preventDefault(); setZoom(zoom * 1.25); }
+    else if (event.key === '-' || event.key === '_') { event.preventDefault(); setZoom(zoom / 1.25); }
+    else if (event.key === '0') { event.preventDefault(); setZoom(1); }
+  }
+  const resizeObserver = typeof ResizeObserver === 'function'
+    ? new ResizeObserver(() => {
+      if (closed) return;
+      updateImageSize();
+      resizeTimelineCanvas();
+      drawTimeline();
+    })
+    : null;
+
+  async function loadTimeline() {
+    if (!deviceId || !screenshotId) return;
+    try {
+      const response = await api(`/fleet/devices/${id(deviceId)}/screenshots/timeline?around=${id(screenshotId)}`);
+      if (closed) return;
+      timelineNote.hidden = response?.truncated !== true;
+      timelineNote.textContent = response?.truncated === true
+        ? 'Показаны не все снимки устройства — загружены ближайшие к открытому.' : '';
+      const loaded = list(response?.items)
+        .filter(item => item && item.id && item.occurredAt)
+        .map(item => ({ id: String(item.id), occurredAt: item.occurredAt, account: item.account || '', accountName: item.accountName || '' }));
+      loaded.sort((a, b) => itemTime(a) - itemTime(b) || a.id.localeCompare(b.id));
+      let index = loaded.findIndex(item => item.id.toLowerCase() === String(screenshotId).toLowerCase());
+      if (index < 0) {
+        const synthetic = { id: String(screenshotId), occurredAt: occurredAt || new Date().toISOString(), account: '', accountName: userName || '' };
+        loaded.push(synthetic);
+        loaded.sort((a, b) => itemTime(a) - itemTime(b) || a.id.localeCompare(b.id));
+        index = loaded.findIndex(item => item.id === synthetic.id);
+      }
+      items = loaded;
+      currentIndex = Math.max(0, index);
+      current = items[currentIndex];
+      renderCurrent();
+      preloadNeighbors();
+      if (items.length > 1) {
+        footer.hidden = false;
+        timelineFrom.textContent = shotFormat(items[0].occurredAt, shotAxisTime);
+        timelineTo.textContent = shotFormat(items[items.length - 1].occurredAt, shotAxisTime);
+        resizeTimelineCanvas();
+        drawTimeline();
+        updateStrip(true);
+        requestAnimationFrame(() => {
+          if (closed) return;
+          resizeTimelineCanvas();
+          drawTimeline();
+          updateStrip(true);
+          updateImageSize();
+        });
+      }
+    } catch {
+      /* без ленты остаётся одиночный просмотр */
+    }
+  }
+
+  function cleanup() {
+    closed = true;
+    resizeObserver?.disconnect();
+    document.removeEventListener('fullscreenchange', onFullscreenChange);
+    if (document.fullscreenElement === document.documentElement) {
+      try { void document.exitFullscreen()?.catch(() => {}); } catch { /* ignore */ }
+    }
+  }
+  dialog.addEventListener('close', () => {
+    cleanup();
+    dialog.remove();
+  }, { once: true });
+  dialog.addEventListener('cancel', event => {
+    if (isFullscreen() || performance.now() < fullscreenGuardUntil) {
+      event.preventDefault();
+      void exitFullscreen();
+    }
+  });
+  dialog.addEventListener('keydown', onKeydown);
+  document.addEventListener('fullscreenchange', onFullscreenChange);
+  resizeObserver?.observe(viewport);
+  resizeObserver?.observe(canvas);
   document.body.append(dialog);
   dialog.showModal();
+  updateZoomUi();
+  updateFullscreenUi();
+  renderCurrent();
+  if (image.complete && image.naturalWidth) {
+    naturalWidth = image.naturalWidth;
+    naturalHeight = image.naturalHeight;
+    updateImageSize();
+  }
+  void loadTimeline();
 }
 
 function parseDlpMedia(buffer) {

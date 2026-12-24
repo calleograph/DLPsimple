@@ -384,6 +384,21 @@ def verify_account_names(call, item):
     listing = call("GET", "/fleet/devices/" + first["deviceId"] + "/screenshots?page=1&size=50", actor="owner")
     expect(next(row for row in listing["items"] if row["id"] == str(screenshot_id))["accountName"] == display,
            "heartbeat account map backfills screenshots")
+    timeline = call("GET", "/fleet/devices/" + first["deviceId"] + "/screenshots/timeline?around=" + str(screenshot_id),
+                    actor="owner")
+    expect(timeline["truncated"] is False and any(row["id"] == str(screenshot_id) and row["accountName"] == display
+           for row in timeline["items"]), "device screenshot timeline lists stored shot with account")
+    expect([row["occurredAt"] for row in timeline["items"]] ==
+           sorted(row["occurredAt"] for row in timeline["items"]), "device screenshot timeline is time ordered")
+    fallback = call("GET", "/fleet/devices/" + first["deviceId"] + "/screenshots/timeline?around=" + str(uuid.uuid4()),
+                    actor="owner")
+    expect(fallback["truncated"] is False and any(row["id"] == str(screenshot_id) for row in fallback["items"]),
+           "unknown around falls back to latest screenshots")
+    latest = call("GET", "/fleet/devices/" + first["deviceId"] + "/screenshots/timeline", actor="owner")
+    expect(latest["truncated"] is False and any(row["id"] == str(screenshot_id) for row in latest["items"]),
+           "timeline without around returns latest screenshots")
+    call("GET", "/fleet/devices/" + first["deviceId"] + "/screenshots/timeline", actor="analyst", status=403)
+    call("GET", "/fleet/devices/" + str(uuid.uuid4()) + "/screenshots/timeline", actor="owner", status=404)
 
     subjects = call("GET", params("/events/subjects", q="operator"), actor="analyst")["accounts"]
     expect(len(subjects) == 1 and subjects[0]["accountName"] == display,
